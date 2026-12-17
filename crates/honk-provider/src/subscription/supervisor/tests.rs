@@ -634,8 +634,7 @@ async fn native_startup_backpressures_all_subscriptions_without_dropping_them() 
     }
     let (config, supervisor) = prepare.await.unwrap();
     let fetched: HashSet<_> = config
-        .nodes
-        .iter()
+        .nodes()
         .filter_map(|node| node.subscription_id)
         .collect();
     let expected: HashSet<_> = config
@@ -759,7 +758,7 @@ async fn serve_once(listener: TcpListener, body: &'static str) {
 }
 
 fn node_names(config: &Config) -> Vec<&str> {
-    config.nodes.iter().map(|node| node.name.as_str()).collect()
+    config.nodes().map(|node| node.name.as_str()).collect()
 }
 
 fn assert_rejected(state: &SupervisorState, id: uuid::Uuid) {
@@ -787,10 +786,12 @@ async fn startup_rejects_a_cached_provider_whose_node_duplicates_an_inline_node(
         .await
         .unwrap();
     let mut config = Config {
-        nodes: inline("socks5://127.0.0.1:1080#inline\nsocks5://127.0.0.1:1081#kept"),
         subscriptions: vec![provider.subscription.clone()],
         ..Default::default()
     };
+    config.extend_nodes(inline(
+        "socks5://127.0.0.1:1080#inline\nsocks5://127.0.0.1:1081#kept",
+    ));
     let mut state =
         SupervisorState::new(Arc::new(SubscriptionManager::new().unwrap()), Some(store));
     state.reconcile(vec![provider.clone()]);
@@ -828,10 +829,10 @@ async fn startup_drops_provider_nodes_another_provider_published() {
                 .unwrap();
         }
         let mut config = Config {
-            nodes: inline("socks5://127.0.0.1:1081#kept"),
             subscriptions: vec![first.subscription.clone(), second.subscription.clone()],
             ..Default::default()
         };
+        config.extend_nodes(inline("socks5://127.0.0.1:1081#kept"));
         let mut state =
             SupervisorState::new(Arc::new(SubscriptionManager::new().unwrap()), Some(store));
         state.reconcile(vec![first.clone(), second.clone()]);
@@ -861,10 +862,12 @@ async fn startup_rejects_a_first_fetch_whose_node_duplicates_an_inline_node() {
     );
     let server = tokio::spawn(serve_once(listener, "socks5://127.0.0.1:1080#fetched"));
     let mut config = Config {
-        nodes: inline("socks5://127.0.0.1:1080#inline\nsocks5://127.0.0.1:1081#kept"),
         subscriptions: vec![provider.subscription.clone()],
         ..Default::default()
     };
+    config.extend_nodes(inline(
+        "socks5://127.0.0.1:1080#inline\nsocks5://127.0.0.1:1081#kept",
+    ));
     let mut state = state();
     state.reconcile(vec![provider.clone()]);
 
@@ -893,10 +896,10 @@ async fn startup_fetch_replaces_the_providers_own_nodes() {
         "socks5://127.0.0.1:1080#old\nsocks5://127.0.0.1:1082#dropped",
     ));
     let mut config = Config {
-        nodes,
         subscriptions: vec![provider.subscription.clone()],
         ..Default::default()
     };
+    config.extend_nodes(nodes);
     let mut state = state();
     state.reconcile(vec![provider.clone()]);
     state

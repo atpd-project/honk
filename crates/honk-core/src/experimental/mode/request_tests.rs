@@ -12,9 +12,10 @@ type Backend = Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>>;
 fn config() -> Config {
     let mut config = Config::default();
     config.experimental.native_api.enabled = true;
-    config.nodes = vec![
+    let first_id = uuid::Uuid::from_u128(1);
+    config.extend_nodes([
         Node {
-            id: uuid::Uuid::from_u128(1),
+            id: first_id,
             name: "duplicate".into(),
             ..Default::default()
         },
@@ -23,10 +24,10 @@ fn config() -> Config {
             name: "duplicate".into(),
             ..Default::default()
         },
-    ];
-    config.groups.push(honk_config::group::Group {
+    ]);
+    config.push_group(honk_config::group::Group {
         name: "Proxy".into(),
-        nodes: vec![config.nodes[0].id],
+        nodes: vec![first_id],
         ..Default::default()
     });
     config.ensure_builtin_nodes();
@@ -164,14 +165,14 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
         )
         .is_none()
     );
-    config.nodes[1].name = "chosen".into();
+    config.nodes_mut().nth(1).unwrap().name = "chosen".into();
     let catalog = Catalog::new(&config);
     let (flags, _) = owner(
         ModeState::native(crate::routing::builtin_clash_modes().into()),
         None,
     )
     .await;
-    let chosen = config.nodes[1].id;
+    let chosen = config.nodes().nth(1).unwrap().id;
     flags
         .set_clash_global_selection("chosen".into(), &config, &catalog.snapshot().groups)
         .await
@@ -186,7 +187,7 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
             .native_override("direct", false, &config, &catalog.snapshot().groups),
         ModeOverride::Node(chosen)
     );
-    config.nodes[1].name = "renamed".into();
+    config.nodes_mut().nth(1).unwrap().name = "renamed".into();
     catalog.install(&config);
     assert_eq!(
         flags
@@ -194,7 +195,7 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
             .native_override("direct", false, &config, &catalog.snapshot().groups),
         ModeOverride::Node(chosen)
     );
-    config.nodes.remove(1);
+    config.retain_nodes(|node| node.id != chosen);
     catalog.install(&config);
     assert_eq!(
         flags
@@ -212,7 +213,9 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
         .set_clash_global_selection("Proxy".into(), &config, &catalog.snapshot().groups)
         .await
         .unwrap();
-    let group = config.groups.remove(0);
+    let mut groups = config.groups_vec();
+    let group = groups.remove(0);
+    config.set_groups(groups);
     catalog.install(&config);
     assert_eq!(
         flags
@@ -220,7 +223,7 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
             .native_override("direct", false, &config, &catalog.snapshot().groups),
         ModeOverride::Block
     );
-    config.groups.push(group);
+    config.push_group(group);
     catalog.install(&config);
     assert_ne!(catalog.snapshot().groups["Proxy"], group_id);
     assert_eq!(

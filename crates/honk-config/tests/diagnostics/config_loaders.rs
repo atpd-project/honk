@@ -92,8 +92,9 @@ fn structured_loaders_record_explicit_group_option_presence() {
         .unwrap();
     std::fs::write(file.path(), text).unwrap();
     let config = Config::from_file(file.path().to_str().unwrap()).unwrap();
-    let own = |index: usize| config.groups[index].own;
-    assert_eq!(config.groups[0].tolerance, 7, "{extension}");
+    let groups = config.groups_vec();
+    let own = |index: usize| groups[index].own;
+    assert_eq!(groups[0].tolerance, 7, "{extension}");
     assert!(
         own(0).tolerance && own(0).interrupt_connections,
         "{extension}"
@@ -103,7 +104,8 @@ fn structured_loaders_record_explicit_group_option_presence() {
         "{extension}"
     );
     let config = Config::from_json_str(&serde_json::to_string(&root).unwrap()).unwrap();
-    assert!(config.groups[0].own.tolerance && !config.groups[1].own.tolerance);
+    let groups = config.groups_vec();
+    assert!(groups[0].own.tolerance && !groups[1].own.tolerance);
 }
 
 #[test]
@@ -144,7 +146,8 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
     let source = Config::from_json_str(&root.to_string()).unwrap();
     source.to_file(path).unwrap();
     let config = Config::from_file(path).unwrap();
-    let own = |index: usize| config.groups[index].own;
+    let groups = config.groups_vec();
+    let own = |index: usize| groups[index].own;
     assert!(
         own(0).tolerance && own(0).interrupt_connections,
         "{extension}"
@@ -153,8 +156,8 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
         !own(1).tolerance && !own(1).interrupt_connections,
         "{extension}"
     );
-    assert_eq!(config.groups[0].tolerance, 7, "{extension}");
-    assert!(!config.groups[0].interrupt_connections, "{extension}");
+    assert_eq!(groups[0].tolerance, 7, "{extension}");
+    assert!(!groups[0].interrupt_connections, "{extension}");
 }
 
 #[test]

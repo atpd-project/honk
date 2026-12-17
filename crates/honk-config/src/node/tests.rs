@@ -327,7 +327,10 @@ fn test_vless_tls_identity_matches_effective_transport() {
         );
     }
     crate::Config {
-        nodes: vec![tls, plain],
+        outbounds: vec![
+            crate::OutboundItem::Node(Box::new(tls)),
+            crate::OutboundItem::Node(Box::new(plain)),
+        ],
         ..Default::default()
     }
     .validate()

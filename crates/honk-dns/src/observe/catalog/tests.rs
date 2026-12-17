@@ -3,26 +3,28 @@ use honk_config::node::Node;
 
 pub(crate) fn fixture() -> Config {
     let mut config = Config::default();
-    config.nodes = (1..=3)
+    let nodes: Vec<Node> = (1..=3)
         .map(|number| Node {
             id: Uuid::from_u128(number),
             name: format!("node-{number}"),
             ..Default::default()
         })
         .collect();
-    config.groups = vec![
+    let groups = vec![
         Group {
             name: "parent".into(),
-            nodes: vec![config.nodes[0].id],
+            nodes: vec![nodes[0].id],
             groups: vec!["child".into()],
             ..Default::default()
         },
         Group {
             name: "child".into(),
-            nodes: vec![config.nodes[1].id, config.nodes[2].id],
+            nodes: vec![nodes[1].id, nodes[2].id],
             ..Default::default()
         },
     ];
+    config.extend_nodes(nodes);
+    config.extend_groups(groups);
     config
 }
 
@@ -31,28 +33,37 @@ fn identities_survive_reordering_but_not_removal_or_restart() {
     let mut config = fixture();
     let catalog = Catalog::new(&config);
     let original = catalog.snapshot();
-    config.groups.reverse();
-    for group in &mut config.groups {
+    let mut groups = config.groups_vec();
+    groups.reverse();
+    for group in &mut groups {
         group.id = Uuid::new_v4();
     }
+    config.set_groups(groups);
     config.experimental.native_api.secret = "not part of a group revision".into();
     catalog.install(&config);
     assert_eq!(catalog.snapshot().revision, original.revision);
     assert_eq!(catalog.snapshot().groups, original.groups);
 
     // Only URLTest reports a tolerance, so it is not part of this group's revision.
-    config.groups[0].tolerance += 1;
+    config.groups_mut().next().unwrap().tolerance += 1;
     catalog.install(&config);
     assert_eq!(catalog.snapshot().revision, original.revision);
-    config.groups[0].own.interrupt_connections = true;
+    config
+        .groups_mut()
+        .next()
+        .unwrap()
+        .own
+        .interrupt_connections = true;
     catalog.install(&config);
     assert_ne!(catalog.snapshot().revision, original.revision);
     assert_eq!(catalog.snapshot().groups, original.groups);
 
-    let removed = config.groups.remove(0);
+    let mut groups = config.groups_vec();
+    let removed = groups.remove(0);
+    config.set_groups(groups);
     catalog.install(&config);
     assert!(!catalog.snapshot().groups.contains_key(&removed.name));
-    config.groups.push(removed);
+    config.push_group(removed);
     catalog.install(&config);
     assert_ne!(catalog.snapshot().groups["child"], original.groups["child"]);
     assert_eq!(
@@ -68,22 +79,27 @@ fn identities_survive_reordering_but_not_removal_or_restart() {
 #[test]
 fn revision_and_members_follow_effective_duplicate_and_cycle_rules() {
     let mut config = fixture();
-    let mut shadow = config.groups[0].clone();
+    let mut groups = config.groups_vec();
+    let mut shadow = groups[0].clone();
     shadow.nodes.clear();
-    config.groups.insert(0, shadow);
-    config.groups[2].groups.push("parent".into());
+    groups.insert(0, shadow);
+    groups[2].groups.push("parent".into());
+    config.set_groups(groups);
     let catalog = Catalog::new(&config);
     let original = catalog.snapshot();
-    config.groups[0].interrupt_connections ^= true;
+    config.groups_mut().next().unwrap().interrupt_connections ^= true;
     catalog.install(&config);
     assert_eq!(catalog.snapshot().revision, original.revision);
-    let manager = GroupManager::new(&config.groups, &config.nodes);
-    let effective = GroupManager::effective_groups(&config.groups);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let manager = GroupManager::new(&groups, &nodes);
+    let effective = GroupManager::effective_groups(&groups);
     for (name, group) in &effective {
         assert_eq!(manager.group(name).unwrap(), group);
     }
     let before = catalog.snapshot().revision.clone();
-    config.groups[1].nodes.push(config.nodes[2].id);
+    let node2_id = nodes[2].id;
+    config.groups_mut().nth(1).unwrap().nodes.push(node2_id);
     catalog.install(&config);
     assert_ne!(catalog.snapshot().revision, before);
 }
@@ -91,9 +107,9 @@ fn revision_and_members_follow_effective_duplicate_and_cycle_rules() {
 #[test]
 fn cold_nested_selection_keeps_member_without_inventing_leaf() {
     let mut config = fixture();
-    config.groups[0].default = Some("child".into());
-    config.groups[1].policy = GroupPolicy::URLTest;
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    config.groups_mut().next().unwrap().default = Some("child".into());
+    config.groups_mut().nth(1).unwrap().policy = GroupPolicy::URLTest;
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let identity = Catalog::new(&config).snapshot();
     let value = selection(
         &manager,
@@ -142,11 +158,12 @@ fn check_url_reports_the_probed_url_without_fallback_entries() {
 #[test]
 fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
     let mut config = fixture();
-    config.nodes[0].name = "child".into();
-    config.nodes[1].name = "child".into();
-    config.groups[0].nodes.push(config.nodes[1].id);
-    config.groups[1].default = Some("node-3".into());
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    config.nodes_mut().next().unwrap().name = "child".into();
+    config.nodes_mut().nth(1).unwrap().name = "child".into();
+    let nodes = config.nodes_vec();
+    config.groups_mut().next().unwrap().nodes.push(nodes[1].id);
+    config.groups_mut().nth(1).unwrap().default = Some("node-3".into());
+    let manager = GroupManager::new(&config.groups_vec(), &nodes);
     let identity = Catalog::new(&config).snapshot();
     let probes = manager.delay_test_targets("parent");
     assert_eq!(
@@ -155,14 +172,14 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
             .map(|(member, _)| member_id(*member, &identity).unwrap())
             .collect::<Vec<_>>(),
         vec![
-            config.nodes[0].id.to_string(),
-            config.nodes[1].id.to_string(),
+            nodes[0].id.to_string(),
+            nodes[1].id.to_string(),
             identity.groups["child"].clone()
         ]
     );
     assert_eq!(
         probes.iter().map(|(_, leaf)| leaf.id).collect::<Vec<_>>(),
-        vec![config.nodes[0].id, config.nodes[1].id, config.nodes[2].id]
+        vec![nodes[0].id, nodes[1].id, nodes[2].id]
     );
     assert_eq!(
         probes.iter().map(|(_, leaf)| leaf.id).collect::<Vec<_>>(),
@@ -185,10 +202,7 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
             .iter()
             .map(|(member, _)| member_id(*member, &identity).unwrap())
             .collect::<Vec<_>>(),
-        vec![
-            config.nodes[0].id.to_string(),
-            config.nodes[1].id.to_string()
-        ]
+        vec![nodes[0].id.to_string(), nodes[1].id.to_string()]
     );
     assert_eq!(probes.len(), manager.delay_test_members("parent").len());
 }
@@ -196,7 +210,8 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
 #[test]
 fn manual_selector_reports_runtime_selection_source() {
     let config = fixture();
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let nodes = config.nodes_vec();
+    let manager = GroupManager::new(&config.groups_vec(), &nodes);
     let identity = Catalog::new(&config).snapshot();
     let value = selection(
         &manager,
@@ -204,6 +219,6 @@ fn manual_selector_reports_runtime_selection_source() {
         SelectionNetwork::Tcp,
         &identity,
     );
-    assert_eq!(value["member_id"], config.nodes[1].id.to_string());
+    assert_eq!(value["member_id"], nodes[1].id.to_string());
     assert_eq!(value["source"], "runtime");
 }

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use super::Config;
+use super::{Config, OutboundItem};
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, report_detailed_diagnostics,
 };
@@ -196,12 +196,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     })?;
                 }
                 Field::Outbounds => {
-                    let (nodes, groups) = map.next_value_seed(OutboundsSeed {
+                    config.outbounds = map.next_value_seed(OutboundsSeed {
                         diagnostics: self.diagnostics,
                         source: self.source.clone(),
                     })?;
-                    config.nodes = nodes;
-                    config.groups = groups;
                 }
                 Field::Endpoints => {
                     config.endpoints = map.next_value()?;
@@ -312,7 +310,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let legacy_global: Option<GlobalSeed> = seq.next_element()?.unwrap_or(None);
         let mut inbounds: Vec<crate::inbound::InboundConfig> =
             seq.next_element()?.unwrap_or_default();
-        let (nodes, groups) = seq
+        let outbounds = seq
             .next_element_seed(OutboundsSeed {
                 diagnostics: self.diagnostics,
                 source: self.source.clone(),
@@ -344,14 +342,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         }
         let mut config = Config {
             log,
-            dns,
-            routing,
-            nodes,
-            groups,
-            subscriptions,
-            experimental,
             inbounds,
+            outbounds,
             endpoints,
+            subscriptions,
+            routing,
+            dns,
+            experimental,
             http_clients: Vec::new(),
             services: Vec::new(),
             certificate_providers: Vec::new(),
@@ -560,26 +557,30 @@ fn is_group_type(kind: &str) -> bool {
     )
 }
 
+enum RawOutboundItem {
+    Node(Box<Node>),
+    Group(Box<Group>, Vec<String>),
+}
+
 struct OutboundsSeed<'a> {
     diagnostics: &'a mut Vec<DetailedDiagnostic>,
     source: SourceRef,
 }
 
 impl<'de> DeserializeSeed<'de> for OutboundsSeed<'_> {
-    type Value = (Vec<Node>, Vec<Group>);
+    type Value = Vec<OutboundItem>;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
 impl<'de> Visitor<'de> for OutboundsSeed<'_> {
-    type Value = (Vec<Node>, Vec<Group>);
+    type Value = Vec<OutboundItem>;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("an outbounds sequence")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut nodes = Vec::new();
-        let mut raw_groups: Vec<(Group, Vec<String>)> = Vec::new();
+        let mut raw_items: Vec<RawOutboundItem> = Vec::new();
         let mut idx = 0usize;
         while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
             idx += 1;
@@ -603,7 +604,7 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                     .unwrap_or_default();
                 let group = Group::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid outbound group: {e}")))?;
-                raw_groups.push((group, raw_outbounds));
+                raw_items.push(RawOutboundItem::Group(Box::new(group), raw_outbounds));
             } else {
                 let node = RawNodeSeed {
                     diagnostics: self.diagnostics,
@@ -613,36 +614,45 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
                 }
                 .deserialize(item)
                 .map_err(A::Error::custom)?;
-                nodes.push(node);
+                raw_items.push(RawOutboundItem::Node(Box::new(node)));
             }
         }
-        let group_tags: HashSet<String> = raw_groups.iter().map(|(g, _)| g.name.clone()).collect();
-        let groups = raw_groups
-            .into_iter()
-            .map(|(mut group, raw_outbounds)| {
-                let mut member_names = Vec::new();
-                for member in raw_outbounds {
-                    if group_tags.contains(&member) {
-                        if !group.groups.contains(&member) {
-                            group.groups.push(member);
-                        }
-                    } else if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
-                        if !group.nodes.contains(&uuid) {
-                            group.nodes.push(uuid);
-                        }
-                    } else {
-                        member_names.push(quote_filter_tag(&member));
-                    }
-                }
-                if !member_names.is_empty() {
-                    group
-                        .filters
-                        .push(format!("name({})", member_names.join(", ")));
-                }
-                group
+        let group_tags: HashSet<String> = raw_items
+            .iter()
+            .filter_map(|item| match item {
+                RawOutboundItem::Group(g, _) => Some(g.name.clone()),
+                RawOutboundItem::Node(_) => None,
             })
             .collect();
-        Ok((nodes, groups))
+        let outbounds = raw_items
+            .into_iter()
+            .map(|item| match item {
+                RawOutboundItem::Node(node) => OutboundItem::Node(node),
+                RawOutboundItem::Group(mut group, raw_outbounds) => {
+                    let mut member_names = Vec::new();
+                    for member in raw_outbounds {
+                        if group_tags.contains(&member) {
+                            if !group.groups.contains(&member) {
+                                group.groups.push(member);
+                            }
+                        } else if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
+                            if !group.nodes.contains(&uuid) {
+                                group.nodes.push(uuid);
+                            }
+                        } else {
+                            member_names.push(quote_filter_tag(&member));
+                        }
+                    }
+                    if !member_names.is_empty() {
+                        group
+                            .filters
+                            .push(format!("name({})", member_names.join(", ")));
+                    }
+                    OutboundItem::Group(group)
+                }
+            })
+            .collect();
+        Ok(outbounds)
     }
 }
 

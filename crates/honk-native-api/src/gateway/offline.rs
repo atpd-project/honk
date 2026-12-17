@@ -241,7 +241,7 @@ fn capture_inner(
                 notice.related_indices.clear();
                 diagnostics.push(notice);
             }
-            config.nodes.extend(nodes.map_err(|_| {
+            config.extend_nodes(nodes.map_err(|_| {
                 error(
                     declared,
                     "subscription",
@@ -284,7 +284,7 @@ fn capture_inner(
     })
     .map_err(|cause| dependency_error(source, "dns", cause))?;
     let mut ech_paths = Vec::new();
-    for node in &config.nodes {
+    for node in config.nodes() {
         if node.uses_tls() {
             honk_outbound::tls::validate_connector_config_with_ech_reader(node, |path| {
                 let reader = DependencyReader::Ech(ech_paths.len(), path.to_owned());
@@ -518,7 +518,7 @@ impl Capture {
             .hosts
             .iter()
             .map(String::as_str)
-            .chain(active.nodes.iter().filter_map(|node| {
+            .chain(active.nodes().filter_map(|node| {
                 if !node.uses_tls() {
                     return None;
                 }

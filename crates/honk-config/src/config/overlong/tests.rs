@@ -7,13 +7,9 @@ use crate::node::Node;
 // Build the same canonical nodes and members as runtime admission. Restore
 // the exits afterward so the length checker can see invalid routes too.
 fn bind_members(mut config: Config) -> Config {
-    let exits: Vec<_> = config
-        .groups
-        .iter_mut()
-        .map(|group| group.exit.take())
-        .collect();
+    let exits: Vec<_> = config.groups_mut().map(|group| group.exit.take()).collect();
     let mut bound = config.assemble(resolve_group_filters).unwrap();
-    for (group, exit) in bound.groups.iter_mut().zip(exits) {
+    for (group, exit) in bound.groups_mut().zip(exits) {
         group.exit = exit;
     }
     bound
@@ -81,25 +77,23 @@ fn oracle(config: &Config) -> Option<usize> {
             inner + usize::from(exit.is_some() && exit != next)
         }
     }
-    if config.groups.iter().all(|group| group.exit.is_none()) {
+    if config.groups().all(|group| group.exit.is_none()) {
         return None;
     }
     let mut by_name: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for node in &config.nodes {
+    for node in config.nodes() {
         by_name.entry(node.name.as_str()).or_default().push(node);
     }
     let walk = Walk {
-        by_id: config.nodes.iter().map(|node| (node.id, node)).collect(),
+        by_id: config.nodes().map(|node| (node.id, node)).collect(),
         by_name,
         groups: config
-            .groups
-            .iter()
+            .groups()
             .map(|group| (group.name.as_str(), group))
             .collect(),
     };
     config
-        .groups
-        .iter()
+        .groups()
         .position(|group| walk.longest(group, &[], None) > crate::node::MAX_CHAIN_HOPS)
 }
 
@@ -273,7 +267,10 @@ fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
     })
     .to_string();
     let mut cfg = Config::from_json_str(&text).unwrap();
-    resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    let nodes = cfg.nodes_vec();
+    let mut groups = cfg.groups_vec();
+    resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
     cfg
 }
 
@@ -346,6 +343,9 @@ fn a_cycle_through_exit_groups_counts_each_group_once() {
     })
     .to_string();
     let mut config = Config::from_json_str(&text).unwrap();
-    resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
+    let nodes = config.nodes_vec();
+    let mut groups = config.groups_vec();
+    resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
     assert_eq!(config.overlong_group_route(), None);
 }

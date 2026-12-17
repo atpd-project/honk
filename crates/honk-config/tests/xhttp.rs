@@ -572,7 +572,7 @@ fn direct_alpn_must_normalize_before_config_admission() {
             assert!(node.validate_protocol().is_err());
             assert!(
                 honk_config::Config {
-                    nodes: vec![node.clone()],
+                    outbounds: vec![honk_config::OutboundItem::Node(Box::new(node.clone()))],
                     ..Default::default()
                 }
                 .validate()
@@ -584,7 +584,7 @@ fn direct_alpn_must_normalize_before_config_admission() {
         node.id = node.derive_id();
         assert_eq!(node.id, canonical.id);
         honk_config::Config {
-            nodes: vec![node],
+            outbounds: vec![honk_config::OutboundItem::Node(Box::new(node))],
             ..Default::default()
         }
         .validate()
@@ -634,7 +634,7 @@ fn direct_options_must_normalize_before_config_admission() {
         assert!(node.validate_protocol().is_err());
         assert!(
             honk_config::Config {
-                nodes: vec![node.clone()],
+                outbounds: vec![honk_config::OutboundItem::Node(Box::new(node.clone()))],
                 ..Default::default()
             }
             .validate()
@@ -643,7 +643,7 @@ fn direct_options_must_normalize_before_config_admission() {
         node.normalize_stream_transport().unwrap();
         node.id = node.derive_id();
         honk_config::Config {
-            nodes: vec![node],
+            outbounds: vec![honk_config::OutboundItem::Node(Box::new(node))],
             ..Default::default()
         }
         .validate()
@@ -678,7 +678,10 @@ fn vmess_xhttp_tls_posture_has_distinct_reload_identity() {
     assert_ne!(plain.id, tls.id);
     assert_ne!(plain.derive_id(), tls.derive_id());
     let config = honk_config::Config {
-        nodes: vec![plain, tls],
+        outbounds: vec![
+            honk_config::OutboundItem::Node(Box::new(plain)),
+            honk_config::OutboundItem::Node(Box::new(tls)),
+        ],
         ..Default::default()
     };
     config.validate().unwrap();

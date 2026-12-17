@@ -163,7 +163,7 @@ pub fn append_node_source(
     node.id = node.derive_id();
 
     let validation_cfg = crate::Config {
-        nodes: vec![node.clone()],
+        outbounds: vec![crate::OutboundItem::Node(Box::new(node.clone()))],
         ..Default::default()
     };
     if let Err(err) = validation_cfg.validate_detailed() {
@@ -176,8 +176,7 @@ pub fn append_node_source(
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     if let Ok(existing_cfg) = crate::Config::from_json_str(&source.content)
         && existing_cfg
-            .nodes
-            .iter()
+            .nodes()
             .any(|existing| existing.name == name || existing.id == node.id)
     {
         return Err(SourceEditError::default());
@@ -206,7 +205,7 @@ pub fn remove_node_source(
     let cfg =
         crate::Config::from_json_str(&source.content).map_err(|_| SourceEditError::default())?;
     let mut matching_names = Vec::new();
-    for node in &cfg.nodes {
+    for node in cfg.nodes() {
         if node.id == id {
             matching_names.push(node.name.clone());
         }

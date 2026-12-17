@@ -379,22 +379,20 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
     let chain = Node::chain_from_nodes("configured", &[&front, &land])?;
     let replacement = canonical_socks5("override", "127.0.0.1", 11083, None);
     let (chain_id, replacement_id) = (chain.id, replacement.id);
-    let mut config = Config {
-        groups: vec![
-            Group {
-                name: "north".into(),
-                nodes: vec![chain.id],
-                ..Default::default()
-            },
-            Group {
-                name: "south".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-        ],
-        nodes: vec![front, land, chain, replacement],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "north".into(),
+            nodes: vec![chain.id],
+            ..Default::default()
+        },
+        Group {
+            name: "south".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+    ]);
+    config.extend_nodes([front, land, chain, replacement]);
     config.ensure_builtin_nodes();
     config.global_mut().nfqueue_enable = false;
     let mut cp = control_plane(config.clone());
@@ -495,11 +493,13 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
     };
     let generation = cp.ebpf.read().await.routing_policy_generation();
     check(generation).await?;
-    config.groups.swap(0, 1);
-    config.groups.push(Group {
+    let mut groups = config.groups_vec();
+    groups.swap(0, 1);
+    groups.push(Group {
         name: "third".into(),
         ..Default::default()
     });
+    config.set_groups(groups);
     *cp.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
     check(generation).await?;
@@ -522,7 +522,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
         ReloadOutcome::Rejected
     );
     check(generation + 1).await?;
-    config.groups.retain(|group| group.name != "north");
+    config.retain_groups(|group| group.name != "north");
     *cp.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
     assert_udp_handoff_generations(&handle, base, "north", &[], &[generation + 1]).await;
@@ -551,18 +551,13 @@ fn udp_slot_config() -> (Config, uuid::Uuid) {
     let exit = Node::from_share_link("trojan://password@127.0.0.1:11082#terminal").unwrap();
     let chain = chain_node("configured", &[&front, &exit]);
     let chain_id = chain.id;
-    let mut config = Config {
-        groups: ["neighbor", "owner"]
-            .into_iter()
-            .map(|name| Group {
-                name: name.into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            })
-            .collect(),
-        nodes: vec![front, exit, chain],
+    let mut config = Config::default();
+    config.extend_groups(["neighbor", "owner"].into_iter().map(|name| Group {
+        name: name.into(),
+        nodes: vec![front.id],
         ..Default::default()
-    };
+    }));
+    config.extend_nodes([front, exit, chain]);
     config.ensure_builtin_nodes();
     config.global_mut().nfqueue_enable = false;
     (config, chain_id)
@@ -625,12 +620,12 @@ async fn udp_handoff_partial_promotion_uses_the_reassigned_owners_start() -> any
     let handle = cp.spawn_handle();
     let (_, initial) = udp_routing_root(&handle).await;
 
-    config.groups[1].name = "replacement".into();
+    config.groups_mut().nth(1).unwrap().name = "replacement".into();
     apply_udp_slot_config(&cp, &config).await;
     let (root, owner_start) = udp_routing_root(&handle).await;
     assert!(owner_start > initial);
 
-    config.groups[0].policy = GroupPolicy::Fallback;
+    config.groups_mut().next().unwrap().policy = GroupPolicy::Fallback;
     apply_udp_slot_config(&cp, &config).await;
     let fenced = owner_start + 1;
     assert_eq!(udp_routing_root(&handle).await, (root, fenced));
@@ -643,7 +638,7 @@ async fn udp_handoff_partial_promotion_uses_the_reassigned_owners_start() -> any
     )
     .await;
 
-    config.groups[1].nodes[0] = chain;
+    config.groups_mut().nth(1).unwrap().nodes[0] = chain;
     reload_udp_slot_manager(&cp, &config).await?;
     assert_eq!(udp_routing_root(&handle).await, (root, fenced));
     assert_udp_handoff_generations(
@@ -667,7 +662,7 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     let handle = cp.spawn_handle();
     let (root, initial) = udp_routing_root(&handle).await;
     let mut chained = flat.clone();
-    chained.groups[1].nodes[0] = chain;
+    chained.groups_mut().nth(1).unwrap().nodes[0] = chain;
     *cp.config.write().await = Arc::new(chained.clone());
     apply_udp_slot_config(&cp, &chained).await;
     let (chain_root, chain_floor) = udp_routing_root(&handle).await;
@@ -704,8 +699,8 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     )
     .await;
 
-    chained.groups[0].policy = GroupPolicy::Fallback;
-    flat.groups[0].policy = GroupPolicy::Fallback;
+    chained.groups_mut().next().unwrap().policy = GroupPolicy::Fallback;
+    flat.groups_mut().next().unwrap().policy = GroupPolicy::Fallback;
     apply_udp_slot_config(&cp, &chained).await;
     let unrelated_fence = rejected_fence + 1;
     assert_eq!(
@@ -754,7 +749,7 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     )
     .await;
 
-    flat.groups[1].name = "replacement".into();
+    flat.groups_mut().nth(1).unwrap().name = "replacement".into();
     apply_udp_slot_config(&cp, &flat).await;
     let (_, replacement_floor) = udp_routing_root(&handle).await;
     assert_udp_handoff_generations(
@@ -773,28 +768,30 @@ async fn udp_handoff_affected_slot_reuse_requires_full_publication() -> anyhow::
     use crate::control::tests::support::control_plane;
 
     let (mut config, chain) = udp_slot_config();
-    let flat = std::mem::replace(&mut config.groups[1].nodes[0], chain);
+    let flat = std::mem::replace(&mut config.groups_mut().nth(1).unwrap().nodes[0], chain);
     let cp = control_plane(config.clone());
     let handle = cp.spawn_handle();
     let (root, initial) = udp_routing_root(&handle).await;
     assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[0, initial], &[initial + 1])
         .await;
 
-    config.groups[0].policy = GroupPolicy::Fallback;
+    config.groups_mut().next().unwrap().policy = GroupPolicy::Fallback;
     apply_udp_slot_config(&cp, &config).await;
     let fenced = initial + 1;
     assert_eq!(udp_routing_root(&handle).await, (root, fenced));
     assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[0, initial, fenced], &[]).await;
 
-    config.groups[1].nodes[0] = flat;
+    config.groups_mut().nth(1).unwrap().nodes[0] = flat;
     reload_udp_slot_manager(&cp, &config).await?;
     assert_eq!(udp_routing_root(&handle).await, (root, fenced));
     assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[initial, fenced], &[0]).await;
 
     let mut absent = config.clone();
-    absent.groups.pop().unwrap();
+    let mut absent_groups = absent.groups_vec();
+    absent_groups.pop().unwrap();
+    absent.set_groups(absent_groups);
     let mut rebound = config.clone();
-    rebound.groups[1].name = "replacement".into();
+    rebound.groups_mut().nth(1).unwrap().name = "replacement".into();
     for candidate in [&absent, &rebound, &config] {
         reload_udp_slot_manager(&cp, candidate).await?;
         assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[], &[fenced]).await;
@@ -861,13 +858,15 @@ async fn udp_handoff_partial_flat_aba_cannot_inherit_chain_owner_age() -> anyhow
     let handle = cp.spawn_handle();
     let (root, initial) = udp_routing_root(&handle).await;
 
-    let owner = config.groups.pop().unwrap();
+    let mut groups = config.groups_vec();
+    let owner = groups.pop().unwrap();
+    config.set_groups(groups);
     reload_udp_slot_manager(&cp, &config).await?;
-    config.groups.push(owner);
+    config.push_group(owner);
     reload_udp_slot_manager(&cp, &config).await?;
     assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[0, initial], &[]).await;
 
-    config.groups[1].nodes[0] = chain;
+    config.groups_mut().nth(1).unwrap().nodes[0] = chain;
     reload_udp_slot_manager(&cp, &config).await?;
     assert_eq!(udp_routing_root(&handle).await, (root, initial));
     assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[], &[0, initial]).await;
@@ -936,7 +935,7 @@ async fn udp_handoff_missing_auxiliary_cannot_skip_the_cached_group_cutoff() -> 
     assert!(handoff.is_none());
     assert_eq!(group.as_ref().map(|group| group.name()), Some("owner"));
 
-    config.groups[1].nodes[0] = chain;
+    config.groups_mut().nth(1).unwrap().nodes[0] = chain;
     apply_udp_slot_config(&cp, &config).await;
     let refused = lookup(53000, Some(53000))
         .await
@@ -995,7 +994,7 @@ async fn udp_handoff_revalidates_the_original_group_after_a_mode_replacement() -
     assert!(matches!(selected.constraint, OutboundConstraint::Any));
     revalidate(&original)?;
 
-    config.groups[1].name = "successor".into();
+    config.groups_mut().nth(1).unwrap().name = "successor".into();
     apply_udp_slot_config(&cp, &config).await;
     assert!(revalidate(&original).is_err());
     let waiting = capture(0).await?;
@@ -1006,7 +1005,7 @@ async fn udp_handoff_revalidates_the_original_group_after_a_mode_replacement() -
 
     // A manager-only promotion can raise the cutoff without a kernel root switch.
     let root = udp_routing_root(&handle).await;
-    config.groups[1].nodes[0] = chain;
+    config.groups_mut().nth(1).unwrap().nodes[0] = chain;
     reload_udp_slot_manager(&cp, &config).await?;
     assert_eq!(udp_routing_root(&handle).await, root);
     assert!(revalidate(&waiting).is_err());
@@ -1031,11 +1030,10 @@ struct RouteFixture {
 
 impl RouteFixture {
     fn new(nodes: Vec<Node>, groups: Vec<honk_config::group::Group>) -> Self {
-        let control = crate::control::tests::support::control_plane(honk_config::Config {
-            nodes: nodes.clone(),
-            groups,
-            ..Default::default()
-        });
+        let mut cfg = honk_config::Config::default();
+        cfg.extend_nodes(nodes.clone());
+        cfg.extend_groups(groups);
+        let control = crate::control::tests::support::control_plane(cfg);
         let generation = control.runtime_registry.read().clone();
         Self {
             control,

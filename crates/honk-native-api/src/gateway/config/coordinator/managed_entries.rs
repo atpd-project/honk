@@ -29,7 +29,7 @@ impl Worker {
         };
         let content = match &mutation {
             Mutation::CreateNode(input) => {
-                if active.nodes.iter().any(|node| node.name == input.name) {
+                if active.nodes().any(|node| node.name == input.name) {
                     return Err(management::conflict());
                 }
                 append_node_source(main, &input.name, &input.link).map_err(|error| {
@@ -62,7 +62,7 @@ impl Worker {
             Mutation::DeleteNode(id) => {
                 let node = uuid::Uuid::parse_str(id)
                     .ok()
-                    .and_then(|id| active.nodes.iter().find(|node| node.id == id));
+                    .and_then(|id| active.nodes().find(|node| node.id == id));
                 let Some(node) = node else {
                     return Ok(Completion::Deleted(0));
                 };
@@ -79,8 +79,7 @@ impl Worker {
                 }
                 let identity = catalog.snapshot();
                 let groups: Vec<_> = active
-                    .groups
-                    .iter()
+                    .groups()
                     .filter(|group| group.final_outbound.as_deref() == Some(node.name.as_str()))
                     .filter_map(|group| identity.groups.get(&group.name))
                     .collect();
@@ -141,8 +140,7 @@ impl Worker {
             .await?;
         let created = match &mutation {
             Mutation::CreateNode(input) => candidate
-                .nodes
-                .iter()
+                .nodes()
                 .find(|node| node.name == input.name && node.subscription_id.is_none())
                 .map(|node| ("nodes", node.id)),
             Mutation::CreateProvider(input) => candidate

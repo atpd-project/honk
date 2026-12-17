@@ -25,10 +25,10 @@ fn test_config_json_parses() {
 
     // One socks5 node plus at least one group. (config.json is a live example:
     // assert shape, not exact rule counts.)
-    assert_eq!(config.nodes.len(), 1);
-    assert_eq!(config.nodes[0].name, "iris-1");
-    assert!(!config.groups.is_empty());
-    assert_eq!(config.groups[0].name, "iris");
+    assert_eq!(config.node_count(), 1);
+    assert_eq!(config.nodes().next().unwrap().name, "iris-1");
+    assert!(config.group_count() > 0);
+    assert_eq!(config.groups().next().unwrap().name, "iris");
 
     // Routing ends in a direct fallback.
     assert!(!config.routing.rules.is_empty());
@@ -53,10 +53,10 @@ fn test_config_min_json_parses() {
     config.validate().expect("config.min.json invalid");
 
     assert_eq!(config.global().lan_interface, vec!["veth0".to_string()]);
-    assert_eq!(config.nodes.len(), 1);
-    assert_eq!(config.nodes[0].name, "iris-1");
-    assert_eq!(config.groups.len(), 1);
-    assert_eq!(config.groups[0].name, "iris");
+    assert_eq!(config.node_count(), 1);
+    assert_eq!(config.nodes().next().unwrap().name, "iris-1");
+    assert_eq!(config.group_count(), 1);
+    assert_eq!(config.groups().next().unwrap().name, "iris");
     assert_eq!(config.routing.rules.len(), 1);
     assert_eq!(config.routing.default_outbound, "direct");
     assert!(config.experimental.cache_file.stores_selections());

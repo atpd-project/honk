@@ -124,13 +124,15 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
     let reopened = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
     let edge = reopened
         .config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "edge")
         .unwrap();
     assert_eq!(edge.address, "127.0.0.1:1080");
-    assert_eq!(reopened.config.groups[0].name, "proxy");
-    assert_eq!(reopened.config.groups[0].nodes, vec![edge.id]);
+    assert_eq!(reopened.config.groups().next().unwrap().name, "proxy");
+    assert_eq!(
+        reopened.config.groups().next().unwrap().nodes,
+        vec![edge.id]
+    );
     assert_eq!(reopened.config.subscriptions[0].name, "feed");
     assert_eq!(
         reopened.config.subscriptions[0].url,
@@ -163,13 +165,13 @@ fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
     assert!(stripped_config_matches(&original, &mut reparsed));
 
     let mut changed = reparsed.clone();
-    changed.nodes[0].address = "127.0.0.1:1081".into();
+    changed.nodes_mut().next().unwrap().address = "127.0.0.1:1081".into();
     assert!(!stripped_config_matches(&original, &mut changed));
     let mut changed = reparsed.clone();
-    changed.nodes[0].id = uuid::Uuid::new_v4();
+    changed.nodes_mut().next().unwrap().id = uuid::Uuid::new_v4();
     assert!(!stripped_config_matches(&original, &mut changed));
     let mut changed = reparsed.clone();
-    changed.groups[0].name = "different".into();
+    changed.groups_mut().next().unwrap().name = "different".into();
     assert!(!stripped_config_matches(&original, &mut changed));
     reparsed.subscriptions[0].url = "http://127.0.0.1:9/changed".into();
     assert!(!stripped_config_matches(&original, &mut reparsed));

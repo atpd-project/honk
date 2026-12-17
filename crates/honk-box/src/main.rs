@@ -192,7 +192,7 @@ mod userspace_entry {
                 userspace.state_db(),
             )));
         }
-        if !cfg.nodes.is_empty() {
+        if cfg.nodes().next().is_some() {
             let (check_interval, check_timeout) = userspace.check_schedule();
             box_rt.register_component(Arc::new(HealthCheckComponent::new(
                 Arc::clone(userspace.alive_set()),

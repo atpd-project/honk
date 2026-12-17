@@ -57,16 +57,14 @@ pub(in crate::control) fn health_registrations<'a>(
 ) -> std::collections::HashMap<uuid::Uuid, (&'a str, Option<&'a str>)> {
     let exits: BTreeSet<_> = if reachable.is_empty() {
         config
-            .groups
-            .iter()
+            .groups()
             .filter_map(|group| group.exit.as_deref())
             .collect()
     } else {
         BTreeSet::new()
     };
     config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| {
             reachable.contains_key(&node.id)
                 || (reachable.is_empty() && !exits.contains(node.name.as_str()))
@@ -97,11 +95,12 @@ pub(in crate::control) fn sync_health_check_nodes(
 pub(in crate::control) fn idle_group_registrations(
     config: &Config,
 ) -> Vec<honk_outbound::alive::IdleGroupRegistration> {
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let node_by_id: std::collections::HashMap<uuid::Uuid, &honk_config::node::Node> =
-        config.nodes.iter().map(|node| (node.id, node)).collect();
-    config
-        .groups
+        nodes.iter().map(|node| (node.id, node)).collect();
+    groups
         .iter()
         .enumerate()
         .map(|(index, group)| {
@@ -115,7 +114,7 @@ pub(in crate::control) fn idle_group_registrations(
                     members.insert(honk_config::config::BLOCK_NODE_ID);
                 }
                 Some(name) => {
-                    if let Some(node) = config.nodes.iter().find(|node| node.name == name) {
+                    if let Some(node) = nodes.iter().find(|node| node.name == name) {
                         members.insert(node.id);
                     }
                 }
@@ -169,8 +168,7 @@ pub(in crate::control) fn idle_group_registrations(
 /// never go stale here.
 pub(in crate::control) fn group_check_url_registrations(config: &Config) -> Vec<(String, String)> {
     config
-        .groups
-        .iter()
+        .groups()
         .filter(|g| g.policy != GroupPolicy::Selector && g.check_url.is_some())
         .map(|group| {
             (
@@ -260,9 +258,11 @@ pub(in crate::control) fn install_selector_warm_callback(
 /// The first containing group supplies the raw callback's slot hint. Routed
 /// publication resolves every affected group against the committed routing plan.
 pub(in crate::control) fn build_outbound_id_map(config: &Config) -> OutboundHealthIndex {
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let mut map = std::collections::HashMap::new();
-    for i in 0..config.groups.len() {
+    for i in 0..groups.len() {
         let id = OutboundIndex::UserBase as u8 + i as u8;
         for node_id in group_leaf_ids(&graph, i) {
             map.entry(node_id).or_insert(id);
@@ -279,7 +279,7 @@ pub(in crate::control) fn extend_route_health_dependencies(
     manager: &GroupManager,
     map: &mut OutboundHealthIndex,
 ) {
-    for (index, group) in config.groups.iter().enumerate() {
+    for (index, group) in config.groups().enumerate() {
         let outbound = OutboundIndex::UserBase as u8 + index as u8;
         manager.visit_route_health_dependencies(&group.name, |node| {
             map.entry(node).or_insert(outbound);
@@ -321,9 +321,10 @@ pub(crate) fn group_connectivity_snapshot(
     group_manager: &GroupManager,
     alive_set: &AliveDialerSet,
 ) -> Vec<GroupConnectivity> {
-    let groups = config
-        .groups
+    let group_list: Vec<_> = config.groups().collect();
+    let groups = group_list
         .iter()
+        .copied()
         .enumerate()
         .map(|(index, group)| (OutboundIndex::UserBase as u8 + index as u8, group));
     connectivity_snapshot(groups, |group, domain, family| {
@@ -426,15 +427,17 @@ impl ControlPlane {
         let score = {
             let current = self.group_manager.read();
             anyhow::ensure!(
-                !current.has_exits() && config.groups.iter().all(|g| g.exit.is_none()),
+                !current.has_exits() && config.groups().all(|g| g.exit.is_none()),
                 "group exits require a full configuration reload"
             );
             current.score_state()
         };
+        let config_groups = config.groups_vec();
+        let config_nodes = config.nodes_vec();
         let new_gm = Arc::new(GroupManager::with_alive_set_and_score_state(
-            &config.groups,
-            &config.nodes,
-            Some(self.alive_set.clone()),
+            &config_groups,
+            &config_nodes,
+            Some(Arc::clone(&self.alive_set)),
             score,
         ));
         let runtimes = self.runtime_registry.read().clone();
@@ -444,7 +447,7 @@ impl ControlPlane {
         new_gm.migrate_selector_choices_from(&self.group_manager.read());
         install_interrupt_callback(
             &new_gm,
-            &config.groups,
+            &config_groups,
             &self.connection_tracker,
             &self.diagnostics,
             self.diagnostics.read().generation,
@@ -456,7 +459,7 @@ impl ControlPlane {
             install_selector_warm_callback(&new_gm, &self.selector_warm_notify, &self.alive_set);
         }
         if let Some(ref db) = self.cache_db {
-            let db_cb = db.clone();
+            let db_cb = Arc::clone(db);
             new_gm.set_persist_callback(Some(Arc::new(move |group, network, member| {
                 db_cb.save_network_selector(group, network, member);
             })));
@@ -464,7 +467,7 @@ impl ControlPlane {
         let targets = health_registrations(&config, &build_outbound_id_map(&config));
         let idle_groups = idle_group_registrations(&config);
         let check_urls = group_check_url_registrations(&config);
-        let group_count = config.groups.len();
+        let group_count = config_groups.len();
         let ((added, removed), probe_wake) = {
             #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();

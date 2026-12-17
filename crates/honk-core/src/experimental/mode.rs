@@ -69,7 +69,7 @@ impl ModeTarget {
         config: &honk_config::Config,
         groups: &std::collections::HashMap<String, String>,
     ) -> Option<Self> {
-        let mut nodes = config.nodes.iter().filter(|node| node.name == name);
+        let mut nodes = config.nodes().filter(|node| node.name == name);
         let node = nodes.next();
         let group = groups.get(name);
         if nodes.next().is_some() || (node.is_some() && group.is_some()) {
@@ -100,7 +100,7 @@ impl ModeTarget {
         groups: &std::collections::HashMap<String, String>,
     ) -> bool {
         match self {
-            Self::Node { id, .. } => config.nodes.iter().any(|node| node.id == *id),
+            Self::Node { id, .. } => config.nodes().any(|node| node.id == *id),
             Self::Group { id, name } => groups.get(name) == Some(id),
         }
     }
@@ -457,8 +457,7 @@ impl DatapathFlagsHandle {
                     // Never replace a stale pinned identity by today's same-name object.
                     if target.is_none() {
                         *target = config
-                            .groups
-                            .iter()
+                            .groups()
                             .find_map(|group| {
                                 groups.get(&group.name).map(|id| ModeTarget::Group {
                                     id: id.clone(),
@@ -466,7 +465,7 @@ impl DatapathFlagsHandle {
                                 })
                             })
                             .or_else(|| {
-                                config.nodes.first().map(|node| ModeTarget::Node {
+                                config.nodes().next().map(|node| ModeTarget::Node {
                                     id: node.id,
                                     name: node.name.clone(),
                                 })

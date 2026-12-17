@@ -114,20 +114,77 @@ impl LogConfig {
     }
 }
 
+/// A unified outbound entry in [`Config::outbounds`] (either a proxy node or a policy group).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum OutboundItem {
+    Node(Box<Node>),
+    Group(Box<Group>),
+}
+
+impl OutboundItem {
+    pub fn as_node(&self) -> Option<&Node> {
+        match self {
+            Self::Node(n) => Some(n),
+            Self::Group(_) => None,
+        }
+    }
+
+    pub fn as_node_mut(&mut self) -> Option<&mut Node> {
+        match self {
+            Self::Node(n) => Some(n),
+            Self::Group(_) => None,
+        }
+    }
+
+    pub fn as_group(&self) -> Option<&Group> {
+        match self {
+            Self::Group(g) => Some(g),
+            Self::Node(_) => None,
+        }
+    }
+
+    pub fn as_group_mut(&mut self) -> Option<&mut Group> {
+        match self {
+            Self::Group(g) => Some(g),
+            Self::Node(_) => None,
+        }
+    }
+}
+
+impl From<Node> for OutboundItem {
+    fn from(node: Node) -> Self {
+        Self::Node(Box::new(node))
+    }
+}
+
+impl From<Group> for OutboundItem {
+    fn from(group: Group) -> Self {
+        Self::Group(Box::new(group))
+    }
+}
+
 /// Main honk configuration.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Config {
     pub log: LogConfig,
-    pub dns: DnsConfig,
-    pub routing: RoutingConfig,
-    pub nodes: Vec<Node>,
-    pub groups: Vec<Group>,
-    pub subscriptions: Vec<Subscription>,
-    pub experimental: ExperimentalConfig,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inbounds: Vec<crate::inbound::InboundConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outbounds: Vec<OutboundItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
+    #[serde(rename = "providers", skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(rename = "route")]
+    pub routing: RoutingConfig,
+    pub dns: DnsConfig,
+    pub experimental: ExperimentalConfig,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub http_clients: Vec<HttpClientConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<crate::experimental::SystemServiceConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
 }
 
@@ -137,56 +194,6 @@ fn is_false_bool(v: &bool) -> bool {
 
 fn is_true_bool(v: &bool) -> bool {
     *v
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireOutboundItem<'a> {
-    Node(&'a Node),
-    Group(&'a Group),
-}
-
-impl Serialize for Config {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct WireConfig<'a> {
-            log: &'a LogConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            inbounds: &'a Vec<crate::inbound::InboundConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            outbounds: Vec<WireOutboundItem<'a>>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            endpoints: &'a Vec<crate::endpoint::EndpointConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            providers: &'a Vec<Subscription>,
-            route: &'a RoutingConfig,
-            dns: &'a DnsConfig,
-            experimental: &'a ExperimentalConfig,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            http_clients: &'a Vec<HttpClientConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            services: &'a Vec<crate::experimental::SystemServiceConfig>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
-        }
-        let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
-        outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
-        outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
-        WireConfig {
-            log: &self.log,
-            inbounds: &self.inbounds,
-            outbounds,
-            endpoints: &self.endpoints,
-            providers: &self.subscriptions,
-            route: &self.routing,
-            dns: &self.dns,
-            experimental: &self.experimental,
-            http_clients: &self.http_clients,
-            services: &self.services,
-            certificate_providers: &self.certificate_providers,
-        }
-        .serialize(serializer)
-    }
 }
 
 /// Global configuration matching dae `global { ... }` section.
@@ -852,8 +859,8 @@ fn config_validation_error(
     )
 }
 
-fn remap_group_node_ids(
-    groups: &mut [Group],
+fn remap_group_node_ids<'a>(
+    groups: impl Iterator<Item = &'a mut Group>,
     node_ids: impl Iterator<Item = (uuid::Uuid, uuid::Uuid, bool)>,
     source: &SourceRef,
 ) -> Result<(), DetailedConfigError> {
@@ -888,7 +895,7 @@ fn remap_group_node_ids(
         return Ok(());
     }
 
-    for (group_index, group) in groups.iter_mut().enumerate() {
+    for (group_index, group) in groups.enumerate() {
         let mut members = Vec::with_capacity(if changed { group.nodes.len() } else { 0 });
         for (member_index, id) in group.nodes.iter().enumerate() {
             let id = match stored.get(id) {
@@ -1026,10 +1033,119 @@ impl Config {
             .push(crate::endpoint::EndpointConfig::from_tailscale(ts));
     }
 
+    /// Iterate over all proxy nodes in `outbounds[]`.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.outbounds.iter().filter_map(OutboundItem::as_node)
+    }
+
+    /// Mutably iterate over all proxy nodes in `outbounds[]`.
+    pub fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Node> {
+        self.outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_node_mut)
+    }
+
+    /// Iterate over all policy groups in `outbounds[]`.
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.outbounds.iter().filter_map(OutboundItem::as_group)
+    }
+
+    /// Mutably iterate over all policy groups in `outbounds[]`.
+    pub fn groups_mut(&mut self) -> impl Iterator<Item = &mut Group> {
+        self.outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_group_mut)
+    }
+
+    /// Clone all proxy nodes into a `Vec<Node>`.
+    pub fn nodes_vec(&self) -> Vec<Node> {
+        self.nodes().cloned().collect()
+    }
+
+    /// Clone all policy groups into a `Vec<Group>`.
+    pub fn groups_vec(&self) -> Vec<Group> {
+        self.groups().cloned().collect()
+    }
+
+    /// Number of proxy nodes in `outbounds[]`.
+    pub fn node_count(&self) -> usize {
+        self.nodes().count()
+    }
+
+    /// Number of policy groups in `outbounds[]`.
+    pub fn group_count(&self) -> usize {
+        self.groups().count()
+    }
+
+    /// Append a proxy node to `outbounds[]`.
+    pub fn push_node(&mut self, node: Node) {
+        self.outbounds.push(OutboundItem::Node(Box::new(node)));
+    }
+
+    /// Append a policy group to `outbounds[]`.
+    pub fn push_group(&mut self, group: Group) {
+        self.outbounds.push(OutboundItem::Group(Box::new(group)));
+    }
+
+    /// Append multiple proxy nodes to `outbounds[]`.
+    pub fn extend_nodes(&mut self, nodes: impl IntoIterator<Item = Node>) {
+        self.outbounds
+            .extend(nodes.into_iter().map(|n| OutboundItem::Node(Box::new(n))));
+    }
+
+    /// Append multiple policy groups to `outbounds[]`.
+    pub fn extend_groups(&mut self, groups: impl IntoIterator<Item = Group>) {
+        self.outbounds
+            .extend(groups.into_iter().map(|g| OutboundItem::Group(Box::new(g))));
+    }
+
+    /// Retain only proxy nodes matching `f` (groups are preserved untouched).
+    pub fn retain_nodes(&mut self, mut f: impl FnMut(&Node) -> bool) {
+        self.outbounds.retain(|item| match item {
+            OutboundItem::Node(n) => f(n),
+            OutboundItem::Group(_) => true,
+        });
+    }
+
+    /// Retain only policy groups matching `f` (nodes are preserved untouched).
+    pub fn retain_groups(&mut self, mut f: impl FnMut(&Group) -> bool) {
+        self.outbounds.retain(|item| match item {
+            OutboundItem::Group(g) => f(g),
+            OutboundItem::Node(_) => true,
+        });
+    }
+
+    /// Replace all proxy nodes in `outbounds[]` while preserving groups.
+    pub fn set_nodes(&mut self, nodes: Vec<Node>) {
+        self.retain_nodes(|_| false);
+        self.extend_nodes(nodes);
+    }
+
+    /// Replace all policy groups in `outbounds[]` while preserving nodes.
+    pub fn set_groups(&mut self, groups: Vec<Group>) {
+        self.retain_groups(|_| false);
+        self.extend_groups(groups);
+    }
+
+    /// Resolve programmatic groups against the current nodes and subscriptions in-place.
+    pub fn resolve_programmatic_groups(&mut self) {
+        let nodes = self.nodes_vec();
+        let mut groups = self.groups_vec();
+        crate::group_filter::resolve_programmatic_groups(&mut groups, &nodes, &self.subscriptions);
+        let mut group_iter = groups.into_iter();
+        for item in &mut self.outbounds {
+            if let OutboundItem::Group(g) = item
+                && let Some(updated) = group_iter.next()
+            {
+                **g = updated;
+            }
+        }
+    }
+
     /// Inject the built-in `direct`/`block` nodes and any synthesized `tailscale`
     /// instance outbounds unless already present. Idempotent.
     pub fn ensure_builtin_nodes(&mut self) {
-        for builtin in std::iter::once(Self::builtin_direct_node())
+        let builtins: Vec<Node> = std::iter::once(Self::builtin_direct_node())
             .chain(std::iter::once(Self::builtin_block_node()))
             .chain(
                 self.endpoints
@@ -1037,9 +1153,10 @@ impl Config {
                     .filter_map(|ep| ep.tailscale.as_deref())
                     .map(Self::builtin_tailscale_node),
             )
-        {
-            if !self.nodes.iter().any(|n| n.name == builtin.name) {
-                self.nodes.push(builtin);
+            .collect();
+        for builtin in builtins {
+            if !self.nodes().any(|n| n.name == builtin.name) {
+                self.push_node(builtin);
             }
         }
     }
@@ -1057,8 +1174,7 @@ impl Config {
             }
         };
         Some(
-            self.nodes
-                .iter()
+            self.nodes()
                 .find(|n| n.name == name)
                 .cloned()
                 .unwrap_or(fresh),
@@ -1188,11 +1304,7 @@ impl Config {
         }
         let mut config = parse_json_str_detailed(&content, diagnostics, source.clone())?;
         config.derive_physical_node_ids(&source)?;
-        crate::group_filter::resolve_programmatic_groups(
-            &mut config.groups,
-            &config.nodes,
-            &config.subscriptions,
-        );
+        config.resolve_programmatic_groups();
         Ok(config)
     }
 
@@ -1234,11 +1346,7 @@ impl Config {
         let result =
             parse_json_str_detailed(s, diagnostics, source.clone()).and_then(|mut config| {
                 config.derive_physical_node_ids(&source)?;
-                crate::group_filter::resolve_programmatic_groups(
-                    &mut config.groups,
-                    &config.nodes,
-                    &config.subscriptions,
-                );
+                config.resolve_programmatic_groups();
                 Ok(config)
             });
         finish_attempt(result, diagnostics)
@@ -1247,7 +1355,7 @@ impl Config {
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         let check_tolerance_ms = self.global().check_tolerance_ms;
-        for group in &mut self.groups {
+        for group in self.groups_mut() {
             if group.policy == crate::group::GroupPolicy::URLTest && !group.own.tolerance {
                 group.tolerance = check_tolerance_ms;
             }
@@ -1255,72 +1363,78 @@ impl Config {
         for ts in self.tailscales_mut() {
             ts.id = ts.derived_id();
         }
-        let endpoints = &self.endpoints;
-        let preserve_aliases = self.groups.iter().any(|group| !group.nodes.is_empty())
+        let preserve_aliases = self.groups().any(|group| !group.nodes.is_empty())
             && self
-                .nodes
-                .iter()
+                .nodes()
                 .any(|node| !node.id.is_nil() && node.chain_hops().is_some());
-        let identities = self.nodes.iter_mut().filter_map(|node| {
-            let previous = node.id;
-            let chain = match node.outbound {
-                crate::node::OutboundConfig::Direct | crate::node::OutboundConfig::Block => {
-                    return None;
-                }
-                crate::node::OutboundConfig::Chain(_) => true,
-                crate::node::OutboundConfig::Tailscale => {
-                    let ts = endpoints
-                        .iter()
-                        .filter_map(|ep| ep.tailscale.as_deref())
-                        .find(|ts| ts.name == node.name)?;
-                    node.id = ts.id;
-                    false
-                }
-                _ => {
-                    node.id = node.derive_id();
-                    false
-                }
-            };
-            Some((node, previous, chain))
-        });
-        let remap =
-            |(node, previous, chain): (&mut Node, uuid::Uuid, bool)| (previous, node.id, chain);
-        if !preserve_aliases {
-            return remap_group_node_ids(&mut self.groups, identities.map(remap), source);
-        }
-
-        let mut identities: Vec<_> = identities.collect();
-        let physical_ids: std::collections::HashSet<_> = identities
-            .iter()
-            .filter_map(|(node, _, chain)| (!*chain).then_some(node.id))
+        let used_group_node_ids: std::collections::HashSet<uuid::Uuid> = if preserve_aliases {
+            self.groups()
+                .flat_map(|group| group.nodes.iter())
+                .copied()
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let endpoints = &self.endpoints;
+        let mut identities: Vec<_> = self
+            .outbounds
+            .iter_mut()
+            .filter_map(OutboundItem::as_node_mut)
+            .filter_map(|node| {
+                let previous = node.id;
+                let chain = match node.outbound {
+                    crate::node::OutboundConfig::Direct | crate::node::OutboundConfig::Block => {
+                        return None;
+                    }
+                    crate::node::OutboundConfig::Chain(_) => true,
+                    crate::node::OutboundConfig::Tailscale => {
+                        let ts = endpoints
+                            .iter()
+                            .filter_map(|ep| ep.tailscale.as_deref())
+                            .find(|ts| ts.name == node.name)?;
+                        node.id = ts.id;
+                        false
+                    }
+                    _ => {
+                        node.id = node.derive_id();
+                        false
+                    }
+                };
+                Some((node, previous, chain))
+            })
             .collect();
-        if identities
-            .iter()
-            .any(|(node, _, chain)| *chain && physical_ids.contains(&node.id))
-        {
-            // Keep a chain's stored alias distinct even when normalization
-            // gives a formerly different physical node that same ID.
-            let used: std::collections::HashSet<_> = identities
+        if preserve_aliases {
+            let physical_ids: std::collections::HashSet<_> = identities
                 .iter()
-                .map(|(_, previous, _)| *previous)
-                .chain(
-                    self.groups
-                        .iter()
-                        .flat_map(|group| group.nodes.iter())
-                        .copied(),
-                )
+                .filter_map(|(node, _, chain)| (!*chain).then_some(node.id))
                 .collect();
-            let mut aliases = (1..=u128::MAX)
-                .rev()
-                .map(uuid::Uuid::from_u128)
-                .filter(|id| !physical_ids.contains(id) && !used.contains(id));
-            for (node, _, chain) in &mut identities {
-                if *chain && physical_ids.contains(&node.id) {
-                    node.id = aliases.next().expect("unused stored membership alias");
+            if identities
+                .iter()
+                .any(|(node, _, chain)| *chain && physical_ids.contains(&node.id))
+            {
+                // Keep a chain's stored alias distinct even when normalization
+                // gives a formerly different physical node that same ID.
+                let used: std::collections::HashSet<_> = identities
+                    .iter()
+                    .map(|(_, previous, _)| *previous)
+                    .chain(used_group_node_ids)
+                    .collect();
+                let mut aliases = (1..=u128::MAX)
+                    .rev()
+                    .map(uuid::Uuid::from_u128)
+                    .filter(|id| !physical_ids.contains(id) && !used.contains(id));
+                for (node, _, chain) in &mut identities {
+                    if *chain && physical_ids.contains(&node.id) {
+                        node.id = aliases.next().expect("unused stored membership alias");
+                    }
                 }
             }
         }
-        remap_group_node_ids(&mut self.groups, identities.into_iter().map(remap), source)
+        let remaps: Vec<_> = identities
+            .into_iter()
+            .map(|(node, previous, chain)| (previous, node.id, chain))
+            .collect();
+        remap_group_node_ids(self.groups_mut(), remaps.into_iter(), source)
     }
 
     fn validate_globals_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
@@ -1495,7 +1609,7 @@ impl Config {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes().enumerate() {
             if matches!(node.protocol(), crate::types::NodeProtocol::Tailscale) {
                 let matches_declared = self
                     .tailscales()
@@ -1556,7 +1670,7 @@ impl Config {
     /// or a group name.
     fn valid_download_detour(&self, detour: &str) -> bool {
         matches!(detour, "" | Self::BUILTIN_DIRECT_NODE | "routing")
-            || self.groups.iter().any(|group| group.name == detour)
+            || self.groups().any(|group| group.name == detour)
     }
 
     /// Custom Clash mode declarations, `default_mode`, and every mode a
@@ -1694,7 +1808,7 @@ impl Config {
                 "geodata download detour must be direct, routing or a group",
             ));
         }
-        if self.groups.len() > MAX_USER_GROUPS {
+        if self.group_count() > MAX_USER_GROUPS {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("groups"),
@@ -1702,7 +1816,7 @@ impl Config {
                 "too many outbound groups",
             ));
         }
-        for (index, group) in self.groups.iter().enumerate() {
+        for (index, group) in self.groups().enumerate() {
             if group
                 .icon
                 .as_deref()
@@ -1723,7 +1837,7 @@ impl Config {
                     "group name must not be empty",
                 ));
             }
-            if self.nodes.iter().any(|node| {
+            if self.nodes().any(|node| {
                 !matches!(
                     node.protocol(),
                     crate::types::NodeProtocol::Direct
@@ -1740,7 +1854,7 @@ impl Config {
             }
         }
         let is_config_node = |name: &str| {
-            self.nodes.iter().any(|node| {
+            self.nodes().any(|node| {
                 !matches!(
                     node.protocol(),
                     crate::types::NodeProtocol::Direct
@@ -1751,7 +1865,7 @@ impl Config {
         };
         let check_outbound = |target: &str, index: Option<usize>| {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
-                || self.groups.iter().any(|group| group.name == target)
+                || self.groups().any(|group| group.name == target)
                 || self.tailscales().any(|ts| ts.name == target)
             {
                 return Ok(());
@@ -1844,7 +1958,7 @@ impl Config {
                 ts.name.as_str(),
                 Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE
             ) || is_config_node(&ts.name)
-                || self.groups.iter().any(|group| group.name == ts.name)
+                || self.groups().any(|group| group.name == ts.name)
             {
                 return Err(config_validation_error(
                     source,
@@ -1858,8 +1972,7 @@ impl Config {
             {
                 let valid_detour = detour == Self::BUILTIN_DIRECT_NODE
                     || (detour != ts.name
-                        && (is_config_node(detour)
-                            || self.groups.iter().any(|g| g.name == detour)));
+                        && (is_config_node(detour) || self.groups().any(|g| g.name == detour)));
                 if !valid_detour {
                     return Err(config_validation_error(
                         source,
@@ -1948,7 +2061,7 @@ impl Config {
                 && !detour.is_empty()
                 && detour != Self::BUILTIN_DIRECT_NODE
                 && !is_config_node(detour)
-                && !self.groups.iter().any(|g| g.name == detour)
+                && !self.groups().any(|g| g.name == detour)
                 && !seen_endpoints.contains(detour)
             {
                 return Err(config_validation_error(
@@ -2260,7 +2373,7 @@ impl Config {
     pub fn validate_detailed(&self) -> Result<(), DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        crate::node::validate_partial_node_collection(&self.nodes)?;
+        crate::node::validate_partial_node_collection(&self.nodes_vec())?;
         self.validate_reserved_names_detailed(&source)?;
         self.validate_references_detailed(&source)
     }
@@ -2274,10 +2387,12 @@ impl Config {
     ///
     /// [`group_graph::compose`]: crate::group_graph::compose
     fn overlong_group_route(&self) -> Option<usize> {
-        if self.groups.iter().all(|group| group.exit.is_none()) {
+        if self.groups().all(|group| group.exit.is_none()) {
             return None;
         }
-        let graph = crate::group_graph::GroupGraph::new(&self.groups, &self.nodes);
+        let groups = self.groups_vec();
+        let nodes = self.nodes_vec();
+        let graph = crate::group_graph::GroupGraph::new(&groups, &nodes);
         let mut walk = overlong::Overlong::new(&graph);
         (0..graph.len()).find(|root| walk.overlong(*root))
     }
@@ -2291,19 +2406,47 @@ impl Config {
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        let mut changed = crate::node::bind_node_collection(&mut self.nodes)?
+        let mut nodes = self.nodes_vec();
+        let mut changed = crate::node::bind_node_collection(&mut nodes)?
             .into_iter()
             .peekable();
-        if changed.peek().is_some() {
-            let identities = self.nodes.iter().enumerate().map(|(index, node)| {
-                let previous = changed
-                    .next_if(|(changed_index, _)| *changed_index == index)
-                    .map_or(node.id, |(_, id)| id);
-                (previous, node.id, node.chain_hops().is_some())
-            });
-            remap_group_node_ids(&mut self.groups, identities, &source)?;
+        let remaps: Option<Vec<_>> = if changed.peek().is_some() {
+            Some(
+                nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, node)| {
+                        let previous = changed
+                            .next_if(|(changed_index, _)| *changed_index == index)
+                            .map_or(node.id, |(_, id)| id);
+                        (previous, node.id, node.chain_hops().is_some())
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let mut groups = self.groups_vec();
+        if let Some(remaps) = remaps {
+            remap_group_node_ids(groups.iter_mut(), remaps.into_iter(), &source)?;
         }
-        rebuild_membership(&mut self.groups, &self.nodes, &self.subscriptions);
+        rebuild_membership(&mut groups, &nodes, &self.subscriptions);
+        let mut node_iter = nodes.into_iter();
+        let mut group_iter = groups.into_iter();
+        for item in &mut self.outbounds {
+            match item {
+                OutboundItem::Node(n) => {
+                    if let Some(updated) = node_iter.next() {
+                        **n = updated;
+                    }
+                }
+                OutboundItem::Group(g) => {
+                    if let Some(updated) = group_iter.next() {
+                        **g = updated;
+                    }
+                }
+            }
+        }
         self.validate_assembled_references(&source)?;
         Ok(self)
     }
@@ -2314,7 +2457,7 @@ impl Config {
     pub fn validate_assembled(&self) -> Result<(), DetailedConfigError> {
         let source = DiagnosticSources::new(None).root();
         self.validate_globals_detailed(&source)?;
-        crate::node::validate_node_collection(&self.nodes)?;
+        crate::node::validate_node_collection(&self.nodes_vec())?;
         self.validate_assembled_references(&source)
     }
 
@@ -2322,16 +2465,12 @@ impl Config {
         // Provider display names are not operator declarations of reserved builtins.
         self.validate_references_detailed(source)?;
 
-        let node_ids: std::collections::HashSet<_> =
-            self.nodes.iter().map(|node| node.id).collect();
-        let group_names: std::collections::HashSet<_> = self
-            .groups
-            .iter()
-            .map(|group| group.name.as_str())
-            .collect();
+        let node_ids: std::collections::HashSet<_> = self.nodes().map(|node| node.id).collect();
+        let group_names: std::collections::HashSet<_> =
+            self.groups().map(|group| group.name.as_str()).collect();
         let target_exists = |target: &str| {
             matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
-                || self.nodes.iter().any(|node| node.name == target)
+                || self.nodes().any(|node| node.name == target)
                 || group_names.contains(target)
                 || self.tailscales().any(|ts| ts.name == target)
         };
@@ -2348,7 +2487,7 @@ impl Config {
             error
         };
 
-        for (group_index, group) in self.groups.iter().enumerate() {
+        for (group_index, group) in self.groups().enumerate() {
             for (member_index, node_id) in group.nodes.iter().enumerate() {
                 if !node_ids.contains(node_id) {
                     return Err(error(
@@ -2406,7 +2545,7 @@ impl Config {
                         "group exit must be a proxy node, not a group or builtin",
                     ));
                 }
-                let mut matches = self.nodes.iter().filter(|node| node.name == exit);
+                let mut matches = self.nodes().filter(|node| node.name == exit);
                 match (matches.next(), matches.next()) {
                     (None, _) => {
                         return Err(reject(
@@ -2556,11 +2695,7 @@ pub(crate) fn parse_json_value_detailed(
             structured_decode_error(source.clone(), track.path(), location)
         })?;
     config.derive_physical_node_ids(&source)?;
-    crate::group_filter::resolve_programmatic_groups(
-        &mut config.groups,
-        &config.nodes,
-        &config.subscriptions,
-    );
+    config.resolve_programmatic_groups();
     Ok(config)
 }
 
@@ -3016,7 +3151,7 @@ mod builtin_nodes_tests {
     fn test_validate_rejects_reserved_group_ordinal_overflow() {
         let mut config = Config::default();
         for index in 0..=250 {
-            config.groups.push(crate::group::Group {
+            config.push_group(crate::group::Group {
                 name: format!("group-{index}"),
                 ..Default::default()
             });
@@ -3026,7 +3161,7 @@ mod builtin_nodes_tests {
             .expect_err("reserved user-group ordinal must fail validation");
         assert!(error.to_string().contains("too many outbound groups"));
 
-        config.groups.pop();
+        config.outbounds.pop();
         assert!(
             config.validate().is_ok(),
             "the last valid group ordinal must pass"
@@ -3036,15 +3171,21 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_unknown_transport() {
         let mut config = Config::default();
-        config
-            .nodes
-            .push(crate::node::Node::from_share_link("trojan://secret@1.2.3.4:443#bad").unwrap());
-        config.nodes[0].transport_mut().unwrap().transport = "kcp".into();
-        config.nodes[0].id = config.nodes[0].derive_id();
+        config.push_node(
+            crate::node::Node::from_share_link("trojan://secret@1.2.3.4:443#bad").unwrap(),
+        );
+        {
+            let node = config.nodes_mut().next().unwrap();
+            node.transport_mut().unwrap().transport = "kcp".into();
+            node.id = node.derive_id();
+        }
         assert!(config.validate().is_err());
         for ok in ["", "tcp", "ws", "grpc"] {
-            config.nodes[0].transport_mut().unwrap().transport = ok.into();
-            config.nodes[0].id = config.nodes[0].derive_id();
+            {
+                let node = config.nodes_mut().next().unwrap();
+                node.transport_mut().unwrap().transport = ok.into();
+                node.id = node.derive_id();
+            }
             assert!(config.validate().is_ok(), "transport '{ok}' must pass");
         }
     }
@@ -3058,7 +3199,7 @@ mod builtin_nodes_tests {
         )
         .unwrap();
         let mut config = Config::default();
-        config.nodes.push(base.clone());
+        config.push_node(base.clone());
 
         for configure in [
             |vless: &mut crate::node::VlessConfig| {
@@ -3071,19 +3212,25 @@ mod builtin_nodes_tests {
                 vless.multiplex = VlessMultiplex::xray(8, 0, Udp443Policy::Allow);
             },
         ] {
-            config.nodes[0] = base.clone();
-            let vless = config.nodes[0].vless_mut().unwrap();
-            vless.flow = Some("xtls-rprx-vision".into());
-            configure(vless);
-            config.nodes[0].id = config.nodes[0].derive_id();
+            {
+                let node = config.nodes_mut().next().unwrap();
+                *node = base.clone();
+                let vless = node.vless_mut().unwrap();
+                vless.flow = Some("xtls-rprx-vision".into());
+                configure(vless);
+                node.id = node.derive_id();
+            }
             assert!(config.validate().is_err());
         }
 
-        config.nodes[0] = base;
-        let vless = config.nodes[0].vless_mut().unwrap();
-        vless.flow = Some("xtls-rprx-vision".into());
-        vless.multiplex = VlessMultiplex::xray(-1, 8, Udp443Policy::Allow);
-        config.nodes[0].id = config.nodes[0].derive_id();
+        {
+            let node = config.nodes_mut().next().unwrap();
+            *node = base;
+            let vless = node.vless_mut().unwrap();
+            vless.flow = Some("xtls-rprx-vision".into());
+            vless.multiplex = VlessMultiplex::xray(-1, 8, Udp443Policy::Allow);
+            node.id = node.derive_id();
+        }
         assert!(config.validate().is_ok());
     }
 
@@ -3108,7 +3255,7 @@ mod builtin_nodes_tests {
                 crate::node::Node::from_share_link("socks5://1.2.3.4:8080#web-proxy").unwrap();
             node.name = name.into();
             node.outbound = outbound;
-            config.nodes.push(node);
+            config.push_node(node);
             assert!(config.validate().is_err(), "{name}/{protocol:?}");
         }
     }
@@ -3116,23 +3263,18 @@ mod builtin_nodes_tests {
     #[test]
     fn test_ensure_builtin_nodes_injects_direct_and_block_once() {
         let mut config = Config::default();
-        assert!(!config.nodes.iter().any(|n| n.name == "direct"));
+        assert!(!config.nodes().any(|n| n.name == "direct"));
         config.ensure_builtin_nodes();
-        assert_eq!(config.nodes.len(), 2);
-        assert_eq!(config.nodes[0].name, "direct");
-        assert_eq!(config.nodes[0].id, DIRECT_NODE_ID);
-        assert_eq!(
-            config.nodes[0].protocol(),
-            crate::types::NodeProtocol::Direct
-        );
-        assert_eq!(config.nodes[1].name, "block");
-        assert_eq!(config.nodes[1].id, BLOCK_NODE_ID);
-        assert_eq!(
-            config.nodes[1].protocol(),
-            crate::types::NodeProtocol::Block
-        );
+        let nodes = config.nodes_vec();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].name, "direct");
+        assert_eq!(nodes[0].id, DIRECT_NODE_ID);
+        assert_eq!(nodes[0].protocol(), crate::types::NodeProtocol::Direct);
+        assert_eq!(nodes[1].name, "block");
+        assert_eq!(nodes[1].id, BLOCK_NODE_ID);
+        assert_eq!(nodes[1].protocol(), crate::types::NodeProtocol::Block);
         config.ensure_builtin_nodes();
-        assert_eq!(config.nodes.len(), 2);
+        assert_eq!(config.node_count(), 2);
         assert!(config.validate().is_ok(), "built-ins stay valid");
     }
 
@@ -3144,7 +3286,7 @@ mod builtin_nodes_tests {
         assert!(config.builtin_node("proxy").is_none());
         let mut registered = Config::builtin_block_node();
         registered.subscription_id = Some(uuid::Uuid::new_v4());
-        config.nodes.push(registered.clone());
+        config.push_node(registered.clone());
         assert_eq!(
             config.builtin_node("block").unwrap().subscription_id,
             registered.subscription_id,
@@ -3173,7 +3315,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_bare_node_outbounds() {
         let mut config = Config::default();
-        config.nodes.push(test_node("vn"));
+        config.push_node(test_node("vn"));
 
         config.routing.rules.push(rule_to("vn"));
         let error = config.validate_detailed().unwrap_err();
@@ -3193,8 +3335,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_accepts_group_and_builtin_outbounds() {
         let mut config = Config::default();
-        config.nodes.push(test_node("vn"));
-        config.groups.push(crate::group::Group {
+        config.push_node(test_node("vn"));
+        config.push_group(crate::group::Group {
             name: "proxy".into(),
             ..Default::default()
         });
@@ -3226,8 +3368,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_node_group_name_collision() {
         let mut config = Config::default();
-        config.nodes.push(test_node("dup"));
-        config.groups.push(crate::group::Group {
+        config.push_node(test_node("dup"));
+        config.push_group(crate::group::Group {
             name: "dup".into(),
             ..Default::default()
         });

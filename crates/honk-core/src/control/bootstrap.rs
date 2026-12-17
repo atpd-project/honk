@@ -61,16 +61,22 @@ impl PreparedControlPlane {
         alive_set.set_direct_check_addr(direct_target.clone());
         let mut reachable = build_outbound_id_map(&config);
         let (added, _) = alive_set.sync_registrations(health_registrations(&config, &reachable));
+        let node_count = config.node_count();
         info!(
             "Registered {}/{} nodes for health check ({} skipped: not in any group)",
             added,
-            config.nodes.len(),
-            config.nodes.len().saturating_sub(added),
+            node_count,
+            node_count.saturating_sub(added),
         );
         alive_set.sync_idle_groups(&idle_group_registrations(&config));
         alive_set.sync_group_check_urls(&group_check_url_registrations(&config));
-        let group_manager =
-            GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive_set.clone()));
+        let config_nodes = config.nodes_vec();
+        let config_groups = config.groups_vec();
+        let group_manager = GroupManager::with_alive_set(
+            &config_groups,
+            &config_nodes,
+            Some(Arc::clone(&alive_set)),
+        );
         extend_route_health_dependencies(&config, &group_manager, &mut reachable);
         let outbound_id_map = Arc::new(parking_lot::RwLock::new(reachable));
         {
@@ -94,7 +100,7 @@ impl PreparedControlPlane {
         let dial_limit = resource_budget.clamp_dials(config.global().max_concurrent_dials);
         let (runtime_registry, _) =
             honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-                &config.nodes,
+                &config_nodes,
                 dial_limit,
                 resource_budget.transient_dials,
                 resource_budget.vless_carriers,
@@ -168,7 +174,7 @@ impl ControlPlane {
         dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
     ) -> anyhow::Result<Self> {
         drop(dns_resolver);
-        let config = if config.nodes.iter().any(|node| node.chain_hops().is_some()) {
+        let config = if config.nodes().any(|node| node.chain_hops().is_some()) {
             config.assemble(honk_config::resolve_programmatic_groups)?
         } else {
             config
@@ -179,8 +185,8 @@ impl ControlPlane {
                 &config.dns.upstream,
                 dns_router,
                 Some(Arc::clone(&proxy_registry)),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
                     &config.global().bootstrap_resolver,
                 ),
@@ -277,7 +283,7 @@ impl ControlPlane {
         let initial_generation = ebpf.routing_policy_generation();
         let ebpf_arc = Arc::new(RwLock::new(ebpf));
         let router_arc = Arc::new(RwLock::new(router));
-        let interrupt_groups = config.groups.clone();
+        let interrupt_groups = config.groups_vec();
         let config = Arc::new(config);
         let initial_routing_plan = routing_matcher::ActiveRoutingPlan::new(
             initial_routing_plan,
@@ -484,8 +490,7 @@ impl ControlPlane {
                 udp_pool.remove_by_node(node_id);
                 let generation = runtime_registry.read().generation();
                 let node_addr = config_for_purge.try_read().ok().and_then(|c| {
-                    c.nodes
-                        .iter()
+                    c.nodes()
                         .find(|n| n.id == node_id)
                         .map(|n| format!("{}:{}", n.host(), n.port))
                 });
@@ -539,7 +544,7 @@ impl ControlPlane {
             .attach_observer(Arc::downgrade(&native.dns));
         install_interrupt_callback(
             &self.group_manager.read(),
-            &config.groups,
+            &config.groups_vec(),
             &self.connection_tracker,
             &self.diagnostics,
             self.diagnostics.read().generation,

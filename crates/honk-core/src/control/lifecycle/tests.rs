@@ -17,7 +17,7 @@ impl ControlPlane {
             .as_ref()
             .is_some_and(|targets| !targets.is_empty());
         // The program-only test loader skips the real loader's default-alive initialization.
-        open_group_connectivity(&mut backend, config.groups.len())?;
+        open_group_connectivity(&mut backend, config.group_count())?;
         let plane = Self::new(
             config,
             Box::new(backend),
@@ -66,13 +66,13 @@ impl Fixture {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
         let node = canonical_socks5("peer", "127.0.0.1", peer.local_addr()?.port(), None);
-        config.groups = vec![Group {
+        config.set_groups(vec![Group {
             name: "target".into(),
             nodes: vec![node.id],
             policy: honk_config::node::GroupPolicy::Fallback,
             ..Default::default()
-        }];
-        config.nodes.push(node);
+        }]);
+        config.push_node(node);
         config.routing.default_outbound = "target".into();
         config.global_mut().tproxy_port = free_port();
         config.global_mut().nfqueue_enable = false;
@@ -119,8 +119,8 @@ impl Fixture {
                 &config.dns.upstream,
                 dns_router.clone(),
                 Some(proxy.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
                     &config.global().bootstrap_resolver,
                 ),

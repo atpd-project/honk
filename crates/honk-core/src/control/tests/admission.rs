@@ -33,9 +33,9 @@ fn config_with_provider_node(
 ) -> Config {
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
-    config.nodes = vec![node];
+    config.set_nodes(vec![node]);
     config.subscriptions = subscription.into_iter().collect();
-    config.groups = groups;
+    config.set_groups(groups);
     config
 }
 
@@ -135,7 +135,9 @@ async fn c20_public_merge_rejects_nil_duplicate_and_cross_source_ids() {
     cross_source.subscription_id = Some(subscription_id);
     let mut cross_config =
         config_with_provider_node(provider, Some(config.subscriptions[0].clone()), Vec::new());
-    cross_config.nodes.insert(0, static_node);
+    let mut cross_nodes = cross_config.nodes_vec();
+    cross_nodes.insert(0, static_node);
+    cross_config.set_nodes(cross_nodes);
     assert_public_merge_rejected(
         cross_config,
         subscription_id,
@@ -150,15 +152,18 @@ async fn c20_public_merge_rebuilds_filters_and_prunes_removed_direct_ids() {
     let subscription_id = uuid::Uuid::new_v4();
     let (mut config, old) = provider_config(subscription_id);
     let keeper = canonical_socks5("keeper", "192.0.2.50", 1080, None);
-    config.nodes.push(keeper.clone());
-    config.groups[0].nodes.push(keeper.id);
-    config.groups[1].nodes.push(keeper.id);
-    config.groups.push(Group {
+    config.push_node(keeper.clone());
+    config.groups_mut().next().unwrap().nodes.push(keeper.id);
+    config.groups_mut().nth(1).unwrap().nodes.push(keeper.id);
+    config.push_group(Group {
         name: "filtered".into(),
         filters: vec!["subtag('provider')".into()],
         ..Default::default()
     });
-    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
+    let mut groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    honk_config::resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
     let cp = control_plane(config);
 
     let replacement = canonical_socks5("provider-new", "192.0.2.11", 1080, Some(subscription_id));
@@ -167,12 +172,13 @@ async fn c20_public_merge_rebuilds_filters_and_prunes_removed_direct_ids() {
 
     let config_handle = cp.config_handle();
     let after = config_handle.read().await;
-    assert!(!after.nodes.iter().any(|node| node.id == old.id));
-    assert!(after.nodes.iter().any(|node| node.id == replacement.id));
-    assert!(after.groups[1].nodes.contains(&keeper.id));
-    assert!(!after.groups[1].nodes.contains(&old.id));
-    assert_eq!(after.groups[1].groups, vec!["inner".to_string()]);
-    assert_eq!(after.groups[2].nodes, vec![replacement.id]);
+    assert!(!after.nodes().any(|node| node.id == old.id));
+    assert!(after.nodes().any(|node| node.id == replacement.id));
+    let after_groups: Vec<_> = after.groups().collect();
+    assert!(after_groups[1].nodes.contains(&keeper.id));
+    assert!(!after_groups[1].nodes.contains(&old.id));
+    assert_eq!(after_groups[1].groups, vec!["inner".to_string()]);
+    assert_eq!(after_groups[2].nodes, vec![replacement.id]);
 }
 #[tokio::test]
 async fn c20_public_merge_sets_missing_provider_provenance() {
@@ -265,8 +271,7 @@ async fn c20_authorized_refresh_admits_reserved_provider_name() {
     let handle = cp.config_handle();
     let after = handle.read().await;
     let provider = after
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.subscription_id == Some(subscription_id))
         .expect("provider node admitted");
     assert_eq!(provider.name, "direct");
@@ -280,7 +285,7 @@ async fn c20_public_reload_rejects_stale_config_before_side_effects() {
     let cp = control_plane(config.clone());
 
     let mut stale = config.clone();
-    stale.nodes[0].address = "192.0.2.21".into();
+    stale.nodes_mut().next().unwrap().address = "192.0.2.21".into();
     assert!(!cp.reload_runtime_config(stale, Default::default()).await);
     assert_eq!(
         cp.config_handle().read().await.as_ref(),
@@ -293,12 +298,15 @@ async fn c20_public_reload_rejects_stale_config_before_side_effects() {
 async fn c20_startup_post_prepare_rejects_stale_node_identity() {
     let canonical = canonical_socks5("startup", "192.0.2.30", 1080, None);
     let mut config = config_with_provider_node(canonical, None, Vec::new());
-    config.nodes[0].address = "192.0.2.31".into();
+    config.nodes_mut().next().unwrap().address = "192.0.2.31".into();
 
     let _supervisor = SubscriptionSupervisor::prepare(&mut config, None, Vec::new())
         .await
         .expect("post-prepare fixture");
-    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
+    let mut groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    honk_config::resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
 
     let result = ControlPlane::new(
         config,
@@ -359,8 +367,7 @@ async fn c20_startup_post_prepare_admits_reserved_provider_name() {
     let handle = cp.config_handle();
     let after = handle.read().await;
     let provider = after
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.subscription_id == Some(subscription_id))
         .expect("provider node admitted");
     assert_eq!(provider.name, "direct");

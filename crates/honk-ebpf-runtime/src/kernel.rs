@@ -115,7 +115,7 @@ impl KernelTraceDictionary {
             (0xfc, "must_rules".into()),
             (0xfd, "control_plane_routing".into()),
         ];
-        for (index, group) in config.groups.iter().enumerate() {
+        for (index, group) in config.groups().enumerate() {
             let index = u8::try_from(index).ok()?.checked_add(2)?;
             if index >= 0xfc {
                 break;

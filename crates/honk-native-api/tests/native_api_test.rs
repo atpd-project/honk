@@ -446,7 +446,7 @@ async fn disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
 #[tokio::test]
 async fn encoded_resource_segments_are_not_decoded_into_other_ids() {
     let app = TestApp::new(|config| {
-        config.groups.push(honk_config::node::Group {
+        config.push_group(honk_config::node::Group {
             name: "route-identity".into(),
             ..Default::default()
         });

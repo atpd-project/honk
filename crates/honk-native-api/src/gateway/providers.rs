@@ -343,7 +343,7 @@ pub(super) async fn list(
     }
     let mut counts: HashMap<_, usize> = config.subscriptions.iter().map(|s| (s.id, 0)).collect();
     let mut inline_count = 0;
-    for node in &config.nodes {
+    for node in config.nodes() {
         if let Some(count) = node.subscription_id.and_then(|id| counts.get_mut(&id)) {
             *count += 1;
         } else if super::catalog::is_inline_node(node) {
@@ -392,8 +392,7 @@ pub(super) async fn detail(
     if provider_id == "inline" {
         let config = state.config.read().await;
         let count = config
-            .nodes
-            .iter()
+            .nodes()
             .filter(|node| super::catalog::is_inline_node(node))
             .count();
         return Ok(Json(Provider::inline(count)).into_response());
@@ -423,8 +422,7 @@ pub(super) fn provider_value(
         .map(|s| s.observation(subscription))
         .unwrap_or_default();
     let count = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| node.subscription_id == Some(provider_id))
         .count();
     serde_json::to_value(

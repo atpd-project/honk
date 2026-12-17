@@ -55,26 +55,23 @@ fn config(groups_json: &str) -> Config {
     })
     .to_string();
     let mut cfg = Config::from_json_str(&raw).unwrap();
-    crate::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    let nodes = cfg.nodes_vec();
+    let mut groups = cfg.groups_vec();
+    crate::resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
     cfg
 }
 
 fn set_exit(config: &mut Config, group: &str, exit: &str) {
     config
-        .groups
-        .iter_mut()
+        .groups_mut()
         .find(|candidate| candidate.name == group)
         .unwrap()
         .exit = Some(exit.to_owned());
 }
 
 fn node_id(config: &Config, name: &str) -> Uuid {
-    config
-        .nodes
-        .iter()
-        .find(|node| node.name == name)
-        .unwrap()
-        .id
+    config.nodes().find(|node| node.name == name).unwrap().id
 }
 
 #[derive(Default)]
@@ -102,7 +99,9 @@ fn reparsing_the_same_config_preserves_the_route_key() {
     let route = || {
         let mut config = config(text);
         set_exit(&mut config, "outer", "e2");
-        let graph = GroupGraph::new(&config.groups, &config.nodes);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        let graph = GroupGraph::new(&groups, &nodes);
         let leaves = leaves(&graph, "outer");
         let [(Leaf::Node(leaf), exits)] = leaves.as_slice() else {
             panic!("expected one node leaf");
@@ -128,7 +127,9 @@ fn exits_reach_the_visitor_outermost_first() {
     );
     set_exit(&mut config, "outer", "e2");
     set_exit(&mut config, "inner", "e1");
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let [e1, e2] = [node_id(&config, "e1"), node_id(&config, "e2")];
     assert_eq!(
         leaves(&graph, "outer"),
@@ -141,11 +142,15 @@ fn an_exit_that_does_not_name_one_tunnel_node_is_unresolved() {
     let mut config = config(r#"[{"tag":"g","type":"selector","filters":["name(e1)"]}]"#);
     for exit in ["m", "nowhere", "direct"] {
         set_exit(&mut config, "g", exit);
-        let graph = GroupGraph::new(&config.groups, &config.nodes);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        let graph = GroupGraph::new(&groups, &nodes);
         assert_eq!(graph.exit(0), Some(ExitEdge::Unresolved), "{exit}");
     }
     set_exit(&mut config, "g", "e1");
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(graph.exit(0), Some(ExitEdge::Node(node_id(&config, "e1"))));
 }
 
@@ -157,10 +162,11 @@ fn a_final_reaches_its_first_namesake() {
             {"tag":"m","type":"selector","filters":["name(e2)"]}
         ]"#,
     );
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let namesakes: Vec<Uuid> = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| node.name == "m")
         .map(|node| node.id)
         .collect();
@@ -201,7 +207,9 @@ fn nested(levels: usize) -> Config {
 #[test]
 fn the_depth_limit_counts_groups_from_the_root() {
     let config = nested(10);
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(leaves(&graph, "g0").len(), MAX_GROUP_DEPTH);
 }
 
@@ -226,7 +234,9 @@ fn a_cycle_stops_at_the_path_guard() {
             {"tag":"b","type":"selector","filters":["name(e2)"],"groups":["a"]}
         ]"#,
     );
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(leaves(&graph, "a").len(), 2);
     let mut completeness = Completeness::default();
     let _ = graph.visit(0, &mut completeness);
@@ -242,8 +252,7 @@ fn cut_cycles_drops_the_back_edge_in_name_order() {
         ]"#,
     );
     let mut groups: HashMap<String, Group> = config
-        .groups
-        .iter()
+        .groups()
         .map(|group| (group.name.clone(), group.clone()))
         .collect();
     cut_cycles(&mut groups);

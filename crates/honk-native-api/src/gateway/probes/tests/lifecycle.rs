@@ -139,7 +139,7 @@ async fn pause_drains_started_and_disconnected_queued_jobs() {
     config.global_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     for index in 0..=MAX_ACTIVE {
-        config.groups.push(serde_json::from_value(json!({"tag":format!("pause-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
+        config.push_group(serde_json::from_value(json!({"tag":format!("pause-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
     }
     let state = state(config).await;
     let service = &state.observation.probes;

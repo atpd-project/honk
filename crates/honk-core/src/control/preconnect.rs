@@ -17,7 +17,7 @@ pub(crate) fn preconnect_candidates(
         return Vec::new();
     }
     let limit = if count == honk_config::config::PRECONNECT_NODE_COUNT_AUTO {
-        config.nodes.len().min(8)
+        config.node_count().min(8)
     } else {
         count
     };
@@ -34,7 +34,7 @@ pub(crate) fn preconnect_candidates(
             selected.push(node.clone());
         }
     };
-    for group in &config.groups {
+    for group in config.groups() {
         if let Some(node) = group_manager
             .peek_selection_plan_for_domain(&group.name, ProbeDomain::Tcp, IpVersion::V4)
             .nodes
@@ -43,7 +43,7 @@ pub(crate) fn preconnect_candidates(
             push(node, &mut seen, &mut selected);
         }
     }
-    for node in &config.nodes {
+    for node in config.nodes() {
         push(node, &mut seen, &mut selected);
     }
     selected

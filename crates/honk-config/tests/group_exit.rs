@@ -44,16 +44,15 @@ fn config(mut nodes: Vec<serde_json::Value>, exit: &str) -> Config {
     })
     .to_string();
     let mut cfg = Config::from_json_str(&raw).unwrap();
-    resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    let nodes = cfg.nodes_vec();
+    let mut groups = cfg.groups_vec();
+    resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
     cfg
 }
 
 fn group<'a>(config: &'a Config, name: &str) -> &'a Group {
-    config
-        .groups
-        .iter()
-        .find(|group| group.name == name)
-        .unwrap()
+    config.groups().find(|group| group.name == name).unwrap()
 }
 
 fn admit(mut partial: Config) -> Result<(), DetailedConfigError> {
@@ -63,12 +62,11 @@ fn admit(mut partial: Config) -> Result<(), DetailedConfigError> {
             // Bind and rebuild with the exits temporarily removed, then
             // verify the same exit refusal when checking an immutable snapshot.
             let exits: Vec<_> = partial
-                .groups
-                .iter_mut()
+                .groups_mut()
                 .map(|group| group.exit.take())
                 .collect();
             let mut assembled = partial.assemble(resolve_group_filters).unwrap();
-            for (group, exit) in assembled.groups.iter_mut().zip(exits) {
+            for (group, exit) in assembled.groups_mut().zip(exits) {
                 group.exit = exit;
             }
             let immutable = assembled.validate_assembled().unwrap_err();

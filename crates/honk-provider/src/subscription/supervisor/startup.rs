@@ -11,7 +11,13 @@ impl SupervisorState {
             providers: Vec::new(),
         };
         let mut requires_network = HashSet::new();
-        for subscription in config.subscriptions.iter().filter(|s| s.enabled) {
+        let enabled_subscriptions: Vec<Subscription> = config
+            .subscriptions
+            .iter()
+            .filter(|s| s.enabled)
+            .cloned()
+            .collect();
+        for subscription in &enabled_subscriptions {
             let Some(store) = self.store.as_ref() else {
                 requires_network.insert(subscription.id);
                 continue;
@@ -24,8 +30,7 @@ impl SupervisorState {
                 Ok(Some(nodes)) => {
                     honk_config::diagnostic::report_detailed_diagnostics(&diagnostics);
                     let Some(count) = self.add_startup_nodes(
-                        &mut config.nodes,
-                        &config.subscriptions,
+                        config,
                         subscription,
                         nodes,
                         true,
@@ -107,7 +112,7 @@ impl SupervisorState {
                         let subscription = authorized.subscription;
                         match result {
                             Some(Ok((nodes, userinfo))) => {
-                                if let Some(count) = self.add_startup_nodes(&mut config.nodes, &config.subscriptions, &subscription, nodes, false, userinfo) {
+                                if let Some(count) = self.add_startup_nodes(config, &subscription, nodes, false, userinfo) {
                                     startup_diagnostics
                                         .replace_provider(subscription.id, diagnostics);
                                     info!(
@@ -166,14 +171,19 @@ impl SupervisorState {
     /// number of nodes published.
     fn add_startup_nodes(
         &self,
-        current: &mut Vec<Node>,
-        subscriptions: &[Subscription],
+        config: &mut Config,
         subscription: &Subscription,
         mut nodes: Vec<Node>,
         cached: bool,
         userinfo: SubscriptionUserinfo,
     ) -> Option<usize> {
-        super::drop_nodes_published_elsewhere(current, subscriptions, subscription.id, &mut nodes);
+        let current = config.nodes_vec();
+        super::drop_nodes_published_elsewhere(
+            &current,
+            &config.subscriptions,
+            subscription.id,
+            &mut nodes,
+        );
         let mut ids: HashSet<_> = current
             .iter()
             .filter(|node| {
@@ -198,8 +208,8 @@ impl SupervisorState {
             return None;
         }
         let count = nodes.len();
-        current.retain(|node| node.subscription_id != Some(subscription.id));
-        current.extend(nodes);
+        config.retain_nodes(|node| node.subscription_id != Some(subscription.id));
+        config.extend_nodes(nodes);
         *load = ProviderLoad {
             updated_at: Some(SystemTime::now()),
             userinfo,

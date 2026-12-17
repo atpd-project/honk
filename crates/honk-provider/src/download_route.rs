@@ -274,8 +274,7 @@ impl Outbounds<'_> {
         let group_manager = self.group_manager.read().clone();
         let (node, feedback, group, health_family, revision) = {
             let group = config
-                .groups
-                .iter()
+                .groups()
                 .any(|group| group.name == outbound)
                 .then(|| outbound.clone());
             if group.is_some() {
@@ -305,13 +304,9 @@ impl Outbounds<'_> {
                     None => (None, None, group, health_family, revision),
                 }
             } else {
-                let node = config.builtin_node(&outbound).or_else(|| {
-                    config
-                        .nodes
-                        .iter()
-                        .find(|node| node.name == outbound)
-                        .cloned()
-                });
+                let node = config
+                    .builtin_node(&outbound)
+                    .or_else(|| config.nodes().find(|node| node.name == outbound).cloned());
                 let node = match node {
                     Some(node) => node,
                     None if detour.is_some() => {

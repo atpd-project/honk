@@ -190,8 +190,7 @@ async fn refresh_replays_before_busy_and_success_waits_for_real_runtime_publicat
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|node| node.name == "old")
     );
     fixture.commands.send(command).await.unwrap();
@@ -206,8 +205,7 @@ async fn refresh_replays_before_busy_and_success_waits_for_real_runtime_publicat
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|node| node.name == "new")
     );
     assert_eq!(origin.count.load(Ordering::SeqCst), 2);
@@ -221,7 +219,7 @@ async fn failed_fetch_and_failed_merge_preserve_previously_accepted_nodes() {
     let subscription = origin.subscription();
     let mut config = Config::default();
     config.subscriptions.push(subscription.clone());
-    config.nodes.push(Node::from_share_link(NEW).unwrap());
+    config.push_node(Node::from_share_link(NEW).unwrap());
     let mut fixture = Fixture::start(config, None, Some(OLD), &mut origin).await;
     let accepted: Value = fixture
         .refresh(subscription.id, "bad-body")
@@ -257,8 +255,7 @@ async fn failed_fetch_and_failed_merge_preserve_previously_accepted_nodes() {
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|node| node.name == "old" && node.subscription_id == Some(subscription.id))
     );
     let provider = fixture
@@ -364,8 +361,7 @@ async fn removed_provider_late_fetch_is_rejected_and_retained_replay_remains_ava
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .all(|node| node.subscription_id != Some(subscription.id))
     );
     let replay = fixture.refresh(subscription.id, "removed").await;
@@ -452,8 +448,7 @@ async fn same_uuid_replacement_cannot_publish_old_fetch_or_borrow_new_authorizat
             .config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .all(|node| node.name != "new")
     );
     respond(
@@ -469,8 +464,7 @@ async fn same_uuid_replacement_cannot_publish_old_fetch_or_borrow_new_authorizat
                 .config
                 .read()
                 .await
-                .nodes
-                .iter()
+                .nodes()
                 .any(|node| node.name == "replacement")
             {
                 break;

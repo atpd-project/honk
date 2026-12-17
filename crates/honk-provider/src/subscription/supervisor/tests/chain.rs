@@ -17,9 +17,9 @@ async fn startup_binds_multiple_partial_chains_after_cached_provider_restore() {
     .unwrap();
     config.subscriptions.push(provider.subscription.clone());
     // An old structured alias cannot claim a physical ID before startup binding.
-    config.nodes[0].id = parsed(&provider.subscription, BODY)[0].id;
+    config.nodes_mut().next().unwrap().id = parsed(&provider.subscription, BODY)[0].id;
     config.validate_detailed().unwrap();
-    assert!(config.groups[0].nodes.is_empty());
+    assert!(config.groups().next().unwrap().nodes.is_empty());
     let mut state =
         SupervisorState::new(Arc::new(SubscriptionManager::new().unwrap()), Some(store));
     state.reconcile(vec![provider.clone()]);
@@ -34,13 +34,14 @@ async fn startup_binds_multiple_partial_chains_after_cached_provider_restore() {
         .assemble(honk_config::group::resolve_group_filters)
         .unwrap();
     assert_eq!(node_names(&config), ["via", "reverse", "front", "land"]);
-    let [via, reverse, front, land] = config.nodes.as_slice() else {
+    let nodes = config.nodes_vec();
+    let [via, reverse, front, land] = nodes.as_slice() else {
         panic!("unexpected assembled nodes");
     };
     assert_eq!(land.subscription_id, Some(provider.subscription.id));
     assert_eq!(via.resolved_chain_hops().unwrap(), [front.id, land.id]);
     assert_eq!(reverse.resolved_chain_hops().unwrap(), [land.id, front.id]);
     assert_ne!(via.id, reverse.id);
-    assert_eq!(config.groups[0].nodes, [via.id]);
+    assert_eq!(config.groups().next().unwrap().nodes, [via.id]);
     state.shutdown().await.unwrap();
 }

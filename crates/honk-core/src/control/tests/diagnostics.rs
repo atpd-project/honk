@@ -67,7 +67,7 @@ fn provider_config() -> (Config, DiagnosticBuckets) {
             update_interval: 0,
             ..Default::default()
         };
-        config.nodes.push(canonical_socks5(
+        config.push_node(canonical_socks5(
             code,
             "127.0.0.1",
             1080 + index as u16,
@@ -140,7 +140,7 @@ async fn c14_startup_snapshot_follows_body_and_collection_admission() {
     assert_eq!(active.diagnostics.len(), 2);
     assert_eq!(active.diagnostics[0].code, "static");
     assert_eq!(active.diagnostics[1].source, 1);
-    assert_eq!(cp.config.read().await.nodes.len(), 1);
+    assert_eq!(cp.config.read().await.node_count(), 1);
     server.await.unwrap();
     supervisor.shutdown().await.unwrap();
 }
@@ -208,7 +208,7 @@ async fn c14_public_reload_replaces_full_candidate_provenance() {
 async fn c14_full_reload_preserves_provider_ownership_for_clean_refresh() {
     let (mut config, _) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config.clone(), DiagnosticBuckets::default()).await;
     config.global_mut().check_tolerance_ms += 1;
 
@@ -266,8 +266,7 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
         cp.config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|node| { node.name == "accepted" && node.subscription_id == Some(provider.id) })
     );
     let active = snapshot(&cp).await;
@@ -283,15 +282,15 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
 #[tokio::test]
 async fn c14_sighup_retains_rebased_provider_provenance() {
     let (config, buckets) = provider_config();
-    let retained_nodes = config.nodes.clone();
+    let retained_nodes = config.nodes_vec();
     let cp = fixture(config.clone(), buckets).await;
     let mut candidate = config;
-    candidate.nodes.clear();
+    candidate.set_nodes(Vec::new());
     candidate.global_mut().check_tolerance_ms += 1;
 
     assert!(reload(&cp, candidate, warning("replacement", 2)).await);
 
-    assert_eq!(cp.config.read().await.nodes, retained_nodes);
+    assert_eq!(cp.config.read().await.nodes_vec(), retained_nodes);
     assert_eq!(
         snapshot(&cp)
             .await
@@ -422,8 +421,7 @@ async fn c14_provider_refresh_replaces_only_its_bucket() {
         cp.config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|active| active.id == node.id)
     );
 }
@@ -432,7 +430,7 @@ async fn c14_provider_refresh_replaces_only_its_bucket() {
 async fn c14_unchanged_authorized_refresh_replaces_provenance() {
     let (config, buckets) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config, buckets).await;
     let before = snapshot(&cp).await;
     assert_eq!(before.diagnostics[1].line, Some(1));
@@ -470,7 +468,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     let (mut config, buckets) = provider_config();
     config.subscriptions[0].source = Some(DeclaringSource(main.root()));
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config.clone(), buckets).await;
 
     assert!(
@@ -524,7 +522,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
 async fn c14_rejected_refresh_keeps_nodes_and_diagnostics() {
     let (config, buckets) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let foreign = config.nodes[1].clone();
+    let foreign = config.nodes().nth(1).unwrap().clone();
     let cp = fixture(config.clone(), buckets).await;
     let before = snapshot(&cp).await;
     assert_eq!(before.diagnostics[1].code, "first");
@@ -541,9 +539,10 @@ async fn c14_rejected_refresh_keeps_nodes_and_diagnostics() {
 async fn refresh_drops_nodes_another_provider_published() {
     for own in [true, false] {
         let (mut config, buckets) = provider_config();
-        config.nodes.truncate(1);
+        let first_node = config.nodes().next().unwrap().clone();
+        config.set_nodes(vec![first_node.clone()]);
         let (first, second) = (config.subscriptions[0].id, config.subscriptions[1].clone());
-        let mut shared = config.nodes[0].clone();
+        let mut shared = first_node;
         shared.subscription_id = Some(second.id);
         let mut nodes = vec![shared];
         let mut expected = vec![("first", Some(first))];
@@ -562,8 +561,7 @@ async fn refresh_drops_nodes_another_provider_published() {
 
         let config = cp.config.read().await.clone();
         let published: Vec<_> = config
-            .nodes
-            .iter()
+            .nodes()
             .map(|node| (node.name.as_str(), node.subscription_id))
             .collect();
         assert_eq!(published, expected);
@@ -581,7 +579,7 @@ async fn c14_stale_equal_refresh_keeps_nodes_and_diagnostics() {
         !refresh(
             &cp,
             &provider,
-            vec![config.nodes[0].clone()],
+            vec![config.nodes().next().unwrap().clone()],
             warning("stale", 4),
             true
         )

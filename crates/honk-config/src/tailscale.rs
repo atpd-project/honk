@@ -274,7 +274,7 @@ mod tests {
         )
         .expect("parse tailscale config");
         cfg.ensure_builtin_nodes();
-        crate::node::validate_node_collection(&cfg.nodes)
+        crate::node::validate_node_collection(&cfg.nodes_vec())
             .expect("the runtime registry admits configured tailscale instances");
     }
 
@@ -436,7 +436,7 @@ mod tests {
         assert_ne!(ts0.id, ts1.id);
         cfg.ensure_builtin_nodes();
         cfg.validate().expect("derived instances validate");
-        crate::node::validate_node_collection(&cfg.nodes)
+        crate::node::validate_node_collection(&cfg.nodes_vec())
             .expect("the runtime registry admits structured tailscale instances");
     }
 }

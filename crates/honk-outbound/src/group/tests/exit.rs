@@ -28,13 +28,9 @@ fn bound_nodes(physical: &[&str], name: &str, hops: &[&str]) -> Vec<Node> {
         })
         .collect();
     nodes.push(chain_node(name, hops));
-    honk_config::Config {
-        nodes,
-        ..Default::default()
-    }
-    .assemble(|_, _, _| {})
-    .unwrap()
-    .nodes
+    let mut cfg = honk_config::Config::default();
+    cfg.extend_nodes(nodes);
+    cfg.assemble(|_, _, _| {}).unwrap().nodes_vec()
 }
 
 fn node_id(nodes: &[Node], name: &str) -> uuid::Uuid {
@@ -1724,21 +1720,17 @@ fn node_packet_dns_preserves_warm_udp_policy_pins() {
 
 #[test]
 fn group_can_compose_udp_checks_bound_chains_and_appended_exits() {
-    let all = honk_config::Config {
-        nodes: vec![
-            Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap(),
-            Node::from_share_link("socks5://127.0.0.1:1081#middle").unwrap(),
-            Node::from_share_link("socks5://127.0.0.1:1082#extra").unwrap(),
-            Node::from_share_link("trojan://secret@127.0.0.1:443#land").unwrap(),
-            Node::from_share_link("trojan://secret@127.0.0.1:444#outside").unwrap(),
-            chain_node("udp-chain", &["front", "middle", "extra", "land"]),
-            chain_node("tcp-chain", &["front", "middle"]),
-        ],
-        ..Default::default()
-    }
-    .assemble(|_, _, _| {})
-    .unwrap()
-    .nodes;
+    let mut cfg = honk_config::Config::default();
+    cfg.extend_nodes([
+        Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap(),
+        Node::from_share_link("socks5://127.0.0.1:1081#middle").unwrap(),
+        Node::from_share_link("socks5://127.0.0.1:1082#extra").unwrap(),
+        Node::from_share_link("trojan://secret@127.0.0.1:443#land").unwrap(),
+        Node::from_share_link("trojan://secret@127.0.0.1:444#outside").unwrap(),
+        chain_node("udp-chain", &["front", "middle", "extra", "land"]),
+        chain_node("tcp-chain", &["front", "middle"]),
+    ]);
+    let all = cfg.assemble(|_, _, _| {}).unwrap().nodes_vec();
     let udp = node_id(&all, "udp-chain");
     let tcp = node_id(&all, "tcp-chain");
     let flat = make_group("flat", GroupPolicy::Selector, vec![udp]);

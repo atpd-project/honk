@@ -237,11 +237,11 @@ pub async fn handle_clash_command_with_native(
         }
         ClashCommand::Proxy { group, node } => {
             let config = read_config()?;
-            let group_exists = config.groups.iter().any(|g| g.name == *group);
+            let group_exists = config.groups().any(|g| g.name == *group);
             if !group_exists {
                 anyhow::bail!("Group '{}' not found in configuration", group);
             }
-            let node_exists = config.nodes.iter().any(|n| n.name == *node);
+            let node_exists = config.nodes().any(|n| n.name == *node);
             if !node_exists {
                 anyhow::bail!("Node '{}' not found in configuration", node);
             }
@@ -257,8 +257,7 @@ pub async fn handle_clash_command_with_native(
                 ),
             );
             let target_node = config
-                .nodes
-                .iter()
+                .nodes()
                 .find(|n| n.name == *node)
                 .ok_or_else(|| anyhow::anyhow!("Node '{}' not found in configuration", node))?;
 

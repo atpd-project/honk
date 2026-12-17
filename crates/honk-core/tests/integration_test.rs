@@ -246,7 +246,7 @@ fn test_config_load_and_validate() {
     }"#;
 
     let mut config: Config = Config::from_json_str(json_str).unwrap();
-    for node in &mut config.nodes {
+    for node in config.nodes_mut() {
         node.id = node.derive_id();
     }
     config.validate().unwrap();
@@ -341,11 +341,9 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
     let (a, b, c) = (node("a"), node("b"), node("c"));
 
     // v1: selector group "proxy" with a, b.
-    let config_v1 = Config {
-        nodes: vec![a.clone(), b.clone()],
-        groups: vec![selector("proxy", &[&a, &b])],
-        ..Default::default()
-    };
+    let mut config_v1 = Config::default();
+    config_v1.extend_nodes([a.clone(), b.clone()]);
+    config_v1.push_group(selector("proxy", &[&a, &b]));
     let cp = ControlPlane::new(
         config_v1,
         Box::new(MockEbpfBackend::new()),
@@ -366,11 +364,9 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
     // group "ut" with b.
     let mut ut = selector("ut", &[&b]);
     ut.policy = GroupPolicy::URLTest;
-    let config_v2 = Config {
-        nodes: vec![a.clone(), b.clone(), c.clone()],
-        groups: vec![selector("proxy", &[&a, &b]), selector("extra", &[&c]), ut],
-        ..Default::default()
-    };
+    let mut config_v2 = Config::default();
+    config_v2.extend_nodes([a.clone(), b.clone(), c.clone()]);
+    config_v2.extend_groups([selector("proxy", &[&a, &b]), selector("extra", &[&c]), ut]);
     *cp.config_handle().write().await = Arc::new(config_v2);
     cp.reload_group_manager().await.unwrap();
 
@@ -397,11 +393,9 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
 
     // v3: "proxy" shrinks to a only; "extra" and "ut" removed — the
     // stale choice for "b" and the old registrations disappear.
-    let config_v3 = Config {
-        nodes: vec![a.clone(), b.clone(), c.clone()],
-        groups: vec![selector("proxy", &[&a])],
-        ..Default::default()
-    };
+    let mut config_v3 = Config::default();
+    config_v3.extend_nodes([a.clone(), b.clone(), c.clone()]);
+    config_v3.push_group(selector("proxy", &[&a]));
     *cp.config_handle().write().await = Arc::new(config_v3);
     cp.reload_group_manager().await.unwrap();
 
@@ -453,23 +447,24 @@ async fn test_merge_subscription_nodes_full_pipeline() {
     let old1 = node("sub-old-1", Some(sub_id));
     let old2 = node("sub-old-2", Some(sub_id));
     let other = node("other-sub", Some(other_sub_id));
-    let mut config = Config {
-        nodes: vec![
-            static_node.clone(),
-            old1.clone(),
-            old2.clone(),
-            other.clone(),
-        ],
-        groups: vec![Group {
-            name: "proxy".into(),
-            policy: GroupPolicy::Selector,
-            ..Default::default()
-        }],
+    let mut config = Config::default();
+    config.extend_nodes([
+        static_node.clone(),
+        old1.clone(),
+        old2.clone(),
+        other.clone(),
+    ]);
+    config.push_group(Group {
+        name: "proxy".into(),
+        policy: GroupPolicy::Selector,
         ..Default::default()
-    };
+    });
     // Startup resolves filter-based membership (filter-less group → all
     // nodes), exactly like run() does before ControlPlane::new.
-    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
+    let nodes = config.nodes_vec();
+    let mut groups = config.groups_vec();
+    honk_config::resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
     // A routing rule targeting the group, so the merge pipeline has a
     // ruleset to rebuild and push.
     config.routing.rules = vec![routing::RoutingRule {
@@ -515,16 +510,17 @@ async fn test_merge_subscription_nodes_full_pipeline() {
     {
         let config = cp.config_handle();
         let config = config.read().await;
-        let names: Vec<&str> = config.nodes.iter().map(|n| n.name.as_str()).collect();
+        let names: Vec<&str> = config.nodes().map(|n| n.name.as_str()).collect();
         assert_eq!(names, vec!["static", "other-sub", "sub-new-1", "sub-new-2"]);
         // Group membership was pruned of dangling UUIDs and re-resolved:
         // exactly the four live nodes.
-        assert_eq!(config.groups[0].nodes.len(), 4);
-        for id in &config.groups[0].nodes {
-            assert!(config.nodes.iter().any(|n| n.id == *id));
+        let proxy_group = config.groups().next().unwrap();
+        assert_eq!(proxy_group.nodes.len(), 4);
+        for id in &proxy_group.nodes {
+            assert!(config.nodes().any(|n| n.id == *id));
         }
-        assert!(!config.groups[0].nodes.contains(&old1.id));
-        assert!(!config.groups[0].nodes.contains(&old2.id));
+        assert!(!proxy_group.nodes.contains(&old1.id));
+        assert!(!proxy_group.nodes.contains(&old2.id));
         // The routing ruleset survives the merge untouched.
         assert_eq!(config.routing.rules.len(), 1);
     }
@@ -565,8 +561,8 @@ async fn test_merge_subscription_nodes_full_pipeline() {
     {
         let config = cp.config_handle();
         let config = config.read().await;
-        assert_eq!(config.nodes.len(), 4);
-        assert_eq!(config.groups[0].nodes.len(), 4);
+        assert_eq!(config.node_count(), 4);
+        assert_eq!(config.groups().next().unwrap().nodes.len(), 4);
     }
     let registered = cp.alive_set().registered_nodes();
     assert_eq!(registered.len(), 4);

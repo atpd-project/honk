@@ -43,7 +43,7 @@ pub fn prefix_to_ipv4_mask(prefix: u8) -> Ipv4Addr {
 /// gateway to avoid proxy traffic looping back into Wintun.
 pub async fn collect_bypass_server_ips(cfg: &Config) -> Vec<Ipv4Addr> {
     let mut ips = BTreeSet::new();
-    for node in &cfg.nodes {
+    for node in cfg.nodes() {
         let host = if !node.host.is_empty() {
             node.host.as_str()
         } else {

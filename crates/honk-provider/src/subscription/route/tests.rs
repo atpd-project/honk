@@ -112,21 +112,19 @@ fn routing_via(target: &str, refuse: bool) -> (SharedOutbounds, Arc<AtomicUsize>
         ..Default::default()
     };
     node.id = node.derive_id();
-    let config = Config {
-        groups: vec![
-            Group {
-                name: "proxy".into(),
-                nodes: vec![node.id],
-                ..Default::default()
-            },
-            Group {
-                name: "own".into(),
-                ..Default::default()
-            },
-        ],
-        nodes: vec![node],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "proxy".into(),
+            nodes: vec![node.id],
+            ..Default::default()
+        },
+        Group {
+            name: "own".into(),
+            ..Default::default()
+        },
+    ]);
+    config.push_node(node);
     let rules = vec![RoutingRule {
         name: "loopback".into(),
         condition: RoutingCondition {
@@ -150,8 +148,8 @@ fn routing_via(target: &str, refuse: bool) -> (SharedOutbounds, Arc<AtomicUsize>
     let routing = SharedOutbounds {
         router: Arc::new(RwLock::new(Router::new(&rules, "direct").unwrap())),
         group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
         )))),
         config: Arc::new(RwLock::new(Arc::new(config))),
         proxy_registry: Arc::new(proxy_registry),

@@ -23,7 +23,7 @@ pub fn index(config: &Config) -> NodeHosts {
     }) {
         return hosts;
     }
-    for node in &config.nodes {
+    for node in config.nodes() {
         let tags: Vec<&String> = config
             .subscriptions
             .iter()
@@ -117,7 +117,7 @@ mod tests {
             ("manual.example:443", None),
             ("192.0.2.1:443", Some(airport)),
         ] {
-            config.nodes.push(Node {
+            config.push_node(Node {
                 address: address.into(),
                 subscription_id,
                 ..Default::default()
@@ -158,7 +158,7 @@ mod tests {
             );
         let mut node = Node::from_share_link(link.as_str()).unwrap();
         node.subscription_id = Some(config.subscriptions[0].id);
-        config.nodes.push(node);
+        config.push_node(node);
 
         let mut hosts: Vec<_> = index(&config).into_keys().collect();
         hosts.sort();

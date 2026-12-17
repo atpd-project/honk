@@ -65,12 +65,11 @@ impl ControlPlane {
                 let config = self.config.read().await;
                 crate::state::import::ImportScope {
                     selector_groups: config
-                        .groups
-                        .iter()
+                        .groups()
                         .filter(|group| group.policy == GroupPolicy::Selector)
                         .map(|group| group.name.clone())
                         .collect(),
-                    nodes: config.nodes.iter().map(|node| node.name.clone()).collect(),
+                    nodes: config.nodes().map(|node| node.name.clone()).collect(),
                     clash: crate::state::startup::clash_owner_active(&config),
                 }
             };
@@ -96,7 +95,7 @@ impl ControlPlane {
         // Restore persisted selector choices before wiring the persist
         // callback so restoration does not rewrite the same values.
         {
-            let groups = self.config.read().await.groups.clone();
+            let groups = self.config.read().await.groups_vec();
             let group_manager = self.group_manager.read().clone();
             for group in groups
                 .iter()
@@ -141,11 +140,7 @@ impl ControlPlane {
             // are dropped.
             let id_by_name: std::collections::HashMap<String, uuid::Uuid> = {
                 let config = self.config.read().await;
-                config
-                    .nodes
-                    .iter()
-                    .map(|n| (n.name.clone(), n.id))
-                    .collect()
+                config.nodes().map(|n| (n.name.clone(), n.id)).collect()
             };
             let mut restored = 0usize;
             for (node, delay_ms, measured_at) in samples {
@@ -223,8 +218,7 @@ impl ControlPlane {
                             store_subscribe: config.global().store_subscribe,
                         },
                         config
-                            .nodes
-                            .iter()
+                            .nodes()
                             .map(|n| (n.id, n.name.clone()))
                             .collect::<std::collections::HashMap<uuid::Uuid, String>>(),
                     )
@@ -353,13 +347,13 @@ mod tests {
                 .iter()
                 .map(|&(name, port)| canonical_socks5(name, "127.0.0.1", port, None))
                 .collect();
-            config.groups = vec![Group {
+            config.set_groups(vec![Group {
                 name: "proxy".into(),
                 nodes: nodes.iter().map(|node| node.id).collect(),
                 policy: GroupPolicy::Selector,
                 ..Default::default()
-            }];
-            config.nodes.extend(nodes);
+            }]);
+            config.extend_nodes(nodes);
             config
         };
         let restart = |config| {
@@ -515,7 +509,7 @@ mod tests {
             let node_id = node.id;
             let mut config = Config::default();
             config.ensure_builtin_nodes();
-            config.nodes.push(node);
+            config.push_node(node);
             config.dns.bind = format!("tcp://{}", occupied.local_addr()?);
             config.experimental.cache_file.enabled = Some(true);
             let state = Arc::new(crate::state::StateDb::open(directory.path())?);

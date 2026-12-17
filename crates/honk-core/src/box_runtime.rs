@@ -431,14 +431,14 @@ impl SubscriptionRefreshComponent {
         let mgr = crate::subscription::SubscriptionManager::new()?;
         let mut merged = base_config.clone();
         let mut existing_names: std::collections::HashSet<String> =
-            merged.nodes.iter().map(|n| n.name.clone()).collect();
+            merged.nodes().map(|n| n.name.clone()).collect();
         let mut added = 0usize;
         for sub in base_config.subscriptions.iter().filter(|s| s.enabled) {
             match mgr.fetch(sub).await {
                 Ok(nodes) => {
                     for node in nodes {
                         if existing_names.insert(node.name.clone()) {
-                            merged.nodes.push(node);
+                            merged.push_node(node);
                             added += 1;
                         }
                     }

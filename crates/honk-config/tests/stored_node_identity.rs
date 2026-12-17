@@ -22,8 +22,8 @@ fn group_members_follow_a_node_to_its_rederived_id() {
     .to_string();
 
     let config = Config::from_json_str(&source).unwrap();
-    assert_eq!(config.nodes[0].id, node.id);
-    assert_eq!(config.groups[0].nodes, vec![node.id]);
+    assert_eq!(config.nodes().next().unwrap().id, node.id);
+    assert_eq!(config.groups().next().unwrap().nodes, vec![node.id]);
     config.validate_detailed().unwrap();
 }
 
@@ -52,7 +52,7 @@ fn group_member_is_not_redirected_by_a_stale_duplicate_of_a_live_id() {
     .to_string();
 
     let config = Config::from_json_str(&source).unwrap();
-    assert_eq!(config.nodes[0].id, holder.id);
-    assert_eq!(config.nodes[1].id, stale.id);
-    assert_eq!(config.groups[0].nodes, vec![holder.id]);
+    assert_eq!(config.nodes().next().unwrap().id, holder.id);
+    assert_eq!(config.nodes().nth(1).unwrap().id, stale.id);
+    assert_eq!(config.groups().next().unwrap().nodes, vec![holder.id]);
 }

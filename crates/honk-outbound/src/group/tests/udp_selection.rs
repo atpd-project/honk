@@ -515,20 +515,20 @@ fn selector_duplicate_names_keep_one_identity_across_entrypoints() {
     mixed.groups.push("unused".into());
     let mut parent = make_group("parent", GroupPolicy::Selector, vec![]);
     parent.groups.push(mixed.name.clone());
-    let config = honk_config::Config {
-        nodes: vec![first, second],
-        groups: vec![
-            direct,
-            mixed,
-            parent,
-            make_group("unused", GroupPolicy::Selector, vec![]),
-        ],
-        ..Default::default()
-    };
+    let mut config = honk_config::Config::default();
+    config.extend_nodes([first, second]);
+    config.extend_groups([
+        direct,
+        mixed,
+        parent,
+        make_group("unused", GroupPolicy::Selector, vec![]),
+    ]);
     config.validate().unwrap();
-    let first_id = config.nodes[0].id;
+    let nodes = config.nodes_vec();
+    let first_id = nodes[0].id;
     let alive = Arc::new(AliveDialerSet::new());
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive.clone()));
+    let manager =
+        GroupManager::with_alive_set(&config.groups_vec(), &nodes, Some(Arc::clone(&alive)));
     let picks = |name: &str, domain| {
         let context = ScoreSelectionContext::aggregate(
             SelectionNetwork::from_probe_domain(domain),
@@ -906,22 +906,18 @@ fn udp_selection_skips_chain_nodes() {
 /// A configured chain's UDP follows its exit, not the chain descriptor.
 #[test]
 fn a_chain_offers_udp_exactly_when_its_exit_carries_it() {
-    let nodes = honk_config::Config {
-        nodes: vec![
-            Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap(),
-            Node::from_share_link("trojan://secret@127.0.0.1:443#trojan").unwrap(),
-            Node::from_share_link(
-                "vless://30882cf1-11d1-4d34-bdf6-44f694c9c591@127.0.0.1:444?packetEncoding=xudp#xudp",
-            )
-            .unwrap(),
-            Node::chain("via-trojan", vec!["front".into(), "trojan".into()]),
-            Node::chain("via-xudp", vec!["front".into(), "xudp".into()]),
-        ],
-        ..Default::default()
-    }
-    .assemble(|_, _, _| {})
-    .unwrap()
-    .nodes;
+    let mut cfg = honk_config::Config::default();
+    cfg.extend_nodes([
+        Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap(),
+        Node::from_share_link("trojan://secret@127.0.0.1:443#trojan").unwrap(),
+        Node::from_share_link(
+            "vless://30882cf1-11d1-4d34-bdf6-44f694c9c591@127.0.0.1:444?packetEncoding=xudp#xudp",
+        )
+        .unwrap(),
+        Node::chain("via-trojan", vec!["front".into(), "trojan".into()]),
+        Node::chain("via-xudp", vec!["front".into(), "xudp".into()]),
+    ]);
+    let nodes = cfg.assemble(|_, _, _| {}).unwrap().nodes_vec();
     let id = |name: &str| nodes.iter().find(|node| node.name == name).unwrap().id;
     let manager = GroupManager::new(
         &[make_group(

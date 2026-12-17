@@ -91,22 +91,20 @@ fn fixture(
 ) {
     let alpha = node("alpha-node", 10001);
     let beta = node("beta-node", 10002);
-    let mut config = Config {
-        nodes: vec![alpha.clone(), beta.clone()],
-        groups: vec![
-            Group {
-                name: "alpha".into(),
-                nodes: vec![alpha.id],
-                ..Default::default()
-            },
-            Group {
-                name: "beta".into(),
-                nodes: vec![beta.id],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.set_nodes(vec![alpha.clone(), beta.clone()]);
+    config.set_groups(vec![
+        Group {
+            name: "alpha".into(),
+            nodes: vec![alpha.id],
+            ..Default::default()
+        },
+        Group {
+            name: "beta".into(),
+            nodes: vec![beta.id],
+            ..Default::default()
+        },
+    ]);
     config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "alpha".into();
     config.routing.rules.push(RoutingRule {

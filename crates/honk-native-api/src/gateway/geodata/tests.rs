@@ -108,21 +108,19 @@ fn world_with(outbound: Arc<impl TcpOutbound + 'static>, dials: Arc<AtomicUsize>
         ..Default::default()
     };
     node.id = node.derive_id();
-    let config = Config {
-        groups: vec![
-            Group {
-                name: "proxy".into(),
-                nodes: vec![node.id],
-                ..Default::default()
-            },
-            Group {
-                name: "empty".into(),
-                ..Default::default()
-            },
-        ],
-        nodes: vec![node],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "proxy".into(),
+            nodes: vec![node.id],
+            ..Default::default()
+        },
+        Group {
+            name: "empty".into(),
+            ..Default::default()
+        },
+    ]);
+    config.push_node(node);
     let rules = vec![RoutingRule {
         name: "loopback".into(),
         condition: RoutingCondition {
@@ -139,8 +137,8 @@ fn world_with(outbound: Arc<impl TcpOutbound + 'static>, dials: Arc<AtomicUsize>
     World {
         router: RwLock::new(Router::new(&rules, "direct").unwrap()),
         group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
         )))),
         config: RwLock::new(Arc::new(config)),
         proxy_registry,

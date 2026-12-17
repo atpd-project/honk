@@ -42,8 +42,7 @@ fn parse(
 
 fn chain<'a>(config: &'a Config, name: &str) -> &'a Node {
     config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == name)
         .unwrap_or_else(|| panic!("no node named {name}"))
 }
@@ -239,17 +238,17 @@ fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
     ])
     .unwrap();
     // Normalization must keep the two distinct source aliases distinct.
-    let stored_chain = source.nodes[1].id;
+    let stored_chain = source.nodes().nth(1).unwrap().id;
     let stored_front = uuid::Uuid::from_u128(43);
-    source.nodes[0].id = stored_chain;
-    source.nodes[1].id = stored_front;
-    source.groups.push(Group {
+    source.nodes_mut().next().unwrap().id = stored_chain;
+    source.nodes_mut().nth(1).unwrap().id = stored_front;
+    source.push_group(Group {
         name: "chosen".into(),
         nodes: vec![stored_chain, stored_front, stored_chain],
         groups: vec!["fallback".into()],
         ..Default::default()
     });
-    source.groups.push(Group {
+    source.push_group(Group {
         name: "fallback".into(),
         filters: vec!["name(land)".into()],
         ..Default::default()
@@ -265,8 +264,8 @@ fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
     let via = chain(&config, "via");
     let land = chain(&config, "land").id;
     assert_eq!(via.resolved_chain_hops().unwrap(), [front, land]);
-    assert_eq!(config.groups[0].nodes, [via.id, front]);
-    assert_eq!(config.groups[1].nodes, [land]);
+    assert_eq!(config.groups().next().unwrap().nodes, [via.id, front]);
+    assert_eq!(config.groups().nth(1).unwrap().nodes, [land]);
     assert_eq!(front, stored_chain);
     assert_ne!(via.id, stored_chain);
     assert_ne!(front, stored_front);
@@ -280,9 +279,9 @@ fn structured_ambiguous_chain_alias_rejects_explicit_membership() {
         link_json("land", TROJAN),
     ])
     .unwrap();
-    let alias = source.nodes[1].id;
-    source.nodes[0].id = alias;
-    source.groups.push(Group {
+    let alias = source.nodes().nth(1).unwrap().id;
+    source.nodes_mut().next().unwrap().id = alias;
+    source.push_group(Group {
         name: "chosen".into(),
         nodes: vec![alias],
         ..Default::default()
@@ -371,18 +370,19 @@ mod assembled {
         assert!(chain(&config, "via").id.is_nil() && chain(&config, "far").id.is_nil());
         let mut land = Node::from_share_link(TROJAN).unwrap();
         land.name = "land".into();
-        config.nodes.push(land);
-        config.groups.push(Group {
+        config.push_node(land);
+        config.push_group(Group {
             name: "chosen".into(),
             filters: vec!["name(via)".into()],
             ..Default::default()
         });
         let bound = config.clone().assemble(resolve_group_filters).unwrap();
-        assert_eq!(bound.groups[0].nodes, [chain(&bound, "via").id]);
+        assert_eq!(
+            bound.groups().next().unwrap().nodes,
+            [chain(&bound, "via").id]
+        );
 
-        config
-            .nodes
-            .push(chain_node("duplicate", &["front", "land"]));
+        config.push_node(chain_node("duplicate", &["front", "land"]));
         config.validate_detailed().unwrap();
         let error = config
             .assemble(|_, _, _| panic!("members rebuilt before ID admission"))
@@ -399,21 +399,29 @@ mod assembled {
         ])
         .unwrap();
         let bound = partial.assemble(resolve_group_filters).unwrap();
-        validate_node_collection(&bound.nodes).unwrap();
+        validate_node_collection(&bound.nodes_vec()).unwrap();
 
         let mut stale = bound.clone();
-        stale.nodes[2] = Node::from_share_link("trojan://new@trojan.example:443#land").unwrap();
-        let error = validate_node_collection(&stale.nodes).unwrap_err();
+        *stale.nodes_mut().nth(2).unwrap() =
+            Node::from_share_link("trojan://new@trojan.example:443#land").unwrap();
+        let error = validate_node_collection(&stale.nodes_vec()).unwrap_err();
         assert_eq!(error.diagnostic.code, "invalid-chain-binding");
         let rebound = stale.assemble(resolve_group_filters).unwrap();
-        assert_ne!(rebound.nodes[0].id, bound.nodes[0].id);
+        assert_ne!(
+            rebound.nodes().next().unwrap().id,
+            bound.nodes().next().unwrap().id
+        );
 
         let mut serialized = bound.clone();
-        serialized.nodes[0] =
-            serde_json::from_value(serde_json::to_value(&bound.nodes[0]).unwrap()).unwrap();
-        assert_eq!(serialized.nodes[0].id, bound.nodes[0].id);
+        *serialized.nodes_mut().next().unwrap() =
+            serde_json::from_value(serde_json::to_value(bound.nodes().next().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(
+            serialized.nodes().next().unwrap().id,
+            bound.nodes().next().unwrap().id
+        );
         assert_ne!(serialized, bound);
-        let error = validate_node_collection(&serialized.nodes).unwrap_err();
+        let error = validate_node_collection(&serialized.nodes_vec()).unwrap_err();
         assert_eq!(error.diagnostic.code, "invalid-chain-binding");
         assert_eq!(serialized.assemble(resolve_group_filters).unwrap(), bound);
     }

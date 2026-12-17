@@ -51,11 +51,10 @@ pub(in crate::control) fn selector_warm_candidates(
         return Vec::new();
     }
     let configured: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut seen = std::collections::HashSet::new();
     config
-        .groups
-        .iter()
+        .groups()
         .filter(|group| group.policy == GroupPolicy::Selector)
         .filter_map(|group| {
             group_manager
@@ -368,9 +367,9 @@ pub(in crate::control) fn udp_warm_candidates(
     let per_group = count.min(3);
     let total_cap = count.saturating_mul(4);
     let configured_ids: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut selected: Vec<(uuid::Uuid, Duration)> = Vec::new();
-    for group in &config.groups {
+    for group in config.groups() {
         for ipver in [IpVersion::V4, IpVersion::V6] {
             let leaves = group_manager.ranked_udp_leaves(&group.name, ipver, per_group);
             for node in leaves {

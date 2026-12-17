@@ -77,18 +77,17 @@ fn control(
     members: &[&Node],
     exit: &Node,
 ) -> (crate::control::ControlPlane, ControlPlaneHandle) {
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: nodes.iter().map(|node| (*node).clone()).collect(),
-        groups: vec![honk_config::group::Group {
-            name: "proxy".into(),
-            policy: honk_config::group::GroupPolicy::Fallback,
-            nodes: members.iter().map(|node| node.id).collect(),
-            exit: Some(exit.name.clone()),
-            final_outbound: Some("block".into()),
-            ..Default::default()
-        }],
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.iter().map(|node| (*node).clone()));
+    cfg.push_group(honk_config::group::Group {
+        name: "proxy".into(),
+        policy: honk_config::group::GroupPolicy::Fallback,
+        nodes: members.iter().map(|node| node.id).collect(),
+        exit: Some(exit.name.clone()),
+        final_outbound: Some("block".into()),
         ..Default::default()
     });
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     (control, handle)
 }
@@ -140,18 +139,16 @@ async fn a_collapsed_exit_counts_only_its_proxy_socket_refusal() {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let exit = socks5("exit", listener.local_addr().unwrap().port());
             let member = collapse == ExitCollapse::Member;
-            let mut config = Config {
-                nodes: vec![exit.clone()],
-                groups: vec![Group {
-                    name: "proxy".into(),
-                    policy: GroupPolicy::Fallback,
-                    nodes: if member { vec![exit.id] } else { Vec::new() },
-                    exit: Some(exit.name.clone()),
-                    final_outbound: Some(if member { "block" } else { "direct" }.into()),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.push_node(exit.clone());
+            config.push_group(Group {
+                name: "proxy".into(),
+                policy: GroupPolicy::Fallback,
+                nodes: if member { vec![exit.id] } else { Vec::new() },
+                exit: Some(exit.name.clone()),
+                final_outbound: Some(if member { "block" } else { "direct" }.into()),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             let plane = crate::control::tests::support::control_plane(config);
             let handle = plane.spawn_handle();
@@ -313,26 +310,24 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
     let first = socks5("slow", stalled.local_addr().unwrap().port());
     let a = socks5("a", front_relay.addr.port());
     let land = socks5("land", land_relay.addr.port());
-    let config = Config {
-        nodes: vec![first.clone(), a.clone(), land.clone()],
-        groups: vec![
-            Group {
-                name: "proxy".into(),
-                policy: GroupPolicy::URLTest,
-                nodes: vec![first.id],
-                groups: vec!["pin".into()],
-                exit: Some(land.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "pin".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![a.id, land.id],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first.clone(), a.clone(), land.clone()]);
+    config.extend_groups([
+        Group {
+            name: "proxy".into(),
+            policy: GroupPolicy::URLTest,
+            nodes: vec![first.id],
+            groups: vec!["pin".into()],
+            exit: Some(land.name.clone()),
+            ..Default::default()
+        },
+        Group {
+            name: "pin".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![a.id, land.id],
+            ..Default::default()
+        },
+    ]);
     let plane = crate::control::tests::support::control_plane(config.clone());
     let handle = plane.spawn_handle();
     let manager = handle.group_manager.read().clone();
@@ -462,17 +457,16 @@ async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
     let front = socks5("front", stalled.local_addr().unwrap().port());
     let exit = socks5("exit", 1);
     let path = route(&front, &exit);
-    let plane = crate::control::tests::support::control_plane(Config {
-        nodes: vec![front.clone(), exit.clone()],
-        groups: vec![Group {
-            name: "score".into(),
-            policy: GroupPolicy::Score,
-            nodes: vec![front.id],
-            exit: Some(exit.name.clone()),
-            ..Default::default()
-        }],
+    let mut cfg = Config::default();
+    cfg.extend_nodes([front.clone(), exit.clone()]);
+    cfg.push_group(Group {
+        name: "score".into(),
+        policy: GroupPolicy::Score,
+        nodes: vec![front.id],
+        exit: Some(exit.name.clone()),
         ..Default::default()
     });
+    let plane = crate::control::tests::support::control_plane(cfg);
     let handle = plane.spawn_handle();
     let manager = handle.group_manager.read().clone();
     let dst = "127.0.0.1:443".parse().unwrap();
@@ -557,17 +551,15 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
             let land = crate::test_support::socks5_relay().await;
             let front = socks5("front", front_peer.local_addr()?.port());
             let exit = socks5("exit", land.addr.port());
-            let mut config = Config {
-                nodes: vec![front.clone(), exit.clone()],
-                groups: vec![Group {
-                    name: "scored".into(),
-                    policy: GroupPolicy::Score,
-                    nodes: vec![front.id, exit.id],
-                    exit: Some(exit.name),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.extend_nodes([front.clone(), exit.clone()]);
+            config.push_group(Group {
+                name: "scored".into(),
+                policy: GroupPolicy::Score,
+                nodes: vec![front.id, exit.id],
+                exit: Some(exit.name),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "scored".into();
             config.global_mut().dial_mode = "ip".into();
@@ -926,17 +918,15 @@ async fn a_route_relay_replenishes_no_pool() -> anyhow::Result<()> {
         let ingress = TcpListener::bind("127.0.0.1:0").await?;
         let destination = ingress.local_addr()?;
         for routed in [false, true] {
-            let mut config = Config {
-                nodes: vec![leaf.clone(), exit.clone()],
-                groups: vec![Group {
-                    name: "proxy".into(),
-                    policy: GroupPolicy::Fallback,
-                    nodes: vec![leaf.id],
-                    exit: routed.then(|| exit.name.clone()),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.extend_nodes([leaf.clone(), exit.clone()]);
+            config.push_group(Group {
+                name: "proxy".into(),
+                policy: GroupPolicy::Fallback,
+                nodes: vec![leaf.id],
+                exit: routed.then(|| exit.name.clone()),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "proxy".into();
             config.global_mut().dial_mode = "ip".into();
@@ -1051,11 +1041,10 @@ async fn an_empty_group_probes_its_registered_exit() {
         exit: Some("exit".into()),
         ..Default::default()
     };
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: vec![leaf.clone(), exit.clone()],
-        groups: vec![group],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.extend_nodes([leaf.clone(), exit.clone()]);
+    cfg.push_group(group);
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let mut probes = handle
         .alive_set

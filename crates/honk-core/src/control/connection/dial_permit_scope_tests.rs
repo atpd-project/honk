@@ -25,10 +25,9 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
             .unwrap()
             .0,
     );
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: vec![node.clone()],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.push_node(node.clone());
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
@@ -224,11 +223,10 @@ async fn feedback_does_not_start_while_waiting_for_dial_admission() {
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     };
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: nodes.to_vec(),
-        groups: vec![group],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.to_vec());
+    cfg.push_group(group);
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let manager = handle.group_manager.read().clone();
     let context = tcp_score_context(target, None, IpVersion::V4);
@@ -433,8 +431,7 @@ async fn direct_race_preserves_per_flow_marks() {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     let node = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.protocol() == NodeProtocol::Direct)
         .unwrap()
         .clone();

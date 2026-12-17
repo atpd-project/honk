@@ -367,7 +367,7 @@ async fn loopback_recovery(
     };
     let mut config = udp_test_config("proxy", vec![node_a.clone(), node_b.clone()], vec![group]);
     if through_final {
-        config.groups.extend([
+        config.extend_groups([
             Group {
                 name: "via-final".into(),
                 final_outbound: Some("proxy".into()),
@@ -599,13 +599,13 @@ fn held_score_handle(
     }
     let mut config = udp_test_config("proxy", nodes.clone(), groups);
     if urltest {
-        config.groups.push(Group {
+        config.push_group(Group {
             name: "alternate".into(),
             policy: GroupPolicy::Score,
             nodes: vec![nodes[1].id],
             ..Default::default()
         });
-        config.groups.push(Group {
+        config.push_group(Group {
             name: "outer".into(),
             policy: GroupPolicy::URLTest,
             groups: vec!["proxy".into(), "alternate".into()],
@@ -800,8 +800,8 @@ async fn tcp_urltest_retry_after_score_reload_requires_committed_pool() -> anyho
     let replacement = {
         let config = handle.config.read().await;
         GroupManager::with_alive_set_and_score_state(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
             Some(Arc::clone(&handle.alive_set)),
             manager.score_state(),
         )

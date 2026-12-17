@@ -62,7 +62,7 @@ async fn health_push_re_resolves_after_reload_writer() {
     let old_config = Arc::new(old_config);
     let config = Arc::new(RwLock::new(Arc::clone(&old_config)));
     let group_manager: SharedGroupManager = Arc::new(parking_lot::RwLock::new(Arc::new(
-        GroupManager::new(&old_config.groups, &old_config.nodes),
+        GroupManager::new(&old_config.groups_vec(), &old_config.nodes_vec()),
     )));
     let compile = |config: &Arc<Config>, generation| {
         let router = Router::from_config(&config.routing).unwrap();
@@ -87,7 +87,10 @@ async fn health_push_re_resolves_after_reload_writer() {
     backend_writer.set_outbound_alive(2, 1, 0, false).unwrap();
     backend_writer.set_outbound_alive(3, 1, 0, false).unwrap();
     *config_writer = Arc::new(new_config.clone());
-    *group_manager.write() = Arc::new(GroupManager::new(&new_config.groups, &new_config.nodes));
+    *group_manager.write() = Arc::new(GroupManager::new(
+        &new_config.groups_vec(),
+        &new_config.nodes_vec(),
+    ));
     *routing_plan.write() = compile(&config_writer, 2);
 
     let update = tokio::spawn(Arc::clone(&health_publisher).publish(Some(node.id), Some((1, 0))));
@@ -445,11 +448,9 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
         nodes: vec![node.id, other.id],
         ..Group::default()
     };
-    let mut config = Config {
-        nodes: vec![node.clone(), other.clone()],
-        groups: vec![group.clone()],
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.set_nodes(vec![node.clone(), other.clone()]);
+    config.set_groups(vec![group.clone()]);
     config.global_mut().nfqueue_enable = false;
     config.global_mut().tcp_check_url = vec!["https://quic.example.test:9443/generate_204".into()];
     let cp = control_plane(config.clone());
@@ -541,11 +542,9 @@ async fn quic_probe_still_runs_when_dns_target_resolution_is_refused() {
         nodes: vec![node.id],
         ..Group::default()
     };
-    let config = Config {
-        nodes: vec![node.clone()],
-        groups: vec![group.clone()],
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.set_nodes(vec![node.clone()]);
+    config.set_groups(vec![group.clone()]);
     let manager: SharedGroupManager = Arc::new(parking_lot::RwLock::new(Arc::new(
         GroupManager::new(&[group], std::slice::from_ref(&node)),
     )));
@@ -1263,45 +1262,47 @@ fn subscription_merge_replaces_only_that_subscription() {
     let old_a2 = node("a-old-2", 3, Some(sub_a));
     let b_node = node("b-1", 4, Some(sub_b));
 
-    let mut current = Config {
-        nodes: vec![
-            static_node.clone(),
-            old_a1.clone(),
-            old_a2.clone(),
-            b_node.clone(),
-        ],
-        groups: vec![honk_config::node::Group {
-            name: "proxy".into(),
-            ..Default::default()
-        }],
+    let mut current = Config::default();
+    current.set_nodes(vec![
+        static_node.clone(),
+        old_a1.clone(),
+        old_a2.clone(),
+        b_node.clone(),
+    ]);
+    current.set_groups(vec![honk_config::node::Group {
+        name: "proxy".into(),
         ..Default::default()
-    };
+    }]);
     // Resolve initial membership exactly like startup does; the
     // filter-less group swallows every node.
-    honk_config::resolve_group_filters(&mut current.groups, &current.nodes, &current.subscriptions);
-    assert_eq!(current.groups[0].nodes.len(), 4);
+    let mut current_groups = current.groups_vec();
+    let current_nodes = current.nodes_vec();
+    honk_config::resolve_group_filters(&mut current_groups, &current_nodes, &current.subscriptions);
+    current.set_groups(current_groups);
+    assert_eq!(current.groups().next().unwrap().nodes.len(), 4);
 
     let new_a1 = node("a-new-1", 5, Some(sub_a));
     let merged = config_with_subscription_nodes(&current, sub_a, vec![new_a1]).unwrap();
 
     // Old sub-A nodes are gone; static and other-subscription nodes stay.
-    let names: Vec<&str> = merged.nodes.iter().map(|n| n.name.as_str()).collect();
+    let names: Vec<&str> = merged.nodes().map(|n| n.name.as_str()).collect();
     assert_eq!(names, vec!["static", "b-1", "a-new-1"]);
     // Group membership was pruned of dangling IDs and re-resolved:
     // exactly the three live nodes, no stale UUIDs.
-    assert_eq!(merged.groups[0].nodes.len(), 3);
-    for id in &merged.groups[0].nodes {
-        assert!(merged.nodes.iter().any(|n| n.id == *id));
+    let merged_group = merged.groups().next().unwrap();
+    assert_eq!(merged_group.nodes.len(), 3);
+    for id in &merged_group.nodes {
+        assert!(merged.nodes().any(|n| n.id == *id));
     }
-    assert!(!merged.groups[0].nodes.contains(&old_a1.id));
-    assert!(!merged.groups[0].nodes.contains(&old_a2.id));
+    assert!(!merged_group.nodes.contains(&old_a1.id));
+    assert!(!merged_group.nodes.contains(&old_a2.id));
 
     // Re-merging the same subscription replaces instead of duplicating.
     let new_a1b = node("a-new-1", 5, Some(sub_a));
     let remerged = config_with_subscription_nodes(&merged, sub_a, vec![new_a1b.clone()]).unwrap();
-    assert_eq!(remerged.nodes.len(), 3);
-    assert_eq!(remerged.groups[0].nodes.len(), 3);
-    assert_eq!(remerged.nodes[2].id, new_a1b.id);
+    assert_eq!(remerged.node_count(), 3);
+    assert_eq!(remerged.groups().next().unwrap().nodes.len(), 3);
+    assert_eq!(remerged.nodes().nth(2).unwrap().id, new_a1b.id);
 }
 
 #[test]
@@ -1313,16 +1314,15 @@ fn empty_subscription_merge_preserves_previous_nodes() {
         subscription_id: Some(subscription_id),
         ..Default::default()
     };
-    let current = Config {
-        nodes: vec![old.clone()],
-        ..Default::default()
-    };
+    let mut current = Config::default();
+    current.set_nodes(vec![old.clone()]);
 
     let merged = config_with_subscription_nodes(&current, subscription_id, Vec::new()).unwrap();
 
-    assert_eq!(merged.nodes.len(), 1);
-    assert_eq!(merged.nodes[0].id, old.id);
-    assert_eq!(merged.nodes[0].name, "old");
+    assert_eq!(merged.node_count(), 1);
+    let merged_node = merged.nodes().next().unwrap();
+    assert_eq!(merged_node.id, old.id);
+    assert_eq!(merged_node.name, "old");
 }
 
 #[test]
@@ -1735,12 +1735,13 @@ async fn tcp_flow_over_a_chain_crosses_every_hop() -> anyhow::Result<()> {
     let land = socks5_relay().await;
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.nodes.extend(socks5_chain(&front, &land));
+    config.extend_nodes(socks5_chain(&front, &land));
     config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "G".into();
-    config.groups.push(Group {
+    let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+    config.push_group(Group {
         name: "G".into(),
-        nodes: config.nodes.iter().map(|node| node.id).collect(),
+        nodes: node_ids,
         ..Default::default()
     });
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
@@ -1797,9 +1798,10 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     config.ensure_builtin_nodes();
     config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "G".into();
-    config.groups.push(Group {
+    let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+    config.push_group(Group {
         name: "G".into(),
-        nodes: config.nodes.iter().map(|node| node.id).collect(),
+        nodes: node_ids,
         ..Default::default()
     });
     #[cfg(feature = "native-api")]
@@ -1910,15 +1912,20 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
             tokio::time::timeout(Duration::from_secs(3), udp_client.recv_from(&mut packet))
                 .await??;
         assert_eq!(&packet[..size], b"packet");
-        let udp_conns: Vec<_> = handle
-            .connection_tracker
-            .snapshot()
-            .into_iter()
-            .filter(|c| c.network == "udp")
-            .collect();
-        assert_eq!(udp_conns[0].proxy, "G");
-        assert_eq!(udp_conns[0].upload, 6);
-        assert_eq!(udp_conns[0].download, 6);
+        let mut udp_conns = Vec::new();
+        handle.connection_tracker.visit(|entry, _| {
+            if entry.network == "udp" {
+                udp_conns.push((
+                    entry.routed_outbound.clone(),
+                    entry.upload.load(std::sync::atomic::Ordering::Relaxed),
+                    entry.download.load(std::sync::atomic::Ordering::Relaxed),
+                ));
+            }
+        });
+        assert_eq!(udp_conns.len(), 1);
+        assert_eq!(udp_conns[0].0.as_deref(), Some("G"));
+        assert_eq!(udp_conns[0].1, 6);
+        assert_eq!(udp_conns[0].2, 6);
         let totals = handle.stats.snapshot();
         assert_eq!((totals["G"].tx_bytes, totals["G"].rx_bytes), (12, 14));
         handle.udp_pool.remove(source, target);
@@ -3575,7 +3582,8 @@ fn resolve_selector_refusal_uses_only_explicit_final() {
         vec![selected, sibling],
         vec![selector, with_final],
     );
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive));
+    let manager =
+        GroupManager::with_alive_set(&config.groups_vec(), &config.nodes_vec(), Some(alive));
     for (network, domain) in [
         (crate::group::SelectionNetwork::Tcp, ProbeDomain::Tcp),
         (crate::group::SelectionNetwork::Udp, ProbeDomain::DataUdp),
@@ -3647,7 +3655,7 @@ fn resolve_udp_score_plan_preserves_terminal_provenance() {
         vec![first.clone(), second.clone()],
         vec![cold_child, nested_parent, empty_final],
     );
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     let direct = resolve_udp_score_plan(&config, &manager, "direct", IpVersion::V4);
     assert_eq!(direct.mode, crate::group::SelectionPlanMode::Authoritative);
@@ -3739,7 +3747,8 @@ fn resolve_udp_score_plan_tracks_v4_fallback_and_final_resolution_guards() {
     let alive = Arc::new(AliveDialerSet::new());
     alive.report_unavailable_forced(v4_only_id, ProbeDomain::DataUdp, IpVersion::V6);
     alive.report_unavailable_forced(v4_only_id, ProbeDomain::DnsUdp, IpVersion::V6);
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive));
+    let manager =
+        GroupManager::with_alive_set(&config.groups_vec(), &config.nodes_vec(), Some(alive));
 
     let v4_fallback = resolve_udp_score_plan(&config, &manager, "v4-group", IpVersion::V6);
     assert_eq!(
@@ -3802,7 +3811,11 @@ fn resolve_udp_score_plan_explicit_node_falls_back_to_v4_through_final() {
     for domain in [ProbeDomain::DataUdp, ProbeDomain::DnsUdp] {
         alive.report_unavailable_forced(node_id, domain, IpVersion::V6);
     }
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive.clone()));
+    let manager = GroupManager::with_alive_set(
+        &config.groups_vec(),
+        &config.nodes_vec(),
+        Some(Arc::clone(&alive)),
+    );
 
     for outbound in ["v4-explicit", "final-to-explicit"] {
         let plan = resolve_udp_score_plan(&config, &manager, outbound, IpVersion::V6);
@@ -3851,7 +3864,8 @@ fn resolve_udp_score_plan_excludes_unselectable_explicit_node() {
     for domain in [ProbeDomain::DataUdp, ProbeDomain::DnsUdp] {
         alive.report_unavailable_forced(udp_test_node().id, domain, IpVersion::V4);
     }
-    let manager = GroupManager::with_alive_set(&config.groups, &config.nodes, Some(alive));
+    let manager =
+        GroupManager::with_alive_set(&config.groups_vec(), &config.nodes_vec(), Some(alive));
 
     let plan = resolve_udp_score_plan(&config, &manager, "udp-test", IpVersion::V4);
 
@@ -4351,11 +4365,9 @@ fn preconnect_candidates_zero_disables_and_eligibility_is_descriptor_driven() {
     let direct = preconnect_test_node("direct", NodeProtocol::Direct);
     let block = preconnect_test_node("block", NodeProtocol::Block);
     let nodes = vec![anytls, ss.clone(), tuic, trojan.clone(), hy2, direct, block];
-    let config = Config {
-        nodes,
-        ..Default::default()
-    };
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let mut config = Config::default();
+    config.set_nodes(nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     assert!(preconnect_candidates(&config, &manager, 0).is_empty());
 
@@ -4376,16 +4388,14 @@ fn preconnect_candidates_prefer_group_selections_then_config_order() {
     let ss = preconnect_test_node("ss", NodeProtocol::SS);
     let trojan = preconnect_test_node("trojan", NodeProtocol::Trojan);
     let vmess = preconnect_test_node("vmess", NodeProtocol::VMess);
-    let config = Config {
-        nodes: vec![ss, trojan.clone(), vmess],
-        groups: vec![preconnect_test_group(
-            "g",
-            GroupPolicy::Selector,
-            vec![trojan.id],
-        )],
-        ..Default::default()
-    };
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let mut config = Config::default();
+    config.set_nodes(vec![ss, trojan.clone(), vmess]);
+    config.set_groups(vec![preconnect_test_group(
+        "g",
+        GroupPolicy::Selector,
+        vec![trojan.id],
+    )]);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     let picked = preconnect_candidates(&config, &manager, 8);
     assert_eq!(
@@ -4401,16 +4411,14 @@ fn preconnect_candidates_skip_chain_nodes() {
     let ss = Node::from_share_link("ss://YWVzLTEyOC1nY206cGFzcw@ss.example:8388#ss").unwrap();
     let trojan = Node::from_share_link("trojan://secret@trojan.example:443#trojan").unwrap();
     let via = Node::chain_from_nodes("via", &[&ss, &trojan]).unwrap();
-    let config = Config {
-        nodes: vec![via.clone(), ss, trojan],
-        groups: vec![preconnect_test_group(
-            "g",
-            GroupPolicy::Selector,
-            vec![via.id],
-        )],
-        ..Default::default()
-    };
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let mut config = Config::default();
+    config.set_nodes(vec![via.clone(), ss, trojan]);
+    config.set_groups(vec![preconnect_test_group(
+        "g",
+        GroupPolicy::Selector,
+        vec![via.id],
+    )]);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     let picked = preconnect_candidates(&config, &manager, 8);
     assert_eq!(
@@ -4424,11 +4432,9 @@ fn preconnect_candidates_auto_caps_at_eight() {
     let nodes: Vec<_> = (0..12)
         .map(|i| preconnect_test_node(&format!("ss-{i}"), NodeProtocol::SS))
         .collect();
-    let config = Config {
-        nodes,
-        ..Default::default()
-    };
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let mut config = Config::default();
+    config.set_nodes(nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
 
     assert_eq!(
         preconnect_candidates(

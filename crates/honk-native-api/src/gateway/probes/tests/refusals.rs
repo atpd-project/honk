@@ -10,7 +10,7 @@ async fn refusals_name_the_request_field_or_setting_but_not_the_target() {
     let chain = Node::chain_from_nodes("via", &[&proxy, &land]).unwrap();
     let chain_id = chain.id.to_string();
     let mut config = Config::default();
-    config.nodes.extend([proxy, land, chain]);
+    config.extend_nodes([proxy, land, chain]);
     config.global_mut().tcp_check_url = vec!["http://127.0.0.1:8080/PRIVATE".into()];
     config.global_mut().udp_check_dns = Some(Vec::new());
     let state = state(config).await;
@@ -18,8 +18,7 @@ async fn refusals_name_the_request_field_or_setting_but_not_the_target() {
         .config
         .read()
         .await
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.protocol() == honk_config::types::NodeProtocol::Direct)
         .unwrap()
         .id
@@ -212,7 +211,7 @@ async fn http_check_refusals_separate_a_missing_url_a_bad_url_and_a_bad_method()
     .enumerate()
     {
         let mut config = Config::default();
-        config.nodes.push(proxy.clone());
+        config.push_node(proxy.clone());
         config.global_mut().tcp_check_url = url.into_iter().map(String::from).collect();
         config.global_mut().tcp_check_http_method = method.into();
         let state = state(config).await;

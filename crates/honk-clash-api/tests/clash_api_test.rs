@@ -55,11 +55,10 @@ fn test_config() -> Config {
         nodes: vec![a.id, b.id],
         ..Default::default()
     };
-    Config {
-        nodes: vec![a, b],
-        groups: vec![group],
-        ..Default::default()
-    }
+    let mut config = Config::default();
+    config.extend_nodes([a, b]);
+    config.push_group(group);
+    config
 }
 
 struct TestApp {
@@ -497,16 +496,10 @@ async fn test_score_proxy_contract_and_put_rejection() {
         nodes: vec![a.id, b.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![a.clone(), b.clone()],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.extend_nodes([a.clone(), b.clone()]);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Tcp,
         probe_domain: ProbeDomain::Tcp,
@@ -592,21 +585,15 @@ async fn test_automatic_group_pin_is_reported_as_now() {
         GroupPolicy::LoadBalance,
         GroupPolicy::Score,
     ] {
-        let app = spawn_app_with_config(
-            Config {
-                nodes: vec![a.clone(), b.clone()],
-                groups: vec![Group {
-                    name: "auto".into(),
-                    policy,
-                    nodes: vec![a.id, b.id],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            "",
-            "",
-        )
-        .await;
+        let mut cfg = Config::default();
+        cfg.extend_nodes([a.clone(), b.clone()]);
+        cfg.push_group(Group {
+            name: "auto".into(),
+            policy,
+            nodes: vec![a.id, b.id],
+            ..Default::default()
+        });
+        let app = spawn_app_with_config(cfg, "", "").await;
         let client = http_client();
         let now = || async {
             let body: serde_json::Value = client
@@ -712,22 +699,19 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
     assert_eq!(config.routing.default_outbound, "direct");
     assert_eq!(
         config
-            .groups
-            .iter()
+            .groups()
             .map(|group| group.name.as_str())
             .collect::<Vec<_>>(),
         ["z-score", "a-score"]
     );
     assert!(
         config
-            .groups
-            .iter()
+            .groups()
             .all(|group| group.policy == GroupPolicy::Score)
     );
     assert_eq!(
         config
-            .nodes
-            .iter()
+            .nodes()
             .map(|node| {
                 let socks = node.socks5().unwrap();
                 (
@@ -760,8 +744,8 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         ]
     );
     let expected_members: std::collections::HashSet<_> =
-        config.nodes.iter().map(|node| node.id).collect();
-    for group in &config.groups {
+        config.nodes().map(|node| node.id).collect();
+    for group in config.groups() {
         assert_eq!(
             group
                 .nodes
@@ -1005,7 +989,7 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    private_values.extend(config.nodes.iter().map(|node| node.id.to_string()));
+    private_values.extend(config.nodes().map(|node| node.id.to_string()));
     let encoded_score = score.to_string();
     assert!(
         private_values
@@ -1087,12 +1071,14 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
         ..Default::default()
     };
     let mut provider_diagnostics = Vec::new();
-    config.nodes = honk_core::subscription::parse_subscription_content_with_diagnostics(
-        &provider,
-        "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
-        &mut provider_diagnostics,
-    )
-    .unwrap();
+    config.set_nodes(
+        honk_core::subscription::parse_subscription_content_with_diagnostics(
+            &provider,
+            "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
+            &mut provider_diagnostics,
+        )
+        .unwrap(),
+    );
     config.subscriptions.push(provider.clone());
     let app = spawn_app_with_config(config, "", "").await;
     {
@@ -1159,11 +1145,9 @@ async fn test_nested_group_selector_via_api() {
         groups: vec!["sub".into()],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![a, b, c],
-        groups: vec![parent, sub],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([a, b, c]);
+    config.extend_groups([parent, sub]);
     let app = spawn_app_with_config(config.clone(), "", "").await;
     let client = http_client();
 
@@ -1705,16 +1689,10 @@ async fn test_score_group_delay_returns_current_winner_latency() {
         nodes: vec![unreachable.id, direct.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![unreachable.clone(), direct.clone()],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.extend_nodes([unreachable.clone(), direct.clone()]);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let manager = app.state.group_manager.read().clone();
     let aggregate =
         ScoreSelectionContext::aggregate(SelectionNetwork::Tcp, ProbeDomain::Tcp, IpVersion::V4);
@@ -1760,16 +1738,10 @@ async fn test_group_delay_returns_member_results_for_zashboard_core_mode() {
         nodes: vec![direct.id],
         ..Default::default()
     };
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![direct],
-            groups: vec![group],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.push_node(direct);
+    cfg.push_group(group);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let http_addr = spawn_mock_http_server().await;
 
     let response = http_client()
@@ -1920,11 +1892,9 @@ async fn test_nested_group_delay_endpoints() {
         groups: vec!["sub".into()],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![a, b],
-        groups: vec![parent, sub],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([a, b]);
+    config.extend_groups([parent, sub]);
     let app = spawn_app_with_config(config, "", "").await;
     let client = http_client();
 
@@ -2529,11 +2499,9 @@ async fn test_proxy_udp_reflects_node_capability() {
         ],
         ..Default::default()
     };
-    let config = Config {
-        nodes: vec![ss_tcp, ss_udp, vmess_node, vless_tcp, socks_udp],
-        groups: vec![group],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([ss_tcp, ss_udp, vmess_node, vless_tcp, socks_udp]);
+    config.push_group(group);
 
     let app = spawn_app_with_config(config, "", "").await;
     let client = http_client();

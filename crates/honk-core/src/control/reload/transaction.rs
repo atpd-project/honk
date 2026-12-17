@@ -17,19 +17,26 @@ pub fn rebase_subscription_nodes(
     current: &Config,
     candidate: &mut Config,
 ) -> std::collections::HashSet<uuid::Uuid> {
-    let mut static_nodes = Vec::with_capacity(candidate.nodes.len());
+    let mut static_nodes = Vec::with_capacity(candidate.node_count());
     let mut candidate_subscription_nodes =
         std::collections::HashMap::<uuid::Uuid, Vec<Node>>::new();
-    for node in std::mem::take(&mut candidate.nodes) {
-        if let Some(subscription_id) = node.subscription_id {
-            candidate_subscription_nodes
-                .entry(subscription_id)
-                .or_default()
-                .push(node);
-        } else {
-            static_nodes.push(node);
+    let mut remaining = Vec::with_capacity(candidate.outbounds.len());
+    for item in std::mem::take(&mut candidate.outbounds) {
+        match item {
+            honk_config::OutboundItem::Node(node) => {
+                if let Some(subscription_id) = node.subscription_id {
+                    candidate_subscription_nodes
+                        .entry(subscription_id)
+                        .or_default()
+                        .push(*node);
+                } else {
+                    static_nodes.push(*node);
+                }
+            }
+            group => remaining.push(group),
         }
     }
+    candidate.outbounds = remaining;
     let mut matched_previous = std::collections::HashSet::new();
     let mut retained_providers = std::collections::HashSet::new();
 
@@ -41,13 +48,14 @@ pub fn rebase_subscription_nodes(
         }) {
             matched_previous.insert(previous.id);
             subscription.id = previous.id;
-            let current_nodes = current
-                .nodes
-                .iter()
-                .filter(|node| node.subscription_id == Some(previous.id));
-            if current_nodes.clone().next().is_some() {
+            let current_nodes: Vec<Node> = current
+                .nodes()
+                .filter(|node| node.subscription_id == Some(previous.id))
+                .cloned()
+                .collect();
+            if !current_nodes.is_empty() {
                 retained_providers.insert(previous.id);
-                static_nodes.extend(current_nodes.cloned());
+                static_nodes.extend(current_nodes);
                 continue;
             }
         }
@@ -60,7 +68,7 @@ pub fn rebase_subscription_nodes(
         }
     }
 
-    candidate.nodes = static_nodes;
+    candidate.extend_nodes(static_nodes);
     retained_providers
 }
 
@@ -270,10 +278,7 @@ impl ControlPlane {
                     new_config = new_config.assemble(honk_config::resolve_group_filters)?;
                 }
                 DiagnosticUpdate::Replace(_)
-                    if new_config
-                        .nodes
-                        .iter()
-                        .any(|node| node.chain_hops().is_some()) =>
+                    if new_config.nodes().any(|node| node.chain_hops().is_some()) =>
                 {
                     new_config = new_config.assemble(honk_config::resolve_programmatic_groups)?;
                 }
@@ -286,12 +291,13 @@ impl ControlPlane {
         }
 
         let config_unchanged = effective_config_unchanged(current_config.as_ref(), &mut new_config);
-        let group_slots_reusable = old_plan.matches_group_slots(&new_config.groups);
+        let new_config_groups = new_config.groups_vec();
+        let group_slots_reusable = old_plan.matches_group_slots(&new_config_groups);
         let prepare_manager = |config: &Config| {
             let score = self.group_manager.read().score_state();
             Arc::new(GroupManager::with_alive_set_and_score_state(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config.nodes_vec(),
                 Some(Arc::clone(&self.alive_set)),
                 score,
             ))
@@ -412,8 +418,7 @@ impl ControlPlane {
                 }
                 let group_manager = self.group_manager.read().clone();
                 let cleared: Vec<_> = config
-                    .groups
-                    .iter()
+                    .groups()
                     // An unpinned group needs no write lock or update; this keeps the
                     // identical reload allocation-free.
                     .filter(|group| {
@@ -552,7 +557,7 @@ impl ControlPlane {
             .clamp_dials(new_config.global().max_concurrent_dials);
         let (new_runtime_registry, reused_runtime_ids) =
             match honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-                &new_config.nodes,
+                &new_config.nodes_vec(),
                 dial_limit,
                 self.resource_budget.transient_dials,
                 self.resource_budget.vless_carriers,
@@ -760,7 +765,7 @@ impl ControlPlane {
                     .plan
                     .group_slots
                     .len()
-                    .max(new_config.groups.len());
+                    .max(new_config_groups.len());
                 // A manager-only rebind can change liveness without writing the slots.
                 // Restore the installed values on rejection, even when names match.
                 let old_connectivity = match super::connectivity::installed_group_connectivity(
@@ -857,7 +862,7 @@ impl ControlPlane {
                 old_registry.mark_moved_out(reused_runtime_ids);
                 install_interrupt_callback(
                     &new_group_manager,
-                    &new_config.groups,
+                    &new_config_groups,
                     &self.connection_tracker,
                     &self.diagnostics,
                     generation.get(),

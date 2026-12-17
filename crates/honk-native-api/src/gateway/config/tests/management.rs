@@ -242,11 +242,7 @@ async fn deleting_a_bound_chain_keeps_the_managed_source_unchanged() {
     let id_value = uuid::Uuid::parse_str(id).unwrap();
     {
         let active = fixture.active.read().await;
-        let via = active
-            .nodes
-            .iter()
-            .find(|node| node.id == id_value)
-            .unwrap();
+        let via = active.nodes().find(|node| node.id == id_value).unwrap();
         assert!(!id_value.is_nil());
         assert_eq!(via.derive_id(), id_value);
         assert!(via.resolved_chain_hops().is_some());

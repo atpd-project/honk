@@ -157,7 +157,7 @@ async fn four_active_jobs_bound_wire_work_and_fifth_request_is_answered_as_queue
     config.global_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     for index in 0..5 {
-        config.groups.push(serde_json::from_value(json!({"tag":format!("group-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
+        config.push_group(serde_json::from_value(json!({"tag":format!("group-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
     }
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
@@ -283,11 +283,9 @@ async fn group_plan(members: &[Node]) -> (Arc<NativeState>, PreparedPlan) {
     let hosts = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(hosts.path(), "authority.example 1.1.1.1\n").unwrap();
     config.dns.hosts = vec![hosts.path().to_string_lossy().into_owned()];
-    config.nodes.extend(members.iter().cloned());
+    config.extend_nodes(members.iter().cloned());
     let ids: Vec<_> = members.iter().map(|node| node.id).collect();
-    config
-        .groups
-        .push(serde_json::from_value(json!({"tag":"members","nodes":ids})).unwrap());
+    config.push_group(serde_json::from_value(json!({"tag":"members","nodes":ids})).unwrap());
     config.global_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();

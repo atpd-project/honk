@@ -172,8 +172,7 @@ impl QuicScoreProbeTarget {
 /// QUIC probes feed Score groups only.
 pub(super) fn needs_quic_probe(config: &Config) -> bool {
     config
-        .groups
-        .iter()
+        .groups()
         .any(|group| group.policy == honk_config::node::GroupPolicy::Score)
 }
 
@@ -301,8 +300,7 @@ impl ProxyUdpProber {
         self.config
             .try_read()
             .ok()?
-            .nodes
-            .iter()
+            .nodes()
             .find(|n| n.id == node_id)
             .cloned()
     }

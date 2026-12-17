@@ -127,7 +127,7 @@ async fn raw_probe_keeps_family_and_typed_health_out_of_http_ranking() {
     let node = node(listener.local_addr().unwrap());
     let id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let (stop, receiver) = watch::channel(false);
     let worker = state.observation.probes.start(Arc::clone(&state), receiver);
@@ -222,7 +222,7 @@ async fn configured_nondefault_http_port_survives_request_drop_and_replay() {
     waiting.await.unwrap();
     // Removing today's catalog target cannot invalidate retained idempotent replay.
     let mut config = (**state.config.read().await).clone();
-    config.nodes.clear();
+    config.retain_nodes(|_| false);
     *state.config.write().await = Arc::new(config);
     let replay = body(
         create(
@@ -249,15 +249,13 @@ async fn duplicate_group_members_share_execution_but_keep_both_associations() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let leaf = node(listener.local_addr().unwrap());
     let mut config = Config::default();
-    config.nodes.push(leaf.clone());
+    config.push_node(leaf.clone());
     for name in ["left", "right"] {
-        config
-            .groups
-            .push(serde_json::from_value(json!({"tag":name,"nodes":[leaf.id]})).unwrap());
+        config.push_group(serde_json::from_value(json!({"tag":name,"nodes":[leaf.id]})).unwrap());
     }
-    config
-        .groups
-        .push(serde_json::from_value(json!({"tag":"root","groups":["left","right"]})).unwrap());
+    config.push_group(
+        serde_json::from_value(json!({"tag":"root","groups":["left","right"]})).unwrap(),
+    );
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(
@@ -303,7 +301,7 @@ async fn a_large_group_is_probed_by_member_subset_and_a_child_group_by_its_selec
         .collect();
     let ids: Vec<_> = nodes.iter().map(|node| node.id.to_string()).collect();
     let mut config = Config::default();
-    config.nodes.extend(nodes);
+    config.extend_nodes(nodes);
     for group in [
         json!({"tag":"big","nodes":ids}),
         json!({"tag":"wide","nodes":ids}),
@@ -315,7 +313,7 @@ async fn a_large_group_is_probed_by_member_subset_and_a_child_group_by_its_selec
         json!({"tag":"c3","nodes":&ids[200..]}),
         json!({"tag":"parent","groups":["c1","c2","c3"]}),
     ] {
-        config.groups.push(serde_json::from_value(group).unwrap());
+        config.push_group(serde_json::from_value(group).unwrap());
     }
     let state = state(config).await;
     let plan = |group: &str, members: Value| {
@@ -372,17 +370,16 @@ async fn native_udp_probe_cannot_measure_a_tcp_only_leaf_via_group_exit() {
     leaf.trojan_mut().unwrap().network = Some("tcp".into());
     leaf.id = leaf.derive_id();
     let exit = Node::from_share_link("trojan://exit@127.0.0.1:443#land").unwrap();
-    let mut config = Config {
-        groups: [
+    let mut config = Config::default();
+    config.extend_groups(
+        [
             json!({"tag":"child","exit":"land","nodes":[leaf.id]}),
             json!({"tag":"parent","groups":["child"]}),
         ]
         .into_iter()
-        .map(|group| serde_json::from_value(group).unwrap())
-        .collect(),
-        nodes: vec![leaf, exit],
-        ..Default::default()
-    };
+        .map(|group| serde_json::from_value(group).unwrap()),
+    );
+    config.extend_nodes([leaf, exit]);
     config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:53".into()]);
     let state = state(config).await;
     {
@@ -425,11 +422,9 @@ async fn group_probe_health_keeps_inherited_targets_and_expanded_leaf_scope() {
         config.global_mut().tcp_check_url = vec![url.clone()];
 
         for name in ["left", "right"] {
-            config
-                .groups
-                .push(serde_json::from_value(json!({"tag":name,"nodes":[leaf]})).unwrap());
+            config.push_group(serde_json::from_value(json!({"tag":name,"nodes":[leaf]})).unwrap());
         }
-        config.groups.push(
+        config.push_group(
             serde_json::from_value(json!({
                 "tag":"root", "groups":["left","right"],
                 "url":custom_url.then_some(url)
@@ -651,7 +646,7 @@ async fn http_and_tcp_dns_probes_of_a_chain_cross_every_hop() {
     let nodes = socks5_chain(&front, &land);
     let via = nodes[0].id;
     let mut config = Config::default();
-    config.nodes.extend(nodes);
+    config.extend_nodes(nodes);
     config.global_mut().tcp_check_url = vec![format!("http://{http_addr}/check")];
     config.global_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
     let state = state(config).await;
@@ -697,10 +692,10 @@ async fn a_group_tcp_connect_probe_reports_its_chain_member_unavailable() {
     let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
-    config.nodes.extend([front, land, via]);
-    config
-        .groups
-        .push(serde_json::from_value(json!({"tag":"pool","nodes":[front_id, via_id]})).unwrap());
+    config.extend_nodes([front, land, via]);
+    config.push_group(
+        serde_json::from_value(json!({"tag":"pool","nodes":[front_id, via_id]})).unwrap(),
+    );
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(
@@ -794,10 +789,8 @@ async fn group_http_probe_measures_loopback_node_and_custom_check_port() {
     )
     .unwrap();
     config.dns.hosts = vec![hosts.path().to_string_lossy().into_owned()];
-    config.nodes.push(node);
-    config
-        .groups
-        .push(serde_json::from_value(json!({"tag":"lan-relay","nodes":[id]})).unwrap());
+    config.push_node(node);
+    config.push_group(serde_json::from_value(json!({"tag":"lan-relay","nodes":[id]})).unwrap());
     config.global_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
@@ -842,7 +835,7 @@ async fn ipv6_raw_probe_dials_the_requested_family_without_ipv4_fallback() {
     let node = node(listener.local_addr().unwrap());
     let id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let input = request(
         json!({"type":"node","node_id":id.to_string()}),

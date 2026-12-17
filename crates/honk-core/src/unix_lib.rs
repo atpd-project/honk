@@ -314,7 +314,7 @@ async fn prepare_startup_subscriptions(
         .clone()
         .assemble(honk_config::resolve_group_filters)
         .map_err(|error| anyhow::anyhow!("invalid assembled configuration: {error}"))?;
-    for group in &config.groups {
+    for group in config.groups() {
         info!(
             "Group '{}' resolved {} node(s)",
             group.name,
@@ -323,8 +323,8 @@ async fn prepare_startup_subscriptions(
     }
     info!(
         "Loaded {} nodes, {} groups, {} routing rules",
-        config.nodes.len(),
-        config.groups.len(),
+        config.node_count(),
+        config.group_count(),
         config.routing.rules.len()
     );
     Ok((supervisor, diagnostics))
@@ -383,8 +383,8 @@ async fn prepare_control_plane_inputs(
                 &config.dns.upstream,
                 dns_router.clone(),
                 Some(proxy_registry.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
                     &config.global().bootstrap_resolver,
                 ),
@@ -1327,10 +1327,9 @@ pub async fn run_with_apis(
                 let config = control_plane.config_handle();
                 let config = config.read().await;
                 let selections = config
-                    .groups
-                    .iter()
+                    .groups()
                     .map(|group| group.name.clone())
-                    .chain(config.nodes.iter().map(|node| node.name.clone()))
+                    .chain(config.nodes().map(|node| node.name.clone()))
                     .collect::<Vec<_>>();
                 (selections.first().cloned().unwrap_or_default(), selections)
             };

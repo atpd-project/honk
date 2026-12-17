@@ -49,10 +49,8 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
     .unwrap();
     let alternate = Node::from_share_link(&format!("socks5://{server}#alternate")).unwrap();
     let nodes = [blocked.clone(), alternate.clone()];
-    let config = honk_config::Config {
-        nodes: nodes.to_vec(),
-        ..Default::default()
-    };
+    let mut config = honk_config::Config::default();
+    config.extend_nodes(nodes.to_vec());
     let control = crate::control::tests::support::control_plane(config);
     let mut handle = control.spawn_handle();
     let manager = handle.group_manager.read().clone();

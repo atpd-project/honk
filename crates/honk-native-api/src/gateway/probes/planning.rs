@@ -174,8 +174,7 @@ fn plan(
         };
         vec![GroupMember::Node(
             config
-                .nodes
-                .iter()
+                .nodes()
                 .find(|node| node.id.to_string() == *node_id)
                 .ok_or_else(not_found)?,
         )]

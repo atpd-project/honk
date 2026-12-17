@@ -32,17 +32,17 @@ fn subscription_node(name: &str, subscription_id: u128) -> honk_config::node::No
 
 #[test]
 fn rebase_matches_subscription_identity_beyond_url() {
-    let current = Config {
+    let mut current = Config {
         subscriptions: vec![
             subscription(1, "a", Some("ua-a")),
             subscription(2, "b", Some("ua-b")),
         ],
-        nodes: vec![
-            subscription_node("node-a", 1),
-            subscription_node("node-b", 2),
-        ],
         ..Default::default()
     };
+    current.extend_nodes([
+        subscription_node("node-a", 1),
+        subscription_node("node-b", 2),
+    ]);
 
     // Same file with the subscription order swapped; a fresh parse assigns
     // fresh IDs.
@@ -58,14 +58,10 @@ fn rebase_matches_subscription_identity_beyond_url() {
 
     assert_eq!(candidate.subscriptions[0].id, uuid::Uuid::from_u128(2));
     assert_eq!(candidate.subscriptions[1].id, uuid::Uuid::from_u128(1));
-    let mut node_names: Vec<&str> = candidate
-        .nodes
-        .iter()
-        .map(|node| node.name.as_str())
-        .collect();
+    let mut node_names: Vec<&str> = candidate.nodes().map(|node| node.name.as_str()).collect();
     node_names.sort_unstable();
     assert_eq!(node_names, ["node-a", "node-b"]);
-    for node in &candidate.nodes {
+    for node in candidate.nodes() {
         let expected = if node.name == "node-a" { 1 } else { 2 };
         assert_eq!(node.subscription_id, Some(uuid::Uuid::from_u128(expected)));
     }
@@ -73,11 +69,11 @@ fn rebase_matches_subscription_identity_beyond_url() {
 
 #[test]
 fn rebase_treats_changed_headers_as_a_new_subscription() {
-    let current = Config {
+    let mut current = Config {
         subscriptions: vec![with_header(subscription(1, "a", None), "old")],
-        nodes: vec![subscription_node("node-a", 1)],
         ..Default::default()
     };
+    current.push_node(subscription_node("node-a", 1));
     let mut candidate = Config {
         subscriptions: vec![with_header(subscription(2, "a", None), "new")],
         ..Default::default()
@@ -86,7 +82,7 @@ fn rebase_treats_changed_headers_as_a_new_subscription() {
     rebase_subscription_nodes(&current, &mut candidate);
 
     assert_eq!(candidate.subscriptions[0].id, uuid::Uuid::from_u128(2));
-    assert!(candidate.nodes.is_empty());
+    assert_eq!(candidate.node_count(), 0);
 }
 
 #[cfg(feature = "native-api")]

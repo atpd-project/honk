@@ -55,7 +55,7 @@ impl Fixture {
         let (accepted, source) = listener.accept().await?;
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        config.nodes.push(canonical_socks5(
+        config.push_node(canonical_socks5(
             "peer",
             "127.0.0.1",
             destination.port(),
@@ -66,7 +66,8 @@ impl Fixture {
         config.global_mut().store_subscribe = false;
         config.global_mut().connect_timeout_ms = 5_000;
         config.routing.default_outbound = "outer".into();
-        config.groups = vec![
+        let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+        config.set_groups(vec![
             Group {
                 name: "outer".into(),
                 groups: vec!["inner".into()],
@@ -74,11 +75,11 @@ impl Fixture {
             },
             Group {
                 name: "inner".into(),
-                nodes: config.nodes.iter().map(|node| node.id).collect(),
+                nodes: node_ids,
                 default: Some(selected.into()),
                 ..Default::default()
             },
-        ];
+        ]);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.record_flows = recording;
         config.experimental.native_api.allow_anonymous_loopback = true;

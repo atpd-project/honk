@@ -788,8 +788,8 @@ mod tests {
             external_ui: dir.to_string_lossy().into_owned(),
             router: Arc::new(RwLock::new(Router::new(rules, "direct").unwrap())),
             group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config.nodes_vec(),
             )))),
             config: Arc::new(RwLock::new(Arc::new(config))),
             proxy_registry,
@@ -998,7 +998,7 @@ mod tests {
             let mut config = ctx.config.write().await;
             let config = Arc::make_mut(&mut config);
             config.experimental.clash_api.external_ui_download_detour = node.name.clone();
-            config.nodes.push(node);
+            config.push_node(node);
         }
         assert_stop_closes_stalled_body(ctx).await;
     }
@@ -1342,7 +1342,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx_with_registry(dir.path(), &rules, Arc::new(registry));
         let mut config = ctx.config.write().await;
-        Arc::make_mut(&mut config).nodes.push(node);
+        Arc::make_mut(&mut config).push_node(node);
         drop(config);
         download_external_ui(&ctx, &format!("http://{addr}/ui.zip"))
             .await
@@ -1361,22 +1361,22 @@ mod tests {
         let front = socks5_relay().await;
         let land = socks5_relay().await;
         let [_, leaf, exit] = socks5_chain(&front, &land);
-        let mut config = Config {
-            groups: vec![Group {
-                name: "dashboard".into(),
-                nodes: vec![leaf.id],
-                exit: Some(exit.name.clone()),
-                ..Default::default()
-            }],
-            nodes: vec![leaf, exit],
+        let mut config = Config::default();
+        config.push_group(Group {
+            name: "dashboard".into(),
+            nodes: vec![leaf.id],
+            exit: Some(exit.name.clone()),
             ..Default::default()
-        };
+        });
+        config.extend_nodes([leaf, exit]);
         config.experimental.clash_api.external_ui_download_detour = "dashboard".into();
-        let old = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
-        let successor = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+        let config_nodes = config.nodes_vec();
+        let old = Arc::new(OutboundRuntimeRegistry::build(&config_nodes).unwrap());
+        let successor = Arc::new(OutboundRuntimeRegistry::build(&config_nodes).unwrap());
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx(dir.path(), &[]);
-        *ctx.group_manager.write() = Arc::new(GroupManager::new(&config.groups, &config.nodes));
+        *ctx.group_manager.write() =
+            Arc::new(GroupManager::new(&config.groups_vec(), &config_nodes));
         *ctx.config.write().await = Arc::new(config);
         *ctx.runtime_registry.write() = Arc::clone(&old);
         let origin = spawn_zip_server(make_zip(&[("dist/index.html", b"new")])).await;
@@ -1430,22 +1430,21 @@ mod tests {
         let land = socks5_relay().await;
         let [_, leaf, exit] = socks5_chain(&front, &land);
         let exit_id = exit.id;
-        let mut config = Config {
-            groups: vec![Group {
-                name: "dashboard".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![leaf.id, exit.id],
-                exit: Some(exit.name.clone()),
-                ..Default::default()
-            }],
-            nodes: vec![leaf, exit],
+        let mut config = Config::default();
+        config.push_group(Group {
+            name: "dashboard".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![leaf.id, exit.id],
+            exit: Some(exit.name.clone()),
             ..Default::default()
-        };
+        });
+        config.extend_nodes([leaf, exit]);
         config.experimental.clash_api.external_ui_download_detour = "dashboard".into();
         let alive = Arc::new(AliveDialerSet::new());
+        let config_nodes = config.nodes_vec();
         let group_manager = Arc::new(GroupManager::with_alive_set(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config_nodes,
             Some(Arc::clone(&alive)),
         ));
         group_manager.publish_route_health();
@@ -1460,7 +1459,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx(dir.path(), &[]);
         *ctx.runtime_registry.write() =
-            Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+            Arc::new(OutboundRuntimeRegistry::build(&config_nodes).unwrap());
         *ctx.group_manager.write() = Arc::clone(&group_manager);
         *ctx.config.write().await = Arc::new(config);
         let body = b"this reply is not a zip file";
@@ -1529,11 +1528,9 @@ mod tests {
             groups: vec![child.name.clone()],
             ..Default::default()
         };
-        let config = Config {
-            nodes: nodes.to_vec(),
-            groups: vec![child, parent],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.extend_nodes(nodes.to_vec());
+        config.extend_groups([child, parent]);
         let rules = vec![RoutingRule {
             name: "score-ui".into(),
             condition: RoutingCondition {
@@ -1555,8 +1552,8 @@ mod tests {
             external_ui: dir.path().to_string_lossy().into_owned(),
             router: Arc::new(RwLock::new(Router::new(&rules, "direct").unwrap())),
             group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config.nodes_vec(),
             )))),
             config: Arc::new(RwLock::new(Arc::new(config))),
             proxy_registry: Arc::new(registry),
@@ -1627,11 +1624,9 @@ mod tests {
             nodes: vec![direct.id],
             ..Default::default()
         };
-        let config = Config {
-            nodes: vec![direct],
-            groups: vec![group],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.push_node(direct);
+        config.push_group(group);
         let rules = vec![RoutingRule {
             name: "score-ui-direct".into(),
             condition: RoutingCondition {
@@ -1648,8 +1643,8 @@ mod tests {
             external_ui: dir.path().to_string_lossy().into_owned(),
             router: Arc::new(RwLock::new(Router::new(&rules, "direct").unwrap())),
             group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config.nodes_vec(),
             )))),
             config: Arc::new(RwLock::new(Arc::new(config))),
             proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
@@ -1804,8 +1799,8 @@ mod tests {
         {
             let mut config = ctx.config.write().await;
             let config = Arc::make_mut(&mut config);
-            config.nodes = nodes;
-            config.groups = vec![group];
+            config.set_nodes(nodes);
+            config.set_groups(vec![group]);
             config.experimental.clash_api.external_ui_download_detour = "ui-score".into();
         }
         *ctx.group_manager.write() = Arc::clone(&manager);

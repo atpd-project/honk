@@ -467,21 +467,19 @@ pub(super) fn udp_test_config(
     nodes: Vec<Node>,
     groups: Vec<Group>,
 ) -> Config {
-    let mut config = Config {
-        nodes,
-        groups,
-        ..Default::default()
-    };
-    config.routing.default_outbound = if let Some(node) = config
-        .nodes
-        .iter()
+    let mut config = Config::default();
+    config.set_nodes(nodes);
+    config.set_groups(groups);
+    let route_node_id = config
+        .nodes()
         .find(|node| node.name == default_outbound)
-        && !matches!(default_outbound, "direct" | "block")
-    {
+        .filter(|_| !matches!(default_outbound, "direct" | "block"))
+        .map(|node| node.id);
+    config.routing.default_outbound = if let Some(node_id) = route_node_id {
         let name = format!("{default_outbound}-route");
-        config.groups.push(Group {
+        config.push_group(Group {
             name: name.clone(),
-            nodes: vec![node.id],
+            nodes: vec![node_id],
             ..Default::default()
         });
         name
@@ -735,13 +733,13 @@ pub(in crate::control) fn score_reload_config(revision: u64) -> Config {
             must: false,
             mark: 0,
         });
-    config.nodes = nodes.to_vec();
-    config.groups = vec![Group {
+    config.set_nodes(nodes.to_vec());
+    config.set_groups(vec![Group {
         name: "score".into(),
         policy: GroupPolicy::Score,
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    }];
+    }]);
     config
 }
 

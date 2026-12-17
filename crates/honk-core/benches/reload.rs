@@ -352,8 +352,8 @@ fn large_config(hosts_path: String) -> Config {
     config.global_mut().nfqueue_enable = false;
     config.global_mut().preconnect_node_count = 0;
     config.global_mut().udp_warm_node_count = 0;
-    config.nodes = nodes;
-    config.groups = groups;
+    config.extend_nodes(nodes);
+    config.extend_groups(groups);
     config.routing.rules = routing_rules;
     config.routing.default_outbound = "direct".into();
     config.dns.hosts = vec![hosts_path];

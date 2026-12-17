@@ -43,28 +43,22 @@ fn business_success(
 #[tokio::test]
 async fn score_stats_count_only_committed_switches_and_distinguish_ineligible_incumbents() {
     let nodes = [make_node("private-a"), make_node("private-b")];
-    let app = spawn_app_with_config(
-        Config {
-            nodes: nodes.to_vec(),
-            groups: vec![
-                Group {
-                    name: "auto".into(),
-                    policy: GroupPolicy::Score,
-                    nodes: nodes.iter().map(|node| node.id).collect(),
-                    ..Default::default()
-                },
-                Group {
-                    name: "empty".into(),
-                    policy: GroupPolicy::Score,
-                    ..Default::default()
-                },
-            ],
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.to_vec());
+    cfg.extend_groups([
+        Group {
+            name: "auto".into(),
+            policy: GroupPolicy::Score,
+            nodes: nodes.iter().map(|node| node.id).collect(),
             ..Default::default()
         },
-        "",
-        "",
-    )
-    .await;
+        Group {
+            name: "empty".into(),
+            policy: GroupPolicy::Score,
+            ..Default::default()
+        },
+    ]);
+    let app = spawn_app_with_config(cfg, "", "").await;
     let manager = app.state.group_manager.read().clone();
     let initial = get_json(&app, "/stats").await;
     let groups = initial["score"]["groups"].as_array().unwrap();
@@ -195,42 +189,36 @@ async fn score_verification_is_private_readonly_and_uses_canonical_candidates() 
         make_node("private-unchosen"),
     );
     let nodes = vec![a.clone(), b.clone(), dead.clone(), unchosen.clone()];
-    let app = spawn_app_with_config(
-        Config {
-            nodes: nodes.clone(),
-            groups: vec![
-                Group {
-                    name: "auto".into(),
-                    policy: GroupPolicy::Score,
-                    nodes: vec![a.id, a.id, dead.id],
-                    groups: vec!["selected".into(), "alias".into()],
-                    ..Default::default()
-                },
-                Group {
-                    name: "selected".into(),
-                    policy: GroupPolicy::Selector,
-                    nodes: vec![b.id, unchosen.id],
-                    ..Default::default()
-                },
-                Group {
-                    name: "alias".into(),
-                    policy: GroupPolicy::Selector,
-                    nodes: vec![b.id],
-                    ..Default::default()
-                },
-                Group {
-                    name: "empty".into(),
-                    policy: GroupPolicy::Score,
-                    final_outbound: Some(unchosen.name.clone()),
-                    ..Default::default()
-                },
-            ],
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.clone());
+    cfg.extend_groups([
+        Group {
+            name: "auto".into(),
+            policy: GroupPolicy::Score,
+            nodes: vec![a.id, a.id, dead.id],
+            groups: vec!["selected".into(), "alias".into()],
             ..Default::default()
         },
-        "",
-        "",
-    )
-    .await;
+        Group {
+            name: "selected".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![b.id, unchosen.id],
+            ..Default::default()
+        },
+        Group {
+            name: "alias".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![b.id],
+            ..Default::default()
+        },
+        Group {
+            name: "empty".into(),
+            policy: GroupPolicy::Score,
+            final_outbound: Some(unchosen.name.clone()),
+            ..Default::default()
+        },
+    ]);
+    let app = spawn_app_with_config(cfg, "", "").await;
     for domain in [ProbeDomain::Tcp, ProbeDomain::DataUdp, ProbeDomain::DnsUdp] {
         app.state
             .alive_set
@@ -322,11 +310,9 @@ async fn score_verification_separates_probe_comparison_from_business_usability()
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     };
-    let config = Config {
-        nodes: nodes.to_vec(),
-        groups: vec![group],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes(nodes.to_vec());
+    config.push_group(group);
     let app = spawn_app_with_config(config.clone(), "", "").await;
     let manager = app.state.group_manager.read().clone();
     let context = ScoreSelectionContext {
@@ -398,9 +384,9 @@ async fn score_verification_separates_probe_comparison_from_business_usability()
     assert_eq!(get_json(&app, "/stats").await["score"], before["score"]);
 
     let replacement = GroupManager::with_alive_set_and_score_state(
-        &config.groups,
-        &config.nodes,
-        Some(app.state.alive_set.clone()),
+        &config.groups_vec(),
+        &config.nodes_vec(),
+        Some(Arc::clone(&app.state.alive_set)),
         manager.score_state(),
     );
     replacement.publish_score_membership();
@@ -428,21 +414,15 @@ async fn score_verification_separates_probe_comparison_from_business_usability()
 #[tokio::test]
 async fn score_verification_keeps_singleton_aggregate_availability_separate_from_target_response() {
     let node = make_node("single");
-    let app = spawn_app_with_config(
-        Config {
-            nodes: vec![node.clone()],
-            groups: vec![Group {
-                name: "auto".into(),
-                policy: GroupPolicy::Score,
-                nodes: vec![node.id],
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        "",
-        "",
-    )
-    .await;
+    let mut cfg = Config::default();
+    cfg.push_node(node.clone());
+    cfg.push_group(Group {
+        name: "auto".into(),
+        policy: GroupPolicy::Score,
+        nodes: vec![node.id],
+        ..Default::default()
+    });
+    let app = spawn_app_with_config(cfg, "", "").await;
     let manager = app.state.group_manager.read().clone();
     let mut reporters = Vec::new();
     for network in [SelectionNetwork::Tcp, SelectionNetwork::Udp] {

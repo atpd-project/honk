@@ -582,13 +582,13 @@ fn sample_config() -> Config {
     config.experimental.cache_file.enabled = Some(true);
     config.experimental.cache_file.store_dns = true;
 
-    config.nodes.push(
+    config.push_node(
         Node::from_share_link(
             "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388?plugin=obfs-local%3Bobfs%3Dhttp#ss-node",
         )
         .unwrap(),
     );
-    config.nodes.push(
+    config.push_node(
         Node::from_share_link(
             "trojan://pw@example.com:443?type=ws&path=%2Fws&host=cdn.example.com&sni=sni.example.com#trojan-node",
         )
@@ -601,7 +601,7 @@ fn sample_config() -> Config {
     anytls.tls_mut().unwrap().alpn = vec!["h2".into()];
     anytls.validate_protocol().unwrap();
     anytls.id = anytls.derive_id();
-    config.nodes.push(anytls);
+    config.push_node(anytls);
     config
 }
 
@@ -693,13 +693,14 @@ fn test_from_file_json_extension() {
     std::fs::write(&path, config.to_json_string().unwrap()).unwrap();
 
     let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
-    assert_eq!(loaded.nodes.len(), 3);
+    let loaded_nodes = loaded.nodes_vec();
+    assert_eq!(loaded_nodes.len(), 3);
     assert_eq!(
-        loaded.nodes[0].shadowsocks().unwrap().encryption.as_deref(),
+        loaded_nodes[0].shadowsocks().unwrap().encryption.as_deref(),
         Some("aes-256-gcm")
     );
-    assert_eq!(loaded.nodes[1].transport().unwrap().transport, "ws");
-    assert_eq!(loaded.nodes[2].anytls().unwrap().min_idle_session, Some(4));
+    assert_eq!(loaded_nodes[1].transport().unwrap().transport, "ws");
+    assert_eq!(loaded_nodes[2].anytls().unwrap().min_idle_session, Some(4));
     assert_eq!(
         loaded.experimental.clash_api.external_controller,
         "0.0.0.0:9999"
@@ -1506,7 +1507,7 @@ fn test_vless_reality_full() {
 
     // A valid REALITY+flow node passes config validation.
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     config.validate().unwrap();
 }
 
@@ -1715,7 +1716,7 @@ fn test_reality_without_public_key_is_rejected_on_every_load_path() {
     )
     .unwrap();
     let mut config = Config::default();
-    config.nodes.push(node.clone());
+    config.push_node(node.clone());
     config.validate().unwrap();
 
     // Either an auxiliary REALITY field or the key itself signals the intent; an empty key is
@@ -1736,7 +1737,7 @@ fn test_reality_without_public_key_is_rejected_on_every_load_path() {
         tls.reality_spider_x = spider_x;
         assert!(node.vless().unwrap().validate(&node.name).is_err());
         let mut config = Config::default();
-        config.nodes.push(node);
+        config.push_node(node);
         assert!(config.validate().is_err());
     }
 }
@@ -1785,7 +1786,7 @@ fn test_reality_pqv_and_cipher_suites_validation_and_identity() {
 
     // Invalid pqv or unsupported cipher suite or pqv without pbk must fail validation.
     let mut cfg = Config::default();
-    cfg.nodes.push(with_pqv);
+    cfg.push_node(with_pqv);
     cfg.validate().unwrap();
 
     let missing_pbk = Node::from_share_link(&format!(
@@ -1796,13 +1797,13 @@ fn test_reality_pqv_and_cipher_suites_validation_and_identity() {
     let mut bad_pqv = base.clone();
     bad_pqv.tls_mut().unwrap().reality_mldsa65_verify = Some("too-short".into());
     let mut cfg_bad = Config::default();
-    cfg_bad.nodes.push(bad_pqv);
+    cfg_bad.push_node(bad_pqv);
     assert!(cfg_bad.validate().is_err());
 
     let mut bad_cs = base;
     bad_cs.tls_mut().unwrap().reality_cipher_suites = vec!["TLS_RSA_WITH_AES_128_CBC_SHA".into()];
     let mut cfg_bad_cs = Config::default();
-    cfg_bad_cs.nodes.push(bad_cs);
+    cfg_bad_cs.push_node(bad_cs);
     assert!(cfg_bad_cs.validate().is_err());
 }
 
@@ -1852,7 +1853,7 @@ fn test_validate_flow_requires_tls_or_reality() {
     .unwrap();
     node.vless_mut().unwrap().flow = Some("xtls-rprx-vision".into());
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     assert!(config.validate().is_err());
 }
 
@@ -1864,7 +1865,7 @@ fn test_validate_flow_rejects_unknown_value() {
     .unwrap();
     node.vless_mut().unwrap().flow = Some("xtls-rprx-vision-udp444".into());
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     assert!(config.validate().is_err());
 }
 
@@ -2281,7 +2282,7 @@ fn empty_share_link_flow_is_absent_and_valid() {
             .unwrap();
     assert_eq!(node.vless().unwrap().flow, None);
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     config.validate().unwrap();
 }
 
@@ -2711,7 +2712,7 @@ fn c16_constructed_config_cannot_bypass_canonical_node_checks() {
             _ => node.anytls_mut().unwrap().network = Some("quic".into()),
         }
         let mut config = Config::default();
-        config.nodes.push(node);
+        config.push_node(node);
         assert!(config.validate().is_err(), "{field}");
     }
 }
@@ -2802,5 +2803,8 @@ fn socks4_and_socks4a_preserve_version_distinct_identity_and_sing_box_mapping() 
     )
     .unwrap();
     sb.validate_detailed().unwrap();
-    assert_eq!(sb.nodes[0].socks5().unwrap().version, SocksVersion::V4a);
+    assert_eq!(
+        sb.nodes().next().unwrap().socks5().unwrap().version,
+        SocksVersion::V4a
+    );
 }

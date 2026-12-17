@@ -73,8 +73,7 @@ impl ProxyHttpProber {
         self.config
             .try_read()
             .ok()?
-            .nodes
-            .iter()
+            .nodes()
             .find(|n| n.id == node_id)
             .cloned()
     }

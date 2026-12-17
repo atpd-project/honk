@@ -222,29 +222,25 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
         } else {
             None
         };
-        let mut config = Config {
-            groups: vec![Group {
-                name: "root".into(),
-                policy: GroupPolicy::Fallback,
-                nodes: members,
-                exit: Some(exit_name),
-                final_outbound: Some("block".into()),
-                check_url: (!matches!(response, Reply::Unconfigured | Reply::SoleTraffic)).then(
-                    || {
-                        let port = addr.port();
-                        let fallback = if matches!(response, Reply::Refused) {
-                            ",127.0.0.1,127.0.0.2,127.0.0.3"
-                        } else {
-                            ""
-                        };
-                        format!("http://check.invalid:{port}/a/../health?q=1#fragment{fallback}")
-                    },
-                ),
-                ..Default::default()
-            }],
-            nodes,
+        let mut config = Config::default();
+        config.push_group(Group {
+            name: "root".into(),
+            policy: GroupPolicy::Fallback,
+            nodes: members,
+            exit: Some(exit_name),
+            final_outbound: Some("block".into()),
+            check_url: (!matches!(response, Reply::Unconfigured | Reply::SoleTraffic)).then(|| {
+                let port = addr.port();
+                let fallback = if matches!(response, Reply::Refused) {
+                    ",127.0.0.1,127.0.0.2,127.0.0.3"
+                } else {
+                    ""
+                };
+                format!("http://check.invalid:{port}/a/../health?q=1#fragment{fallback}")
+            }),
             ..Default::default()
-        };
+        });
+        config.extend_nodes(nodes);
         config.global_mut().tcp_check_url.clear();
         config.global_mut().tcp_check_http_method = "GET".into();
         let plane = matches!(response, Reply::SoleTraffic).then(|| {
@@ -286,8 +282,8 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
         }));
         let make_manager = |config: &Config| {
             Arc::new(GroupManager::with_alive_set(
-                &config.groups,
-                &config.nodes,
+                &config.groups_vec(),
+                &config.nodes_vec(),
                 Some(Arc::clone(&alive)),
             ))
         };
@@ -303,7 +299,7 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             manager.publish_route_health();
             let groups = Arc::new(parking_lot::RwLock::new(manager));
             let proxy = Arc::new(ProxyRegistry::default_resolver().unwrap());
-            let generation = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+            let generation = Arc::new(OutboundRuntimeRegistry::build(&config.nodes_vec()).unwrap());
             let runtimes = Arc::new(parking_lot::RwLock::new(generation));
             (
                 groups,
@@ -382,7 +378,7 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             let before = dns.current_generation().get();
             let retired_receipt = revision.admit();
             let mut candidate = config.read().await.as_ref().clone();
-            candidate.groups[0].final_outbound = None;
+            candidate.groups_mut().next().unwrap().final_outbound = None;
             assert!(
                 plane
                     .reload_runtime_config(candidate, Default::default())
@@ -503,9 +499,10 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             let mut published = groups.write();
             let mut runtime = runtimes.write();
             let mut replacement = (**accepted).clone();
-            replacement.groups[0].check_url = Some("http://replacement.invalid/health".into());
+            replacement.groups_mut().next().unwrap().check_url =
+                Some("http://replacement.invalid/health".into());
             let manager = make_manager(&replacement);
-            *runtime = Arc::new(OutboundRuntimeRegistry::build(&replacement.nodes).unwrap());
+            *runtime = Arc::new(OutboundRuntimeRegistry::build(&replacement.nodes_vec()).unwrap());
             *accepted = Arc::new(replacement);
             manager.publish_route_health();
             *published = manager;

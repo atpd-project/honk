@@ -41,29 +41,40 @@ mod empty_subgroups {
         .to_string();
         let config =
             Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
-        assert!(config.groups[..4].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(config.groups[4].nodes, [config.nodes[0].id]);
-        assert_eq!(config.groups[4].final_outbound.as_deref(), Some("direct"));
-        assert_eq!(config.groups[0].filters, ["group()"]);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [nodes[0].id]);
+        assert_eq!(groups[4].final_outbound.as_deref(), Some("direct"));
+        assert_eq!(groups[0].filters, ["group()"]);
         let mut restored: Config =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        restored.nodes[0].subscription_id = Some(restored.subscriptions[0].id);
+        let sub_id = restored.subscriptions[0].id;
+        restored.nodes_mut().next().unwrap().subscription_id = Some(sub_id);
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
         resolve_group_filters(
-            &mut restored.groups,
-            &restored.nodes,
+            &mut restored_groups,
+            &restored_nodes,
             &restored.subscriptions,
         );
-        assert!(restored.groups[..3].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(restored.groups[2].groups, ["empty"]);
-        assert_eq!(restored.groups[3].nodes, [restored.nodes[0].id]);
-        restored.nodes[0].subscription_id = None;
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..3].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[2].groups, ["empty"]);
+        assert_eq!(groups[3].nodes, [restored_nodes[0].id]);
+        restored.nodes_mut().next().unwrap().subscription_id = None;
+        let restored_nodes = restored.nodes_vec();
+        let mut restored_groups = restored.groups_vec();
         resolve_group_filters(
-            &mut restored.groups,
-            &restored.nodes,
+            &mut restored_groups,
+            &restored_nodes,
             &restored.subscriptions,
         );
-        assert!(restored.groups[..4].iter().all(|g| g.nodes.is_empty()));
-        assert_eq!(restored.groups[4].nodes, [restored.nodes[0].id]);
+        restored.set_groups(restored_groups);
+        let groups = restored.groups_vec();
+        assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
+        assert_eq!(groups[4].nodes, [restored_nodes[0].id]);
     }
 }
 
@@ -250,10 +261,9 @@ mod node_collection_admission {
     }
 
     fn config_with_node(node: Node) -> Config {
-        Config {
-            nodes: vec![node],
-            ..Default::default()
-        }
+        let mut config = Config::default();
+        config.push_node(node);
+        config
     }
 
     #[test]
@@ -458,14 +468,12 @@ mod node_collection_admission {
     #[test]
     fn c20_config_admission_preserves_canonical_identity() {
         let canonical = canonical_socks5_node();
-        let config = Config {
-            nodes: vec![
-                canonical.clone(),
-                Config::builtin_direct_node(),
-                Config::builtin_block_node(),
-            ],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.extend_nodes([
+            canonical.clone(),
+            Config::builtin_direct_node(),
+            Config::builtin_block_node(),
+        ]);
         config.validate().unwrap();
 
         let mut stale = canonical.clone();
@@ -484,14 +492,9 @@ mod node_collection_admission {
             vec![canonical.clone(), canonical],
             vec![wrong_builtin],
         ] {
-            assert!(
-                Config {
-                    nodes,
-                    ..Default::default()
-                }
-                .validate()
-                .is_err()
-            );
+            let mut cfg = Config::default();
+            cfg.extend_nodes(nodes);
+            assert!(cfg.validate().is_err());
         }
     }
 

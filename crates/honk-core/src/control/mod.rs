@@ -566,11 +566,11 @@ impl ControlPlane {
             outbound_name_to_id.insert(ts.name.clone(), OutboundIndex::ControlPlaneRouting as u8);
         }
         anyhow::ensure!(
-            config.groups.len()
+            config.group_count()
                 <= (OutboundIndex::MustRules as usize - OutboundIndex::UserBase as usize),
             "too many routing groups for the outbound index namespace"
         );
-        for (i, group) in config.groups.iter().enumerate() {
+        for (i, group) in config.groups().enumerate() {
             let id = OutboundIndex::UserBase as u8 + i as u8;
             outbound_name_to_id.insert(group.name.clone(), id);
         }
@@ -583,8 +583,7 @@ impl ControlPlane {
         let mut plan =
             routing_matcher::RoutingPushPlan::compile(router, &outbound_name_to_id, dial_mode)?;
         plan.group_slots = config
-            .groups
-            .iter()
+            .groups()
             .enumerate()
             .map(|(index, group)| {
                 let name = outbound_name_to_id

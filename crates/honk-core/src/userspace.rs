@@ -81,29 +81,29 @@ impl UserspaceState {
         alive: &Arc<AliveDialerSet>,
         fakeip: &Option<Arc<FakeIpStore>>,
     ) -> anyhow::Result<Self> {
-        let mut nodes_map = HashMap::with_capacity(cfg.nodes.len());
-        for node in &cfg.nodes {
+        let cfg_nodes = cfg.nodes_vec();
+        let cfg_groups = cfg.groups_vec();
+        let mut nodes_map = HashMap::with_capacity(cfg_nodes.len());
+        for node in &cfg_nodes {
             nodes_map.insert(node.name.clone(), node.clone());
         }
         let nodes = Arc::new(nodes_map);
 
-        let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg
-            .nodes
+        let health_targets: HashMap<uuid::Uuid, (&str, Option<&str>)> = cfg_nodes
             .iter()
             .map(|n| (n.id, (n.name.as_str(), Some(n.address.as_str()))))
             .collect();
         alive.sync_registrations(health_targets);
 
-        let group_urls: Vec<(String, String)> = cfg
-            .groups
+        let group_urls: Vec<(String, String)> = cfg_groups
             .iter()
             .filter_map(|g| g.check_url.as_ref().map(|u| (g.name.clone(), u.clone())))
             .collect();
         alive.sync_group_check_urls(&group_urls);
 
         let groups = Arc::new(GroupManager::with_alive_set(
-            &cfg.groups,
-            &cfg.nodes,
+            &cfg_groups,
+            &cfg_nodes,
             Some(Arc::clone(alive)),
         ));
         groups.publish_selected_probe_nodes();
@@ -119,7 +119,7 @@ impl UserspaceState {
             });
         }
 
-        let group_names: Vec<String> = cfg.groups.iter().map(|g| g.name.clone()).collect();
+        let group_names: Vec<String> = cfg_groups.iter().map(|g| g.name.clone()).collect();
         let rule_summaries: Vec<(String, String, String)> = cfg
             .routing
             .rules
@@ -161,7 +161,7 @@ impl UserspaceState {
             tracing::warn!(error = %err, "failed to compile honk_router::Router; falling back to default outbound");
             Router::new(&[], &cfg.routing.default_outbound).expect("empty router")
         });
-        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
+        let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg_nodes)?);
         groups.bind_transport_quality(&runtimes);
 
         let dns_resolver = if !cfg.dns.upstream.is_empty() || cfg.dns.fakeip.is_some() {

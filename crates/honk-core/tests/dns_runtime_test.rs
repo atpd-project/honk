@@ -255,7 +255,7 @@ async fn public_reload_surface_publishes_a_coherent_runtime() {
     let active = control.config_handle();
     let active = active.read().await;
     assert!(
-        active.nodes.iter().any(|node| {
+        active.nodes().any(|node| {
             node.name == "published-runtime-node" && node.subscription_id == Some(subscription_id)
         }),
         "public reload surface did not activate the replacement generation"

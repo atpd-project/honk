@@ -108,13 +108,9 @@ fn named_udp_chain_charges_physical_hop_and_rejects_default_probe_recovery() {
     let alive = Arc::new(AliveDialerSet::new());
     let mut nodes = udp_nodes();
     nodes.push(Node::chain("direct-chain", vec!["a".into(), "exit".into()]));
-    let nodes = honk_config::Config {
-        nodes,
-        ..Default::default()
-    }
-    .assemble(|_, _, _| {})
-    .unwrap()
-    .nodes;
+    let mut cfg = honk_config::Config::default();
+    cfg.extend_nodes(nodes);
+    let nodes = cfg.assemble(|_, _, _| {}).unwrap().nodes_vec();
     let chain = nodes.iter().find(|n| n.name == "direct-chain").unwrap();
     let exit = nodes.iter().find(|n| n.name == "exit").unwrap().id;
     let target = OwnedTarget::node(chain.clone());
@@ -199,13 +195,9 @@ fn no_exit_group_captures_bound_chain_under_its_udp_selector() {
     let alive = Arc::new(AliveDialerSet::new());
     let mut nodes = udp_nodes();
     nodes.push(Node::chain("chain", vec!["a".into(), "exit".into()]));
-    let nodes = honk_config::Config {
-        nodes,
-        ..Default::default()
-    }
-    .assemble(|_, _, _| {})
-    .unwrap()
-    .nodes;
+    let mut cfg = honk_config::Config::default();
+    cfg.extend_nodes(nodes);
+    let nodes = cfg.assemble(|_, _, _| {}).unwrap().nodes_vec();
     let chain = nodes.iter().find(|node| node.name == "chain").unwrap();
     let bare = nodes.iter().find(|node| node.name == "b").unwrap();
     let inner = Group {

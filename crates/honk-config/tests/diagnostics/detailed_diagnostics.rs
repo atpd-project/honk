@@ -182,10 +182,8 @@ fn collection_admission_preserves_the_intrinsic_field_and_cause() {
 .unwrap();
     node.vless_mut().unwrap().tls.enabled = false;
     node.id = node.derive_id();
-    let config = honk_config::Config {
-        nodes: vec![node],
-        ..Default::default()
-    };
+    let mut config = honk_config::Config::default();
+    config.push_node(node);
     let error = config.validate_detailed().unwrap_err();
     assert_eq!(error.diagnostic.setting.to_string(), "nodes[1].flow");
     assert_eq!(error.diagnostic.code, "invalid-config-value");

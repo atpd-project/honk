@@ -268,23 +268,21 @@ async fn check_recovery(response: Recovery) {
         exit: tunnel.then(|| exit.name.clone()),
         ..Default::default()
     };
-    let mut config = Config {
-        groups: vec![
-            group("main", vec![a.id, b.id], true),
-            if response == Recovery::OtherSelector {
-                Group {
-                    policy: GroupPolicy::Selector,
-                    default: Some(a.name.clone()),
-                    ..group("only-a", vec![a.id, b.id], true)
-                }
-            } else {
-                group("only-a", vec![a.id], true)
-            },
-            group("bare", vec![exit.id], false),
-        ],
-        nodes: vec![a.clone(), b.clone(), exit.clone()],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        group("main", vec![a.id, b.id], true),
+        if response == Recovery::OtherSelector {
+            Group {
+                policy: GroupPolicy::Selector,
+                default: Some(a.name.clone()),
+                ..group("only-a", vec![a.id, b.id], true)
+            }
+        } else {
+            group("only-a", vec![a.id], true)
+        },
+        group("bare", vec![exit.id], false),
+    ]);
+    config.extend_nodes([a.clone(), b.clone(), exit.clone()]);
     config.ensure_builtin_nodes();
     config.global_mut().tcp_check_url.clear();
     config.global_mut().udp_check_dns = response.targets(dns);
@@ -456,7 +454,8 @@ async fn check_recovery(response: Recovery) {
             Recovery::OtherGeneration => {
                 // Leave the manager and ticket valid. Only the registry identity changes.
                 let runtimes = plane.runtime_registry();
-                let replacement = Arc::new(OutboundRuntimeRegistry::build(&config.nodes).unwrap());
+                let replacement =
+                    Arc::new(OutboundRuntimeRegistry::build(&config.nodes_vec()).unwrap());
                 let current_manager = plane.group_manager().read().clone();
                 let original = std::mem::replace(&mut *runtimes.write(), replacement);
                 assert!(!original.is_shutdown());
@@ -615,16 +614,14 @@ async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
             exit: Some(node.name.clone()),
             ..Default::default()
         };
-        let mut config = Config {
-            nodes: vec![node.clone(), block],
-            groups: vec![group],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.extend_nodes([node.clone(), block]);
+        config.push_group(group);
         config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:5300".into()]);
         let alive = Arc::new(AliveDialerSet::new());
         let manager = Arc::new(GroupManager::with_alive_set(
-            &config.groups,
-            &config.nodes,
+            &config.groups_vec(),
+            &config.nodes_vec(),
             Some(Arc::clone(&alive)),
         ));
         manager.publish_route_health_with_udp(config.global().udp_check_dns.as_deref());
@@ -655,7 +652,7 @@ async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
         });
         let mut registry = ProxyRegistry::new();
         registry.register(ProtocolEntry::new(node.protocol(), native.clone()).with_packet(native));
-        let generation = OutboundRuntimeRegistry::build(&config.nodes).unwrap();
+        let generation = OutboundRuntimeRegistry::build(&config.nodes_vec()).unwrap();
         let prober = ProxyHttpProber::new(
             Arc::new(RwLock::new(Arc::new(config))),
             Arc::new(registry),

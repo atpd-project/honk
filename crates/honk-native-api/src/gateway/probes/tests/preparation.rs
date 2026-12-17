@@ -49,7 +49,7 @@ async fn family_preparation(refusal: bool, response_code: u8) {
     .unwrap();
     let node_id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let pool = Arc::new(FamilyPool {
         refusal,
@@ -165,7 +165,7 @@ async fn asis_dns_routing_falls_back_to_bootstrap_for_probe_targets() {
     .unwrap();
     let node_id = node.id;
     let mut config = Config::default();
-    config.nodes.push(node);
+    config.push_node(node);
     let state = state(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;

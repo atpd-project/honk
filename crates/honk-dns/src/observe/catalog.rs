@@ -47,7 +47,7 @@ impl Catalog {
     }
 
     fn prepare_identity(config: &Config, identity: &Arc<CatalogIdentity>) -> Arc<CatalogIdentity> {
-        let effective = GroupManager::effective_groups(&config.groups);
+        let effective = GroupManager::effective_groups(&config.groups_vec());
         let revision = config_revision(config, &effective);
         if identity.revision == revision {
             return Arc::clone(identity);
@@ -111,11 +111,14 @@ pub fn interrupt_connections(group: &Group) -> Option<bool> {
 }
 
 pub fn revision_for(config: &Config) -> String {
-    config_revision(config, &GroupManager::effective_groups(&config.groups))
+    config_revision(
+        config,
+        &GroupManager::effective_groups(&config.groups_vec()),
+    )
 }
 
 fn config_revision(config: &Config, groups: &HashMap<String, Group>) -> String {
-    let nodes: HashMap<_, _> = config.nodes.iter().map(|node| (node.id, node)).collect();
+    let nodes: HashMap<_, _> = config.nodes().map(|node| (node.id, node)).collect();
     let mut ordered: Vec<_> = groups.values().collect();
     ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let canonical: Vec<_> = ordered

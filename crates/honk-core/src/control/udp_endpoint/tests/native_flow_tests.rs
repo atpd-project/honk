@@ -201,19 +201,13 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let block = config
-        .nodes
-        .iter()
-        .find(|node| node.name == "block")
-        .unwrap()
-        .id;
+    let block = config.nodes().find(|node| node.name == "block").unwrap().id;
     let direct = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "direct")
         .unwrap()
         .id;
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "cold".into(),
         policy: if selector_block {
             honk_config::group::GroupPolicy::Selector

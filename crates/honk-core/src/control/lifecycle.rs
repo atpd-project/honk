@@ -976,71 +976,69 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let near = canonical_socks5("near", "127.0.0.1", 11082, None);
     let far = canonical_socks5("far", "127.0.0.1", 11083, None);
     let spare = canonical_socks5("spare", "127.0.0.1", 11084, None);
-    let mut config = Config {
-        nodes: vec![
-            first.clone(),
-            other.clone(),
-            near.clone(),
-            far.clone(),
-            spare.clone(),
-        ],
-        groups: vec![
-            Group {
-                name: "root".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![spare.id],
-                groups: vec!["middle".into(), "deny".into()],
-                default: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "middle".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "choices".into(),
-                policy: GroupPolicy::URLTest,
-                nodes: vec![first.id, other.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "deny".into(),
-                exit: Some("near".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "via-final".into(),
-                final_outbound: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "first-only".into(),
-                nodes: vec![first.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "gated".into(),
-                exit: Some("far".into()),
-                final_outbound: Some("first-only".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "fallback".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([
+        first.clone(),
+        other.clone(),
+        near.clone(),
+        far.clone(),
+        spare.clone(),
+    ]);
+    config.extend_groups([
+        Group {
+            name: "root".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![spare.id],
+            groups: vec!["middle".into(), "deny".into()],
+            default: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "middle".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "choices".into(),
+            policy: GroupPolicy::URLTest,
+            nodes: vec![first.id, other.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "deny".into(),
+            exit: Some("near".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "via-final".into(),
+            final_outbound: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "first-only".into(),
+            nodes: vec![first.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "gated".into(),
+            exit: Some("far".into()),
+            final_outbound: Some("first-only".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "fallback".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+    ]);
     config.global_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     let cp = control_plane(config);
@@ -1209,7 +1207,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let provider = cp.dns_controller.runtime_provider();
     let before = provider.current_generation();
     let mut successor = (**cp.config.read().await).clone();
-    successor.groups[6].name = "gated-successor".into();
+    successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();
     assert!(
         cp.reload_runtime_config(successor, Default::default())
             .await
@@ -1251,22 +1249,20 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     let land_id = land.id;
     let chain_id = chain.id;
     let chain_key = DialKey::Node(chain_id);
-    let mut config = Config {
-        groups: vec![
-            Group {
-                name: "chosen".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-            Group {
-                name: "unrelated".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-        ],
-        nodes: vec![front, land, chain],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "chosen".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+        Group {
+            name: "unrelated".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+    ]);
+    config.extend_nodes([front, land, chain]);
     config.global_mut().nfqueue_enable = false;
     config.global_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
@@ -1278,8 +1274,10 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     assert!(!cp.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
 
-    config.groups[0].nodes[0] = chain_id;
-    config.groups.swap(0, 1);
+    let mut groups = config.groups_vec();
+    groups[0].nodes[0] = chain_id;
+    groups.swap(0, 1);
+    config.set_groups(groups);
     *cp.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));

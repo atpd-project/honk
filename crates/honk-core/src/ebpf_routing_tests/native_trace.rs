@@ -224,7 +224,7 @@ fn evidence_budget_stops_only_evidence_and_disabled_invocations_do_not_leak() {
     let dictionaries = {
         use honk_ebpf_runtime::kernel::{KernelTraceDictionaries, KernelTraceDictionary};
         let mut config = honk_config::Config::from_json_str(&source).unwrap();
-        config.groups.push(honk_config::group::Group {
+        config.push_group(honk_config::group::Group {
             name: "proxy".into(),
             ..Default::default()
         });

@@ -1,7 +1,7 @@
 use super::*;
 use honk_config::config::BLOCK_NODE_ID;
 fn named_node<'a>(config: &'a Config, name: &str) -> &'a Node {
-    config.nodes.iter().find(|node| node.name == name).unwrap()
+    config.nodes().find(|node| node.name == name).unwrap()
 }
 
 fn selected_tcp_v4(cp: &ControlPlane, group: &str) -> uuid::Uuid {
@@ -23,7 +23,7 @@ fn explicit_block_config() -> Config {
     )
     .unwrap();
     config.ensure_builtin_nodes();
-    config.groups.push(Group {
+    config.push_group(Group {
         name: "quarantine".into(),
         final_outbound: Some("block".into()),
         ..Default::default()
@@ -34,13 +34,11 @@ fn explicit_block_config() -> Config {
 #[tokio::test]
 async fn programmatic_startup_with_unrelated_chain_keeps_empty_group_blocking() {
     let mut config = explicit_block_config();
-    config
-        .nodes
-        .push(Node::chain("via", vec!["front".into(), "land".into()]));
+    config.push_node(Node::chain("via", vec!["front".into(), "land".into()]));
     let cp = crate::control::tests::support::control_plane(config);
     let active = cp.config.read().await;
     assert_eq!(selected_tcp_v4(&cp, "quarantine"), BLOCK_NODE_ID);
-    assert!(active.groups[0].nodes.is_empty());
+    assert!(active.groups().next().unwrap().nodes.is_empty());
     assert!(named_node(&active, "via").resolved_chain_hops().is_some());
 }
 
@@ -50,13 +48,11 @@ async fn public_reload_with_unrelated_chain_keeps_empty_group_blocking() {
     let cp = crate::control::tests::support::control_plane(config.clone());
     assert_eq!(selected_tcp_v4(&cp, "quarantine"), BLOCK_NODE_ID);
 
-    config
-        .nodes
-        .push(Node::chain("via", vec!["front".into(), "land".into()]));
+    config.push_node(Node::chain("via", vec!["front".into(), "land".into()]));
     assert!(cp.reload_runtime_config(config, Default::default()).await);
     let active = cp.config.read().await;
     assert_eq!(selected_tcp_v4(&cp, "quarantine"), BLOCK_NODE_ID);
-    assert!(active.groups[0].nodes.is_empty());
+    assert!(active.groups().next().unwrap().nodes.is_empty());
     assert!(named_node(&active, "via").resolved_chain_hops().is_some());
 }
 
@@ -74,26 +70,26 @@ async fn parsed_dae_implicit_group_keeps_all_eligible_nodes_after_chain_binding(
         }"#,
     )
     .unwrap();
-    parsed.groups[0].own.implicit_all_nodes = true;
-    assert!(parsed.groups[0].nodes.is_empty());
+    parsed.groups_mut().next().unwrap().own.implicit_all_nodes = true;
+    assert!(parsed.groups().next().unwrap().nodes.is_empty());
     parsed.ensure_builtin_nodes();
     let cp = crate::control::tests::support::control_plane(parsed);
     let initial = cp.config.read().await.clone();
     let expected = ["front", "land", "via"].map(|name| named_node(&initial, name).id);
-    assert_eq!(initial.groups[0].nodes, expected);
+    assert_eq!(initial.groups().next().unwrap().nodes, expected);
     assert_eq!(selected_tcp_v4(&cp, "pool"), expected[0]);
 
     let mut candidate = initial.as_ref().clone();
     let spare = Node::from_share_link("socks5://127.0.0.1:1082#spare").unwrap();
     let spare_id = spare.id;
-    candidate.nodes.push(spare);
+    candidate.push_node(spare);
     assert!(
         cp.reload_runtime_config(candidate, Default::default())
             .await
     );
     let active = cp.config.read().await;
     assert_eq!(
-        active.groups[0].nodes,
+        active.groups().next().unwrap().nodes,
         [expected[0], expected[1], expected[2], spare_id]
     );
     assert_eq!(selected_tcp_v4(&cp, "pool"), expected[0]);
@@ -110,9 +106,9 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
         }"#,
     )
     .unwrap();
-    config.groups[0].own.implicit_all_nodes = true;
+    config.groups_mut().next().unwrap().own.implicit_all_nodes = true;
     config.ensure_builtin_nodes();
-    config.groups.push(Group {
+    config.push_group(Group {
         name: "explicit".into(),
         final_outbound: Some("block".into()),
         ..Default::default()
@@ -143,7 +139,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
                 .iter()
                 .map(|name| named_node(&active, name).id)
                 .collect();
-            let actual = active.groups.iter().find(|g| g.name == group).unwrap();
+            let actual = active.groups().find(|g| g.name == group).unwrap();
             assert_eq!(actual.nodes, expected, "{group}: {names:?}");
             assert_eq!(
                 selected_tcp_v4(&cp, group),
@@ -156,7 +152,7 @@ async fn provider_refresh_keeps_legacy_membership_only_between_chain_free_snapsh
 #[tokio::test]
 async fn provider_refresh_keeps_explicit_empty_group_with_exit_blocking() {
     let mut config = explicit_block_config();
-    config.groups[0].exit = Some("land".into());
+    config.groups_mut().next().unwrap().exit = Some("land".into());
     let cp = crate::control::tests::support::control_plane(config);
     assert_eq!(selected_tcp_v4(&cp, "quarantine"), BLOCK_NODE_ID);
 
@@ -168,7 +164,7 @@ async fn provider_refresh_keeps_explicit_empty_group_with_exit_blocking() {
 
     let active = cp.config.read().await;
     assert_eq!(named_node(&active, "supplied").id, supplied_id);
-    assert!(active.groups[0].nodes.is_empty());
+    assert!(active.groups().next().unwrap().nodes.is_empty());
     assert_eq!(selected_tcp_v4(&cp, "quarantine"), BLOCK_NODE_ID);
 }
 
@@ -196,7 +192,10 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
         })
         .to_string();
         let mut cfg = honk_config::Config::from_json_str(&raw).unwrap();
-        honk_config::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+        let nodes = cfg.nodes_vec();
+        let mut groups = cfg.groups_vec();
+        honk_config::resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+        cfg.set_groups(groups);
         cfg
     };
 
@@ -205,7 +204,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     let id = named_node(&initial, "via").id;
     let front_id = named_node(&initial, "front").id;
     let land_id = named_node(&initial, "land").id;
-    assert_eq!(initial.groups[0].nodes, [id]);
+    assert_eq!(initial.groups().next().unwrap().nodes, [id]);
     let old_generation = cp.runtime_registry.read().clone();
     let mut old = cp
         .proxy_registry
@@ -230,7 +229,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
         named_node(&renamed, "via").resolved_chain_hops().unwrap(),
         [front_id, land_id]
     );
-    assert_eq!(renamed.groups[0].nodes, [id]);
+    assert_eq!(renamed.groups().next().unwrap().nodes, [id]);
     assert!(
         !cp.alive_set
             .is_alive_for(id, ProbeDomain::Tcp, IpVersion::V4)
@@ -239,15 +238,13 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     // A programmatic caller can start with last generation's bound chain and
     // explicit member UUID, then replace only the physical node definition.
     let mut changed = renamed.as_ref().clone();
-    changed.groups[0].filters.clear();
+    changed.groups_mut().next().unwrap().filters.clear();
     let new_land = named_node(&candidate("renamed", replacement.addr), "land").clone();
     let new_land_id = new_land.id;
-    let land_index = changed
-        .nodes
-        .iter()
-        .position(|node| node.name == "land")
-        .unwrap();
-    changed.nodes[land_index] = new_land;
+    *changed
+        .nodes_mut()
+        .find(|node| node.name == "land")
+        .unwrap() = new_land;
     assert!(cp.reload_runtime_config(changed, Default::default()).await);
 
     let current = cp.config.read().await.clone();
@@ -255,7 +252,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     assert_ne!(via.id, id);
     assert_ne!(new_land_id, land_id);
     assert_eq!(via.resolved_chain_hops().unwrap(), [front_id, new_land_id]);
-    assert_eq!(current.groups[0].nodes, [via.id]);
+    assert_eq!(current.groups().next().unwrap().nodes, [via.id]);
     let registrations = cp.alive_set.registered_nodes();
     assert!(!registrations.contains_key(&id));
     assert!(registrations.contains_key(&via.id));
@@ -368,12 +365,10 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     )
     .unwrap();
     config.subscriptions.push(sub.clone());
-    config
-        .nodes
-        .extend(provider_nodes("socks5://old:secret@127.0.0.1:1081#land"));
+    config.extend_nodes(provider_nodes("socks5://old:secret@127.0.0.1:1081#land"));
     let legacy_id = uuid::Uuid::from_u128(510);
-    config.nodes[0].id = legacy_id;
-    config.groups.push(Group {
+    config.nodes_mut().next().unwrap().id = legacy_id;
+    config.push_group(Group {
         name: "explicit".into(),
         nodes: vec![legacy_id],
         groups: vec!["pool".into()],
@@ -421,8 +416,8 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
         active_chain.resolved_chain_hops().unwrap(),
         [front_id, new_land_id]
     );
-    assert_eq!(active.groups[0].nodes, [active_chain.id]);
-    assert_eq!(active.groups[1].nodes, [active_chain.id]);
+    assert_eq!(active.groups().next().unwrap().nodes, [active_chain.id]);
+    assert_eq!(active.groups().nth(1).unwrap().nodes, [active_chain.id]);
     assert!(
         cp.alive_set
             .is_alive_for(active_chain.id, ProbeDomain::Tcp, IpVersion::V4)
@@ -440,8 +435,11 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     assert_eq!(exit.node.socks5().unwrap().username.as_deref(), Some("new"));
 
     let mut reread = previous.as_ref().clone();
-    reread.nodes[0] = Node::chain("via", vec!["front".into(), "land".into()]);
-    reread.nodes[0].id = old_chain_id;
+    {
+        let node = reread.nodes_mut().next().unwrap();
+        *node = Node::chain("via", vec!["front".into(), "land".into()]);
+        node.id = old_chain_id;
+    }
     reread.subscriptions[0].id = uuid::Uuid::from_u128(12);
     let replayed = cp
         .apply_sighup_config(
@@ -515,24 +513,24 @@ async fn public_provider_refresh_dials_rebound_explicit_member() -> anyhow::Resu
     exit.subscription_id = Some(provider_id);
     let mut config = Config {
         subscriptions: vec![provider],
-        nodes: vec![entry, exit, via],
-        groups: vec![
-            Group {
-                name: "pool".into(),
-                policy: GroupPolicy::Fallback,
-                nodes: vec![old_id],
-                groups: vec!["alternative".into()],
-                ..Default::default()
-            },
-            Group {
-                name: "alternative".into(),
-                policy: GroupPolicy::Fallback,
-                nodes: vec![entry_id],
-                ..Default::default()
-            },
-        ],
         ..Default::default()
     };
+    config.extend_nodes([entry, exit, via]);
+    config.extend_groups([
+        Group {
+            name: "pool".into(),
+            policy: GroupPolicy::Fallback,
+            nodes: vec![old_id],
+            groups: vec!["alternative".into()],
+            ..Default::default()
+        },
+        Group {
+            name: "alternative".into(),
+            policy: GroupPolicy::Fallback,
+            nodes: vec![entry_id],
+            ..Default::default()
+        },
+    ]);
     config.global_mut().nfqueue_enable = false;
     let cp = control_plane(config);
     assert_eq!(selected_tcp_v4(&cp, "pool"), old_id);
@@ -570,8 +568,8 @@ async fn public_provider_refresh_dials_rebound_explicit_member() -> anyhow::Resu
     assert_ne!(new_id, old_id);
     let selected = selected_tcp_v4(&cp, "pool");
     assert_eq!(selected, new_id);
-    assert_eq!(active.groups[0].nodes, [new_id]);
-    assert_eq!(active.groups[0].groups, ["alternative"]);
+    assert_eq!(active.groups().next().unwrap().nodes, [new_id]);
+    assert_eq!(active.groups().next().unwrap().groups, ["alternative"]);
     let registered = cp.alive_set.registered_nodes();
     assert!(!registered.contains_key(&old_id));
     assert!(registered.contains_key(&new_id));
@@ -653,7 +651,7 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
     .unwrap();
     let foreign_id = named_node(&config, "via").id;
     let stale_id = named_node(&config, "stale").id;
-    for node in &mut config.nodes {
+    for node in config.nodes_mut() {
         match node.name.as_str() {
             "via" => node.subscription_id = Some(foreign.id),
             "stale" => node.subscription_id = Some(provider_id),
@@ -661,7 +659,7 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
         }
     }
     config.subscriptions = vec![foreign, provider];
-    config.groups = vec![
+    config.set_groups(vec![
         Group {
             name: "foreign-pool".into(),
             nodes: vec![foreign_id],
@@ -675,7 +673,7 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
             final_outbound: Some("block".into()),
             ..Default::default()
         },
-    ];
+    ]);
     let cp = crate::control::tests::support::control_plane(config);
     assert_eq!(selected_tcp_v4(&cp, "foreign-pool"), foreign_id);
     assert_eq!(selected_tcp_v4(&cp, "physical-pool"), stale_id);
@@ -688,8 +686,8 @@ async fn public_provider_refresh_ignores_foreign_and_physical_membership_aliases
 
         let active = cp.config.read().await;
         assert_ne!(named_node(&active, name).id, claimed_id);
-        assert_eq!(active.groups[0].nodes, [foreign_id]);
-        assert!(active.groups[1].nodes.is_empty());
+        assert_eq!(active.groups().next().unwrap().nodes, [foreign_id]);
+        assert!(active.groups().nth(1).unwrap().nodes.is_empty());
         assert_eq!(selected_tcp_v4(&cp, "foreign-pool"), foreign_id);
         assert_eq!(selected_tcp_v4(&cp, "physical-pool"), BLOCK_NODE_ID);
     }

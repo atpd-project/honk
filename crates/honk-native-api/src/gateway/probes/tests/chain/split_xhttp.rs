@@ -311,7 +311,7 @@ fn split_config(
     let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
-    config.nodes.extend([front, land, via]);
+    config.extend_nodes([front, land, via]);
     config.global_mut().tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
     config.global_mut().tcp_check_http_method = "GET".into();
     (config, front_id, via_id)
@@ -497,7 +497,7 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
         config.dns.hosts = vec![aliases.path().to_str().unwrap().into()];
         let leaf = Node::from_share_link(&format!("socks5://plain.chain.test:{}#plain", plain.local_addr().unwrap().port())).unwrap();
         let id = leaf.id;
-        config.nodes.push(leaf);
+        config.push_node(leaf);
         config.global_mut().bootstrap_resolver = admitted.local_addr().unwrap().to_string();
         config.global_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
         config.global_mut().udp_warm_node_count = 0;

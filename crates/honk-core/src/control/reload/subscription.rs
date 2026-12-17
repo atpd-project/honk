@@ -20,8 +20,7 @@ pub(in crate::control) fn config_with_subscription_nodes(
         // Current declarations have unique bound IDs. An exact duplicate in
         // the new provider body will also fail the assembled ID check.
         let prior_chains: std::collections::HashMap<_, _> = current
-            .nodes
-            .iter()
+            .nodes()
             .filter(|node| node.subscription_id == Some(subscription_id))
             .filter_map(|node| Some(((node.name.as_str(), node.chain_hops()?), node.id)))
             .collect();
@@ -37,13 +36,13 @@ pub(in crate::control) fn config_with_subscription_nodes(
     }
     let mut config = current.clone();
     let mut preserve_membership =
-        has_incoming_chain || config.groups.iter().any(|group| group.exit.is_some());
-    config.nodes.retain(|node| {
+        has_incoming_chain || config.groups().any(|group| group.exit.is_some());
+    config.retain_nodes(|node| {
         // Removing the last chain still has explicit chain memberships to prune.
         preserve_membership = preserve_membership || node.chain_hops().is_some();
         node.subscription_id != Some(subscription_id)
     });
-    config.nodes.extend(nodes);
+    config.extend_nodes(nodes);
     config.assemble(|groups, nodes, subscriptions| {
         let live: std::collections::HashSet<_> = nodes.iter().map(|node| node.id).collect();
         for group in &mut *groups {
@@ -93,8 +92,9 @@ impl ControlPlane {
         }
         let config_guard = self.config.read().await;
         let current = Arc::clone(&config_guard);
+        let current_nodes = current.nodes_vec();
         crate::subscription::drop_nodes_published_elsewhere(
-            &current.nodes,
+            &current_nodes,
             &current.subscriptions,
             subscription_id,
             &mut nodes,
@@ -121,11 +121,12 @@ impl ControlPlane {
             id: subscription_id,
             diagnostics,
         };
-        let candidate_start = new_config.nodes.len() - incoming_len;
+        let mut candidate_nodes = new_config.nodes_vec();
+        let candidate_start = candidate_nodes.len() - incoming_len;
         if subscription_nodes_unchanged(
             &current,
             subscription_id,
-            &mut new_config.nodes[candidate_start..],
+            &mut candidate_nodes[candidate_start..],
         ) {
             drop(config_guard);
             let _config = self.config.write().await;
@@ -215,7 +216,7 @@ mod tests {
         let subscription_id = uuid::Uuid::new_v4();
         let node = subscription_node(subscription_id);
         let mut current = Config::default();
-        current.nodes.push(node.clone());
+        current.push_node(node.clone());
 
         let mut reparsed = node.clone();
         reparsed.created_at += chrono::Duration::seconds(1);
@@ -243,7 +244,7 @@ mod tests {
         second.address = "127.0.0.1:1081".into();
         second.id = second.derive_id();
         let mut current = Config::default();
-        current.nodes.extend([first.clone(), second.clone()]);
+        current.extend_nodes([first.clone(), second.clone()]);
 
         assert!(subscription_nodes_unchanged(
             &current,
@@ -310,12 +311,12 @@ mod tests {
                 };
                 let mut config = Config {
                     subscriptions: vec![sub.clone()],
-                    groups: vec![Group {
-                        name: "proxy".into(),
-                        ..Default::default()
-                    }],
                     ..Default::default()
                 };
+                config.push_group(Group {
+                    name: "proxy".into(),
+                    ..Default::default()
+                });
                 config.ensure_builtin_nodes();
                 config.global_mut().nfqueue_enable = false;
                 let cp = crate::control::tests::support::control_plane(config);
@@ -362,8 +363,7 @@ mod tests {
                 let config_handle = cp.config_handle();
                 let active = config_handle.read().await;
                 let active_sub_nodes: Vec<_> = active
-                    .nodes
-                    .iter()
+                    .nodes()
                     .filter(|node| node.subscription_id == Some(sub.id))
                     .map(|node| node.name.as_str())
                     .collect();

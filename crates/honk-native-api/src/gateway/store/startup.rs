@@ -90,11 +90,11 @@ pub(crate) fn stripped_config_matches(original: &Config, stripped: &mut Config) 
         .clash_api
         .secret
         .clone_from(&original.experimental.clash_api.secret);
-    for (node, original) in stripped.nodes.iter_mut().zip(&original.nodes) {
+    for (node, original) in stripped.nodes_mut().zip(original.nodes()) {
         node.created_at = original.created_at;
         node.updated_at = original.updated_at;
     }
-    for (group, original) in stripped.groups.iter_mut().zip(&original.groups) {
+    for (group, original) in stripped.groups_mut().zip(original.groups()) {
         group.id = original.id;
         group.created_at = original.created_at;
     }

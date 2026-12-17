@@ -197,7 +197,7 @@ pub(super) fn node_value(
     node_id: Uuid,
     secrets: &ListenerSecrets,
 ) -> Option<Value> {
-    let node = config.nodes.iter().find(|node| node.id == node_id)?;
+    let node = config.nodes().find(|node| node.id == node_id)?;
     let mut groups: Vec<_> = identity
         .groups
         .iter()
@@ -243,8 +243,7 @@ fn node_snapshot(
             .collect()
     });
     let mut nodes: Vec<_> = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| {
             filter_nodes
                 .as_ref()

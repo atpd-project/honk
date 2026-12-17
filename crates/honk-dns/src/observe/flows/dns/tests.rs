@@ -550,7 +550,7 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
     };
     let mut config = honk_config::Config::default();
     config.ensure_builtin_nodes();
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "dns-root".into(),
         nodes: vec![
             honk_config::config::DIRECT_NODE_ID,
@@ -560,9 +560,9 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
     });
     let catalog = crate::observe::catalog::Catalog::new(&config);
     let consumed = catalog.snapshot();
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let mut removed = config.clone();
-    removed.groups.clear();
+    removed.retain_groups(|_| false);
     catalog.install_prepared(catalog.prepare(&removed));
     catalog.install_prepared(catalog.prepare(&config));
     assert_ne!(
@@ -858,11 +858,9 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
         } else {
             Vec::new()
         };
-        let outbound_config = honk_config::Config {
-            groups: groups.clone(),
-            nodes: vec![node.clone()],
-            ..Default::default()
-        };
+        let mut outbound_config = honk_config::Config::default();
+        outbound_config.extend_groups(groups.clone());
+        outbound_config.push_node(node.clone());
         let catalogs = crate::observe::catalog::Catalog::new(&outbound_config);
         let catalog = catalogs.snapshot();
         let manager = collapsed.then(|| {
@@ -1219,22 +1217,20 @@ async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
         node.id = node.derive_id();
         node
     };
-    config
-        .nodes
-        .extend([socks5("inner-exit", 1080), socks5("outer-exit", 1081)]);
-    config.groups.push(honk_config::group::Group {
+    config.extend_nodes([socks5("inner-exit", 1080), socks5("outer-exit", 1081)]);
+    config.push_group(honk_config::group::Group {
         name: "inner".into(),
         nodes: vec![honk_config::config::DIRECT_NODE_ID],
         exit: Some("inner-exit".into()),
         ..Default::default()
     });
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "dns-root".into(),
         groups: vec!["inner".into()],
         exit: Some("outer-exit".into()),
         ..Default::default()
     });
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let instance = Uuid::new_v4().to_string();
     let store = Arc::new(FlowStore::new(
         instance.clone(),
@@ -1290,8 +1286,7 @@ async fn a_routed_direct_leaf_dials_as_a_proxy_server() {
     let mut config = honk_config::Config::default();
     config.ensure_builtin_nodes();
     let direct = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.id == honk_config::config::DIRECT_NODE_ID)
         .unwrap()
         .clone();

@@ -8,26 +8,28 @@ use std::time::{Duration, Instant};
 
 fn fixture() -> Config {
     let mut config = Config::default();
-    config.nodes = (1..=3)
+    let nodes: Vec<_> = (1..=3)
         .map(|number| honk_config::node::Node {
             id: uuid::Uuid::from_u128(number),
             name: format!("node-{number}"),
             ..Default::default()
         })
         .collect();
-    config.groups = vec![
+    let groups = vec![
         honk_config::group::Group {
             name: "parent".into(),
-            nodes: vec![config.nodes[0].id],
+            nodes: vec![nodes[0].id],
             groups: vec!["child".into()],
             ..Default::default()
         },
         honk_config::group::Group {
             name: "child".into(),
-            nodes: vec![config.nodes[1].id, config.nodes[2].id],
+            nodes: vec![nodes[1].id, nodes[2].id],
             ..Default::default()
         },
     ];
+    config.extend_nodes(nodes);
+    config.extend_groups(groups);
     config
 }
 
@@ -41,7 +43,7 @@ async fn body(response: Response) -> Value {
 fn capture(config: &Config, catalog: &Catalog, filter: Option<&str>) -> NodeSnapshot {
     node_snapshot(
         config,
-        &GroupManager::new(&config.groups, &config.nodes),
+        &GroupManager::new(&config.groups_vec(), &config.nodes_vec()),
         &catalog.snapshot(),
         &AliveDialerSet::new(),
         filter,
@@ -69,7 +71,9 @@ fn resume(
 #[tokio::test]
 async fn pages_freeze_rows_and_bind_instance_and_direct_group_filter() {
     let mut config = fixture();
-    config.nodes[1].name = config.nodes[0].name.clone();
+    let first_name = config.nodes().next().unwrap().name.clone();
+    config.nodes_mut().nth(1).unwrap().name = first_name;
+    let first_id = config.nodes().next().unwrap().id;
     let catalog = Catalog::new(&config);
     let pages = NodePages::default();
     let identity = catalog.snapshot();
@@ -88,7 +92,7 @@ async fn pages_freeze_rows_and_bind_instance_and_direct_group_filter() {
             .iter()
             .map(|node| node["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec![config.nodes[0].id.to_string()]
+        vec![first_id.to_string()]
     );
 
     let child = &identity.groups["child"];
@@ -102,8 +106,8 @@ async fn pages_freeze_rows_and_bind_instance_and_direct_group_filter() {
     assert!(resume(&NodePages::default(), cursor, Some(child), 1, &request).is_err());
     assert!(resume(&pages, cursor, Some(parent), 1, &request).is_err());
     assert!(resume(&pages, cursor, None, 1, &request).is_err());
-    config.nodes[2].name = "new-name".into();
-    config.groups.clear();
+    config.nodes_mut().nth(2).unwrap().name = "new-name".into();
+    config.retain_groups(|_| false);
     catalog.install(&config);
     let status = |result: Result<Response, ApiError>| result.unwrap_err().into_response().status();
     assert_eq!(
@@ -151,7 +155,7 @@ async fn snapshot_count_and_byte_caps_evict_old_cursors_and_reject_oversized_row
         .is_err()
     );
 
-    config.nodes[0].name = "x".repeat(MAX_SNAPSHOT_BYTES / 2);
+    config.nodes_mut().next().unwrap().name = "x".repeat(MAX_SNAPSHOT_BYTES / 2);
     let first_large = body(
         pages
             .first(capture(&config, &catalog, None), 1, &request)
@@ -181,10 +185,10 @@ async fn snapshot_count_and_byte_caps_evict_old_cursors_and_reject_oversized_row
         .is_err()
     );
 
-    config.nodes[0].name = "x".repeat(MAX_SNAPSHOT_BYTES);
+    config.nodes_mut().next().unwrap().name = "x".repeat(MAX_SNAPSHOT_BYTES);
     let response = node_snapshot(
         &config,
-        &GroupManager::new(&config.groups, &config.nodes),
+        &GroupManager::new(&config.groups_vec(), &config.nodes_vec()),
         &catalog.snapshot(),
         &AliveDialerSet::new(),
         None,
@@ -204,11 +208,12 @@ async fn snapshot_count_and_byte_caps_evict_old_cursors_and_reject_oversized_row
 #[test]
 fn projections_keep_duplicate_names_and_nested_member_identity_separate() {
     let mut config = fixture();
-    config.nodes[0].name = "same".into();
-    config.nodes[1].name = "same".into();
-    config.groups[0].nodes.push(config.nodes[1].id);
-    config.groups[0].default = Some("child".into());
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    config.nodes_mut().next().unwrap().name = "same".into();
+    config.nodes_mut().nth(1).unwrap().name = "same".into();
+    let nodes = config.nodes_vec();
+    config.groups_mut().next().unwrap().nodes.push(nodes[1].id);
+    config.groups_mut().next().unwrap().default = Some("child".into());
+    let manager = GroupManager::new(&config.groups_vec(), &nodes);
     let identity = Catalog::new(&config).snapshot();
     let value = group_value(
         &manager,
@@ -225,8 +230,8 @@ fn projections_keep_duplicate_names_and_nested_member_identity_separate() {
             .map(|member| member["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
         vec![
-            config.nodes[0].id.to_string(),
-            config.nodes[1].id.to_string(),
+            nodes[0].id.to_string(),
+            nodes[1].id.to_string(),
             identity.groups["child"].clone()
         ]
     );
@@ -236,19 +241,16 @@ fn projections_keep_duplicate_names_and_nested_member_identity_separate() {
     );
     assert_eq!(
         value["runtime"]["selection"]["tcp"]["resolved_leaf_node_id"],
-        config.nodes[1].id.to_string()
+        nodes[1].id.to_string()
     );
     assert_eq!(
         value["config"]["default_member_id"],
         identity.groups["child"]
     );
 
-    config.groups[0].policy = GroupPolicy::Fallback;
-    let manager = GroupManager::new(&config.groups, &config.nodes);
-    assert_eq!(
-        manager.select_node("parent").unwrap().id,
-        config.nodes[0].id
-    );
+    config.groups_mut().next().unwrap().policy = GroupPolicy::Fallback;
+    let manager = GroupManager::new(&config.groups_vec(), &nodes);
+    assert_eq!(manager.select_node("parent").unwrap().id, nodes[0].id);
     assert!(
         manager
             .peek_selection("parent", SelectionNetwork::Tcp)
@@ -259,37 +261,34 @@ fn projections_keep_duplicate_names_and_nested_member_identity_separate() {
 #[test]
 fn native_reads_do_not_rotate_load_balance_wake_urltest_or_train_score() {
     let mut config = fixture();
-    config.groups = [
-        GroupPolicy::LoadBalance,
-        GroupPolicy::URLTest,
-        GroupPolicy::Score,
-    ]
-    .into_iter()
-    .map(|policy_kind| Group {
-        name: policy_kind.as_str().into(),
-        policy: policy_kind,
-        nodes: config.nodes.iter().map(|node| node.id).collect(),
-        ..Default::default()
-    })
-    .collect();
+    let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+    config.set_groups(
+        [
+            GroupPolicy::LoadBalance,
+            GroupPolicy::URLTest,
+            GroupPolicy::Score,
+        ]
+        .into_iter()
+        .map(|policy_kind| Group {
+            name: policy_kind.as_str().into(),
+            policy: policy_kind,
+            nodes: node_ids.clone(),
+            ..Default::default()
+        })
+        .collect(),
+    );
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
     let alive = Arc::new(AliveDialerSet::new());
-    alive.register_idle_group(
-        "urltest",
-        &config.groups[1].nodes,
-        Some(Duration::from_secs(60)),
-    );
-    let manager =
-        GroupManager::with_alive_set(&config.groups, &config.nodes, Some(Arc::clone(&alive)));
-    let untouched = GroupManager::with_alive_set(
-        &config.groups,
-        &config.nodes,
-        Some(Arc::new(AliveDialerSet::new())),
-    );
+    alive.register_idle_group("urltest", &groups[1].nodes, Some(Duration::from_secs(60)));
+    let manager = GroupManager::with_alive_set(&groups, &nodes, Some(Arc::clone(&alive)));
+    let untouched =
+        GroupManager::with_alive_set(&groups, &nodes, Some(Arc::new(AliveDialerSet::new())));
     let identity = Catalog::new(&config).snapshot();
     let counters = manager.score_reason_snapshot();
     let cache = manager.score_cache_snapshot();
     for _ in 0..20 {
-        for group in &config.groups {
+        for group in &groups {
             group_value(&manager, group, &identity, &alive, true);
         }
     }
@@ -319,19 +318,19 @@ fn group_health_falls_back_by_member_and_full_measurement_key() {
     };
 
     let mut config = fixture();
-    let node = &config.nodes[0];
+    let node = config.nodes().next().unwrap().clone();
     for (name, check_url) in [
         ("other", None),
         ("custom", Some("https://example.test/".into())),
     ] {
-        config.groups.push(Group {
+        config.push_group(Group {
             name: name.into(),
             nodes: vec![node.id],
             check_url,
             ..Default::default()
         });
     }
-    let manager = GroupManager::new(&config.groups, &config.nodes);
+    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
     let identity = Catalog::new(&config).snapshot();
     let alive = AliveDialerSet::new();
     alive.enable_health_history();
@@ -456,9 +455,9 @@ fn unknown_configured_stream_transport_is_null() {
         honk_config::node::Node::from_share_link("trojan://password@127.0.0.1:443?type=ws")
             .unwrap();
     node.transport_mut().unwrap().transport = "future-private-transport".into();
-    config.nodes.push(node);
+    config.push_node(node);
     let row = serde_json::to_value(node_row(
-        config.nodes.last().unwrap(),
+        config.nodes().last().unwrap(),
         &config,
         &AliveDialerSet::new(),
         vec![],

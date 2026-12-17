@@ -535,12 +535,13 @@ async fn route(
     let json_file = directory.0.join("chain.json");
     fs::write(&json_file, config_json.to_string())?;
     let config = Config::from_file(json_file.to_str().unwrap())?.assemble(resolve_group_filters)?;
-    let groups = GroupManager::new(&config.groups, &config.nodes);
+    let nodes = config.nodes_vec();
+    let groups = GroupManager::new(&config.groups_vec(), &nodes);
     let selected = groups
         .select_node(&config.routing.default_outbound)
         .context("select configured route")?;
     ensure!(selected.name == route, "unexpected leaf {}", selected.name);
-    let generation = Arc::new(OutboundRuntimeRegistry::build(&config.nodes)?);
+    let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes)?);
 
     let mut servers = Vec::new();
     for (hop, reservation) in hops.iter().zip(reservations).rev() {

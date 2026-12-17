@@ -198,15 +198,13 @@ async fn socks5_http_exit() -> Socks5Relay {
 fn chain_config(front: &Socks5Relay, exit: &Socks5Relay) -> (Config, Uuid) {
     let nodes = socks5_chain(front, exit);
     let id = nodes[0].id;
-    let mut config = Config {
-        nodes: Vec::from(nodes),
-        groups: vec![Group {
-            name: "pool".into(),
-            nodes: vec![id],
-            ..Default::default()
-        }],
+    let mut config = Config::default();
+    config.extend_nodes(nodes);
+    config.push_group(Group {
+        name: "pool".into(),
+        nodes: vec![id],
         ..Default::default()
-    };
+    });
     config.global_mut().nfqueue_enable = false;
     (config, id)
 }
@@ -452,7 +450,7 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
 
     let prior = control.runtime_registry().read().clone();
     let mut unrelated = config_a.clone();
-    unrelated.nodes.push(Config::builtin_block_node());
+    unrelated.push_node(Config::builtin_block_node());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, unrelated).await;
@@ -462,7 +460,7 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
                 &prior.get(&a).unwrap(),
                 &successor.get(&a).unwrap()
             ));
-            for hop in &config_a.nodes[1..] {
+            for hop in config_a.nodes().skip(1) {
                 assert!(Arc::ptr_eq(
                     &prior.get(&hop.id).unwrap(),
                     &successor.get(&hop.id).unwrap()
@@ -476,13 +474,18 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
 
     // A metadata change can replace the exit runtime while preserving all node IDs.
     let mut replaced_exit = config_a.clone();
-    replaced_exit.nodes[2].tags.push("new-exit-owner".into());
+    replaced_exit
+        .nodes_mut()
+        .nth(2)
+        .unwrap()
+        .tags
+        .push("new-exit-owner".into());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, replaced_exit).await;
             let registry = control.runtime_registry();
             let successor = registry.read();
-            let exit = config_a.nodes[2].id;
+            let exit = config_a.nodes().nth(2).unwrap().id;
             assert!(!Arc::ptr_eq(
                 &prior.get(&exit).unwrap(),
                 &successor.get(&exit).unwrap()
@@ -637,16 +640,14 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
 }
 
 fn urltest_config(nodes: Vec<Node>) -> Config {
-    let mut config = Config {
-        groups: vec![Group {
-            name: "pool".into(),
-            policy: GroupPolicy::URLTest,
-            nodes: nodes.iter().map(|node| node.id).collect(),
-            ..Default::default()
-        }],
-        nodes,
+    let mut config = Config::default();
+    config.push_group(Group {
+        name: "pool".into(),
+        policy: GroupPolicy::URLTest,
+        nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    };
+    });
+    config.extend_nodes(nodes);
     config.global_mut().nfqueue_enable = false;
     config.global_mut().udp_warm_node_count = 0;
     config
@@ -672,7 +673,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     };
 
     let retained = runtime();
-    config.nodes.push(Config::builtin_direct_node());
+    config.push_node(Config::builtin_direct_node());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, config.clone()).await;
@@ -686,7 +687,12 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     assert_eq!(delay.visible_delay("steady").await, Some(measured));
 
     // Tag metadata replaces the runtime while preserving the node ID and registration.
-    config.nodes[0].tags.push("new-tag".into());
+    config
+        .nodes_mut()
+        .next()
+        .unwrap()
+        .tags
+        .push("new-tag".into());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, config.clone()).await;
@@ -699,7 +705,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
 
     let retained = runtime();
     let mut rejected = config.clone();
-    rejected.groups[0].nodes = vec![honk_config::config::DIRECT_NODE_ID];
+    rejected.groups_mut().next().unwrap().nodes = vec![honk_config::config::DIRECT_NODE_ID];
     rejected.routing = changed_routing_config().routing;
     let (response, ()) = delay
         .measure("204 No Content", async {
@@ -720,7 +726,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     assert_eq!(history().len(), 2, "rejection discarded an admitted delay");
     assert_eq!(delay.visible_delay("steady").await, Some(measured));
 
-    config.groups[0].nodes = vec![honk_config::config::DIRECT_NODE_ID];
+    config.groups_mut().next().unwrap().nodes = vec![honk_config::config::DIRECT_NODE_ID];
     let (unlocked, resume) = pause_after_publication(&control);
     let (response, (reload, before_completion)) = delay
         .measure("204 No Content", async {
@@ -765,7 +771,7 @@ async fn clash_ungrouped_delay_only_updates_display_history() {
     let node = peer_node("measured", &exit);
     let id = node.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
-    config.nodes.push(node);
+    config.push_node(node);
     let (control, api, server) = spawn_clash(config).await;
     let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
     let alive = control.alive_set();
@@ -837,7 +843,7 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
     let node = peer_node("measured", &exit);
     let id = node.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
-    config.nodes.push(node);
+    config.push_node(node);
     let (control, api, server) = spawn_clash(config.clone()).await;
     let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
     let restored = Duration::from_millis(394);
@@ -875,7 +881,7 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
         let (response, ()) = delay
             .measure("204 No Content", async {
                 if full_reload {
-                    config.nodes.push(Config::builtin_direct_node());
+                    config.push_node(Config::builtin_direct_node());
                     reload(&control, config.clone()).await;
                 } else {
                     control.reload_group_manager_for_test().await.unwrap();
@@ -915,14 +921,19 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
 async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
     let exit = socks5_http_exit().await;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
-    config.nodes.push(peer_node("measured", &exit));
-    let id = config.nodes[1].id;
+    config.push_node(peer_node("measured", &exit));
+    let id = config.nodes().nth(1).unwrap().id;
     let (control, api, server) = spawn_clash(config.clone()).await;
     let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
     let (response, ()) = delay.measure("204 No Content", async {}).await;
     let measured = delay.success(response);
     assert_eq!(delay.visible_delay("measured").await, Some(measured));
-    config.nodes[1].tags.push("replacement".into());
+    config
+        .nodes_mut()
+        .nth(1)
+        .unwrap()
+        .tags
+        .push("replacement".into());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, config.clone()).await;
@@ -940,7 +951,7 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
     let (response, ()) = delay
         .measure("204 No Content", async {
             let mut absent = config.clone();
-            absent.nodes.retain(|node| node.id != id);
+            absent.retain_nodes(|node| node.id != id);
             *control.config_handle().write().await = Arc::new(absent);
             control.reload_group_manager_for_test().await.unwrap();
             *control.config_handle().write().await = Arc::new(config.clone());
@@ -953,7 +964,7 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
     let (response, ()) = delay
         .measure("204 No Content", async {
             let mut removed = config.clone();
-            removed.nodes.retain(|node| node.id != id);
+            removed.retain_nodes(|node| node.id != id);
             reload(&control, removed).await;
         })
         .await;
@@ -984,15 +995,18 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     let new = peer_node("new", &new_exit);
     let (old_id, new_id) = (old.id, new.id);
     let mut config = urltest_config(vec![old]);
-    config.nodes.push(new);
+    config.push_node(new);
     let (control, api, server) = spawn_clash(config).await;
     let mut delay = ClashDelay::new(api, Some(old_exit), "/group/pool/delay", "old");
     let generation = control.runtime_registry().read().generation();
     let (unlocked, resume_tx) = pause_after_publication(&control);
     let (response, (rebuild, resume_tx)) = delay
         .measure("204 No Content", async {
-            Arc::make_mut(&mut *control.config_handle().write().await).groups[0].nodes =
-                vec![new_id];
+            Arc::make_mut(&mut *control.config_handle().write().await)
+                .groups_mut()
+                .next()
+                .unwrap()
+                .nodes = vec![new_id];
             let runtime = tokio::runtime::Handle::current();
             let plane = Arc::clone(&control);
             let rebuild = tokio::task::spawn_blocking(move || {
@@ -1049,7 +1063,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     let direct = Config::builtin_direct_node();
     let id = direct.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
-    config.nodes.push(direct);
+    config.push_node(direct);
     let (control, api, server) = spawn_clash(config.clone()).await;
     let delay = ClashDelay::new(api, None, "/proxies/direct/delay", "delay");
     let runtime = || control.runtime_registry().read().get(&id).unwrap();
@@ -1057,9 +1071,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     let registered = || control.alive_set().registered_nodes().contains_key(&id);
     assert!(!registered());
 
-    config
-        .nodes
-        .push(canonical_socks5("unused", "127.0.0.1", 1, None));
+    config.push_node(canonical_socks5("unused", "127.0.0.1", 1, None));
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, config.clone()).await;
@@ -1071,7 +1083,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     assert_eq!(delay.visible_delay("direct").await, Some(measured));
 
     let mut grouped = config.clone();
-    grouped.groups[0].nodes = vec![id];
+    grouped.groups_mut().next().unwrap().nodes = vec![id];
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, grouped).await;
@@ -1092,7 +1104,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
 
     // DIRECT has no registration to remove in this physical ABA.
     let mut without_direct = config.clone();
-    without_direct.nodes.retain(|node| node.id != id);
+    without_direct.retain_nodes(|node| node.id != id);
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, without_direct).await;

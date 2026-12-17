@@ -320,8 +320,8 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || trimmed.eq_ignore_ascii_case("direct")
             || trimmed.eq_ignore_ascii_case("must_direct")
             || trimmed.eq_ignore_ascii_case("block")
-            || config.nodes.iter().any(|n| n.name == trimmed)
-            || config.groups.iter().any(|g| g.name == trimmed)
+            || config.nodes().any(|n| n.name == trimmed)
+            || config.groups().any(|g| g.name == trimmed)
             || config.endpoints.iter().any(|e| e.name == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
@@ -349,8 +349,8 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     println!(
         "OK: {} inbound(s), {} outbound node(s), {} group(s), {} endpoint(s), {} route rule(s), {} rule_set(s)",
         config.inbounds.len(),
-        config.nodes.len(),
-        config.groups.len(),
+        config.node_count(),
+        config.group_count(),
         config.endpoints.len(),
         config.routing.rules.len(),
         config.routing.rule_set.len()
@@ -507,7 +507,7 @@ mod tests {
         let merged = merge_config_sources(&[], std::slice::from_ref(&dir)).unwrap();
         let cfg = Config::from_json_str(&serde_json::to_string(&merged).unwrap()).unwrap();
         assert_eq!(cfg.log.effective_level(), "debug");
-        assert_eq!(cfg.nodes.len(), 1);
+        assert_eq!(cfg.node_count(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

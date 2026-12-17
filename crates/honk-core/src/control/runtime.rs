@@ -472,8 +472,7 @@ impl ControlPlane {
                 let _ = result.send(crate::subscription::SubscriptionMergeReply {
                     outcome,
                     node_count: config
-                        .nodes
-                        .iter()
+                        .nodes()
                         .filter(|node| node.subscription_id == Some(subscription_id))
                         .count(),
                     authorized: subscription_authorizations.committed(&config.subscriptions),

@@ -37,10 +37,9 @@ fn test_prober(method: &str) -> (ProxyHttpProber, uuid::Uuid) {
     };
     node.id = node.derive_id();
     let node_id = node.id;
-    let config = Arc::new(RwLock::new(Arc::new(Config {
-        nodes: vec![node.clone()],
-        ..Config::default()
-    })));
+    let mut config = Config::default();
+    config.push_node(node.clone());
+    let config = Arc::new(RwLock::new(Arc::new(config)));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(
         node.protocol(),
@@ -100,18 +99,16 @@ async fn configured_http_measurements_update_score_quality_baseline() {
         })
         .collect();
     let url = "http://quality.example.test/";
-    let mut config = Config {
-        nodes: nodes.clone(),
-        groups: vec![honk_config::group::Group {
-            name: "score".into(),
-            policy: honk_config::group::GroupPolicy::Score,
-            nodes: nodes.iter().map(|node| node.id).collect(),
-            ..Default::default()
-        }],
+    let mut config = Config::default();
+    config.extend_nodes(nodes.clone());
+    config.push_group(honk_config::group::Group {
+        name: "score".into(),
+        policy: honk_config::group::GroupPolicy::Score,
+        nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    };
+    });
     config.global_mut().tcp_check_url = vec![url.into()];
-    let manager = Arc::new(GroupManager::new(&config.groups, &nodes));
+    let manager = Arc::new(GroupManager::new(&config.groups_vec(), &nodes));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(
         NodeProtocol::Socks5,
@@ -372,10 +369,8 @@ async fn c27_http_rejects_invalid_nodes_before_dial() {
                 mode: UdpTestMode::TcpCaptureTarget(captured.clone()),
             }),
         ));
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             &[],
@@ -419,10 +414,8 @@ async fn c27_udp_rejects_invalid_nodes_without_data_path() {
             honk_outbound::proxy::ProtocolEntry::new(node.protocol(), handler.clone())
                 .with_packet(handler),
         );
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             &[],
@@ -487,10 +480,8 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
             honk_outbound::proxy::ProtocolEntry::new(node.protocol(), handler.clone())
                 .with_packet(handler),
         );
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             std::slice::from_ref(&node),
@@ -544,10 +535,8 @@ async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
     )));
     let registry = ProxyRegistry::default_resolver().unwrap();
-    let config = Config {
-        nodes: nodes.to_vec(),
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes(nodes.to_vec());
     let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
         &[],
         &nodes,
@@ -594,10 +583,8 @@ async fn missing_udp_probe_handler_skips_resolution_and_health_samples() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
             .unwrap()
             .into_shared();
-    let config = Config {
-        nodes: vec![node.clone()],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.push_node(node.clone());
     let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
         panic!("a missing packet handler must refuse before target resolution");
     });
@@ -700,12 +687,11 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
         );
         let error = target.resolve().await.err().expect("initial refusal");
         assert!(honk_outbound::proxy::is_packet_rejection(&error));
+        let mut cfg = Config::default();
+        cfg.push_node(node.clone());
+        cfg.push_group(group);
         let prober = ProxyUdpProber::new(
-            Arc::new(RwLock::new(Arc::new(Config {
-                nodes: vec![node.clone()],
-                groups: vec![group],
-                ..Default::default()
-            }))),
+            Arc::new(RwLock::new(Arc::new(cfg))),
             Arc::new(registry),
             generation,
             Arc::new(StatsManager::new()),
@@ -766,7 +752,7 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
     let addr = listener.local_addr().unwrap();
     let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (mut prober, _) = test_prober("HEAD");
-    let mut node = prober.config.read().await.nodes[0].clone();
+    let mut node = prober.config.read().await.nodes().next().unwrap().clone();
     node.address = addr.to_string();
     node.port = addr.port();
     node.id = node.derive_id();
@@ -778,10 +764,9 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
     prober.runtime_registry = Arc::new(parking_lot::RwLock::new(Arc::new(
         honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
     )));
-    prober.config = Arc::new(RwLock::new(Arc::new(Config {
-        nodes,
-        ..Config::default()
-    })));
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes);
+    prober.config = Arc::new(RwLock::new(Arc::new(cfg)));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(node.protocol(), Arc::new(NodeEndpoint)));
     prober.proxy_registry = Arc::new(registry);
@@ -850,11 +835,10 @@ async fn native_udp_dns_records_only_the_actual_target_family() {
     let handler = Arc::new(honk_outbound::proxy::direct::DirectHandler::new());
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(node.protocol(), handler.clone()).with_packet(handler));
+    let mut cfg = Config::default();
+    cfg.push_node(node.clone());
     let prober = ProxyUdpProber::new(
-        Arc::new(RwLock::new(Arc::new(Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        }))),
+        Arc::new(RwLock::new(Arc::new(cfg))),
         Arc::new(registry),
         Arc::new(parking_lot::RwLock::new(Arc::new(
             honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))

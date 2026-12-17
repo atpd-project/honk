@@ -190,23 +190,21 @@ async fn check_routed_tcp_health() {
         exit: Some("exit".into()),
         ..Default::default()
     };
-    let mut config = Config {
-        nodes: vec![first, second, exit],
-        groups: vec![
-            Group {
-                name: "gated".into(),
-                final_outbound: Some("via".into()),
-                ..Default::default()
-            },
-            via("alternate", vec![first_id, second_id]),
-            Group {
-                final_outbound: Some("block".into()),
-                ..via("denied", vec![first_id])
-            },
-            via("via", vec![first_id]),
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first, second, exit]);
+    config.extend_groups([
+        Group {
+            name: "gated".into(),
+            final_outbound: Some("via".into()),
+            ..Default::default()
+        },
+        via("alternate", vec![first_id, second_id]),
+        Group {
+            final_outbound: Some("block".into()),
+            ..via("denied", vec![first_id])
+        },
+        via("via", vec![first_id]),
+    ]);
     config.ensure_builtin_nodes();
     config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "block".into();
@@ -518,11 +516,9 @@ async fn check_routed_udp_health() {
             ..Default::default()
         },
     ];
-    let mut config = Config {
-        nodes: vec![first, second, middle, land, chain],
-        groups,
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first, second, middle, land, chain]);
+    config.extend_groups(groups);
     config.ensure_builtin_nodes();
     config.global_mut().dial_mode = "ip".into();
     config.global_mut().nfqueue_enable = false;

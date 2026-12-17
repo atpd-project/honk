@@ -1,25 +1,42 @@
 use honk_config::Config;
 
 fn normalize_reload_metadata(current: &Config, candidate: &mut Config) {
-    for (node, current) in candidate.nodes.iter_mut().zip(&current.nodes) {
+    for (node, current) in candidate.nodes_mut().zip(current.nodes()) {
         node.created_at = current.created_at;
         node.updated_at = current.updated_at;
     }
+    let current_groups: Vec<&honk_config::group::Group> = current.groups().collect();
+    let group_positions: Vec<usize> = candidate
+        .outbounds
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, item)| item.as_group().map(|_| pos))
+        .collect();
     // ponytail: quadratic matching is bounded by MAX_USER_GROUPS; index only if reload profiles justify it.
-    for index in (0..candidate.groups.len()).rev() {
-        let occurrence = candidate.groups[index + 1..]
+    for (g_idx, &pos) in group_positions.iter().enumerate().rev() {
+        let name = candidate.outbounds[pos]
+            .as_group()
+            .expect("group position")
+            .name
+            .clone();
+        let occurrence = group_positions[g_idx + 1..]
             .iter()
-            .filter(|later| later.name == candidate.groups[index].name)
+            .filter(|&&later_pos| {
+                candidate.outbounds[later_pos]
+                    .as_group()
+                    .is_some_and(|later| later.name == name)
+            })
             .count();
-        let group = &mut candidate.groups[index];
-        let Some(current) = current
-            .groups
+        let group = candidate.outbounds[pos]
+            .as_group_mut()
+            .expect("group position");
+        let Some(current) = current_groups
             .iter()
             .rev()
             .filter(|current| current.name == group.name)
             .nth(occurrence)
         else {
-            if current.groups.iter().any(|current| current.id == group.id) {
+            if current_groups.iter().any(|current| current.id == group.id) {
                 group.id = uuid::Uuid::new_v4();
             }
             continue;
@@ -77,8 +94,7 @@ pub(in crate::control) fn subscription_nodes_unchanged(
 ) -> bool {
     let existing = || {
         current
-            .nodes
-            .iter()
+            .nodes()
             .filter(|node| node.subscription_id == Some(subscription_id))
     };
     if existing().count() != candidate.len() {
@@ -109,10 +125,9 @@ pub(in crate::control) fn routing_state_reusable(current: &Config, candidate: &C
     current.routing == candidate.routing
         && current.global().dial_mode == candidate.global().dial_mode
         && current
-            .groups
-            .iter()
+            .groups()
             .map(|group| &group.name)
-            .eq(candidate.groups.iter().map(|group| &group.name))
+            .eq(candidate.groups().map(|group| &group.name))
 }
 
 #[cfg(test)]
@@ -157,27 +172,36 @@ mod tests {
     #[test]
     fn effective_config_ignores_only_runtime_metadata() {
         let mut current = Config::default();
-        current.nodes.push(honk_config::node::Node::default());
-        current.groups.push(honk_config::node::Group::default());
-        current.groups[0].name = "repeated".into();
-        let mut effective = current.groups[0].clone();
+        current.push_node(honk_config::node::Node::default());
+        let mut repeated = honk_config::node::Group::default();
+        repeated.name = "repeated".into();
+        let mut effective = repeated.clone();
         effective.id = uuid::Uuid::new_v4();
         effective.created_at += chrono::Duration::seconds(2);
-        current.groups.push(effective);
+        current.push_group(repeated);
+        current.push_group(effective);
         current
             .subscriptions
             .push(honk_config::subscription::Subscription::default());
         let mut candidate = current.clone();
-        candidate.nodes[0].created_at += chrono::Duration::seconds(1);
-        candidate.nodes[0].updated_at += chrono::Duration::seconds(1);
-        candidate.groups[0].id = uuid::Uuid::new_v4();
-        candidate.groups[0].created_at += chrono::Duration::seconds(1);
+        let cand_node = candidate.nodes_mut().next().unwrap();
+        cand_node.created_at += chrono::Duration::seconds(1);
+        cand_node.updated_at += chrono::Duration::seconds(1);
+        let cand_group = candidate.groups_mut().next().unwrap();
+        cand_group.id = uuid::Uuid::new_v4();
+        cand_group.created_at += chrono::Duration::seconds(1);
         candidate.subscriptions[0].created_at += chrono::Duration::seconds(1);
         candidate.subscriptions[0].last_updated = Some(chrono::Utc::now());
         candidate.subscriptions[0].node_count += 1;
         assert!(effective_config_unchanged(&current, &mut candidate));
 
-        candidate.nodes[0].shadowsocks_mut().unwrap().password = Some("changed".into());
+        candidate
+            .nodes_mut()
+            .next()
+            .unwrap()
+            .shadowsocks_mut()
+            .unwrap()
+            .password = Some("changed".into());
         assert!(!effective_config_unchanged(&current, &mut candidate));
     }
 }

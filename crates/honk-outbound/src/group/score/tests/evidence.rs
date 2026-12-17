@@ -278,8 +278,11 @@ fn parsed_score_policy_learns_without_a_feature_flag() {
         }"#,
     )
     .unwrap();
-    honk_config::resolve_group_filters(&mut config.groups, &config.nodes, &config.subscriptions);
-    let manager = super::super::super::GroupManager::new(&config.groups, &config.nodes);
+    let mut groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    honk_config::resolve_group_filters(&mut groups, &nodes, &config.subscriptions);
+    config.set_groups(groups);
+    let manager = super::super::super::GroupManager::new(&config.groups_vec(), &nodes);
     let context = context("example.com", IpVersion::V4);
 
     let first = manager.selection_plan_for_target("scored", &context);
@@ -295,7 +298,7 @@ fn parsed_score_policy_learns_without_a_feature_flag() {
             .entries[0]
             .node
             .id,
-        config.nodes[1].id
+        nodes[1].id
     );
 }
 

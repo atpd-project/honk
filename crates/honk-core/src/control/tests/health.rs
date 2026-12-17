@@ -69,15 +69,16 @@ async fn raw_health_only_skips_virtual_chains() {
         }"#,
     )
     .unwrap();
-    for node in &mut config.nodes[..2] {
+    for node in config.nodes_mut().take(2) {
         node.address.clear();
         node.id = node.derive_id();
     }
-    let via = Node::chain_from_nodes("via", &[&config.nodes[0], &config.nodes[1]]).unwrap();
+    let first_two: Vec<_> = config.nodes().take(2).cloned().collect();
+    let via = Node::chain_from_nodes("via", &[&first_two[0], &first_two[1]]).unwrap();
     let chain_id = via.id;
-    config.nodes.push(via);
+    config.push_node(via);
     config.validate_assembled().unwrap();
-    assert!(config.nodes.iter().all(|node| node.address.is_empty()));
+    assert!(config.nodes().all(|node| node.address.is_empty()));
 
     for check_url in [None, Some("")] {
         let alive = Arc::new(AliveDialerSet::new());
@@ -115,7 +116,7 @@ async fn raw_health_only_skips_virtual_chains() {
                     .get_probe_history(chain_id, ProbeDomain::Tcp, family)
                     .is_empty()
             );
-            for node in &config.nodes[..2] {
+            for node in config.nodes().take(2) {
                 let history = alive.get_probe_history(node.id, ProbeDomain::Tcp, family);
                 assert_eq!(history.len(), 1, "{} {family:?} {check_url:?}", node.name);
                 assert!(!history[0].success);
@@ -343,7 +344,7 @@ async fn c28_udp_reload_preserves_the_configured_probe_target() {
         let mut config = Config::default();
         config.global_mut().nfqueue_enable = false;
         config.global_mut().udp_check_dns = Some(vec![old_raw.into()]);
-        config.nodes = vec![node.clone()];
+        config.set_nodes(vec![node.clone()]);
         let dns_probe = UdpDnsProbeTarget::new(
             config.global().effective_udp_check_dns().to_vec(),
             Some(resolver.clone()),
@@ -424,7 +425,7 @@ async fn udp_dns_target_recovers_after_capacity_refusal_and_pins_success() {
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
     config.global_mut().udp_check_dns = Some(vec!["resolver.example:5301".into()]);
-    config.nodes = vec![node.clone()];
+    config.set_nodes(vec![node.clone()]);
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
     let held = capacity.clone().acquire_owned().await.unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -496,7 +497,7 @@ async fn udp_dns_initialization_timeout_is_neutral_and_retryable() {
     let node = canonical_socks5("udp-resolver-timeout", "127.0.0.1", 9, None);
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
-    config.nodes = vec![node.clone()];
+    config.set_nodes(vec![node.clone()]);
     let calls = Arc::new(AtomicUsize::new(0));
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
     let resolver: crate::outbound::ResolveHook = {
@@ -558,7 +559,7 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
     let node = canonical_socks5("udp-shared-deadline", "127.0.0.1", 9, None);
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
-    config.nodes = vec![node.clone()];
+    config.set_nodes(vec![node.clone()]);
     let resolver: crate::outbound::ResolveHook = Arc::new(|_, port| {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -606,25 +607,18 @@ fn dae_urltest_config(tolerance_ms: u64) -> Config {
     })
     .to_string();
     let mut cfg = Config::from_json_str(&raw).expect("valid JSON URLTest fixture");
-    honk_config::resolve_group_filters(&mut cfg.groups, &cfg.nodes, &cfg.subscriptions);
+    let mut groups = cfg.groups_vec();
+    let nodes = cfg.nodes_vec();
+    honk_config::resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
     cfg
 }
 
 #[tokio::test]
 async fn c28_dae_tolerance_reload_changes_real_urltest_selection() {
     let config = dae_urltest_config(100);
-    let a_id = config
-        .nodes
-        .iter()
-        .find(|node| node.name == "a")
-        .unwrap()
-        .id;
-    let b_id = config
-        .nodes
-        .iter()
-        .find(|node| node.name == "b")
-        .unwrap()
-        .id;
+    let a_id = config.nodes().find(|node| node.name == "a").unwrap().id;
+    let b_id = config.nodes().find(|node| node.name == "b").unwrap().id;
     let cp = control_plane(config);
     let alive = cp.alive_set();
     // Establish the incumbent through the real URLTest policy before the
@@ -728,9 +722,10 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
     );
     let chain = Node::chain_from_nodes("configured", &[&sibling, &land]).unwrap();
     let configured_id = chain.id;
-    let mut config = Config {
-        nodes: vec![front.clone(), sibling.clone(), land.clone(), chain],
-        groups: [
+    let mut config = Config::default();
+    config.set_nodes(vec![front.clone(), sibling.clone(), land.clone(), chain]);
+    config.set_groups(
+        [
             ("g", front.id, Some(land.name.clone())),
             ("sibling", sibling.id, Some(land.name.clone())),
             ("bare-exit", land.id, None),
@@ -743,8 +738,7 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
             ..Default::default()
         })
         .into(),
-        ..Default::default()
-    };
+    );
     config.ensure_builtin_nodes();
     config.global_mut().nfqueue_enable = false;
     config.global_mut().dial_mode = "ip".into();
@@ -1057,11 +1051,11 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
         config.global_mut().nfqueue_enable = false;
         config.ensure_builtin_nodes();
         for node in sel_nodes.iter().chain(auto_nodes.iter()) {
-            if !config.nodes.iter().any(|existing| existing.id == node.id) {
-                config.nodes.push((*node).clone());
+            if !config.nodes().any(|existing| existing.id == node.id) {
+                config.push_node((*node).clone());
             }
         }
-        config.groups = vec![
+        config.set_groups(vec![
             Group {
                 name: "proxy".into(),
                 policy: GroupPolicy::Selector,
@@ -1076,7 +1070,7 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
                 idle_timeout,
                 ..Default::default()
             },
-        ];
+        ]);
         config
     };
 
@@ -1192,7 +1186,7 @@ async fn control_plane_selector_isolates_unselected_members_and_registers_recove
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
-    config.nodes.extend([
+    config.extend_nodes([
         sel_a.clone(),
         sel_b.clone(),
         hk_tcp_only.clone(),
@@ -1200,7 +1194,7 @@ async fn control_plane_selector_isolates_unselected_members_and_registers_recove
         jp1.clone(),
         p_direct.clone(),
     ]);
-    config.groups = vec![
+    config.set_groups(vec![
         Group {
             name: "proxy".into(),
             policy: GroupPolicy::Selector,
@@ -1230,7 +1224,7 @@ async fn control_plane_selector_isolates_unselected_members_and_registers_recove
             groups: vec!["auto_jp".into()],
             ..Default::default()
         },
-    ];
+    ]);
 
     // Verify idle_group_registrations directly: direct-only members + Selector kind +
     // datapath-parity TCP/UDP recovery sets (builtins & TCP-only excluded appropriately).
@@ -1333,8 +1327,8 @@ async fn control_plane_custom_url_selection_under_group_manager_read_does_not_de
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
-    config.nodes.extend([n1.clone(), n2.clone()]);
-    config.groups = vec![
+    config.extend_nodes([n1.clone(), n2.clone()]);
+    config.set_groups(vec![
         Group {
             name: "custom_auto".into(),
             policy: GroupPolicy::URLTest,
@@ -1349,7 +1343,7 @@ async fn control_plane_custom_url_selection_under_group_manager_read_does_not_de
             nodes: vec![n2.id],
             ..Default::default()
         },
-    ];
+    ]);
 
     let plane = control_plane(config);
     let gm_cell = plane.group_manager().clone();
@@ -1388,13 +1382,13 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
     let mut config = Config::default();
     config.global_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
-    config.nodes.extend([a1.clone(), a2.clone()]);
-    config.groups = vec![Group {
+    config.extend_nodes([a1.clone(), a2.clone()]);
+    config.set_groups(vec![Group {
         name: "auto".into(),
         policy: GroupPolicy::Score,
         nodes: vec![a1.id, a2.id],
         ..Default::default()
-    }];
+    }]);
 
     let plane = control_plane(config.clone());
     // Establish a reload-compiled DNS forwarder policy_id so the next identical

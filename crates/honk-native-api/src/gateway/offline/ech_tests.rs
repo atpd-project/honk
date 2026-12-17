@@ -17,9 +17,12 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
         }),
     );
     let ech = temp.path().join("private.ech");
-    let tls = loaded.config.nodes[0].tls_mut().unwrap();
-    tls.ech_config_path = Some(ech.to_string_lossy().into_owned());
-    loaded.config.nodes[0].id = loaded.config.nodes[0].derive_id();
+    {
+        let node = loaded.config.nodes_mut().next().unwrap();
+        let tls = node.tls_mut().unwrap();
+        tls.ech_config_path = Some(ech.to_string_lossy().into_owned());
+        node.id = node.derive_id();
+    }
     let active = loaded.config.clone();
     assert_eq!(
         admit(loaded.clone(), &active)
@@ -54,8 +57,11 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
             .unwrap()
     );
     fs::remove_file(&ech).unwrap();
-    loaded.config.nodes[0].tls_mut().unwrap().ech_config = Some(valid_ech.into());
-    loaded.config.nodes[0].id = loaded.config.nodes[0].derive_id();
+    {
+        let node = loaded.config.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().ech_config = Some(valid_ech.into());
+        node.id = node.derive_id();
+    }
     let admitted = admit(loaded, &active).unwrap();
     assert!(admitted.dependencies.is_empty());
     assert!(
@@ -96,13 +102,13 @@ fn quic_node_with_tls_false_enforces_ech_path_authorization_and_recapture() {
     hy2.quic.tls.enabled = false;
     hy2.quic.tls.ech_config_path = Some(ech.to_string_lossy().into_owned());
     quic_node.id = quic_node.derive_id();
-    loaded.config.nodes.push(quic_node.clone());
+    loaded.config.push_node(quic_node.clone());
 
     let error = admit(loaded.clone(), &active).err().unwrap();
     assert_eq!(error.diagnostic.code, "offline-dependency-denied");
     assert!(!error.to_string().contains("private.ech"));
 
-    active.nodes.push(quic_node);
+    active.push_node(quic_node);
     let admitted = admit(loaded, &active).unwrap();
     assert_eq!(admitted.dependencies.len(), 1);
     assert_eq!(
@@ -150,7 +156,7 @@ fn reality_nodes_skip_unused_ech_path_capture_regardless_of_tls_flag() {
         vless.tls.reality_public_key = Some("jHkr1EmJCyQxjU0HXJlNblVdXB4Z7yODHJhgJ5lqmzc".into());
         vless.tls.ech_config_path = Some(ech.to_string_lossy().into_owned());
         reality_node.id = reality_node.derive_id();
-        loaded.config.nodes.push(reality_node);
+        loaded.config.push_node(reality_node);
 
         let admitted = admit(loaded, &active).unwrap();
         assert!(
@@ -199,8 +205,11 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
                 ]
             }),
         );
-        loaded.config.nodes[0].tls_mut().unwrap().ech_config_path = Some(secret_path.clone());
-        loaded.config.nodes[0].id = loaded.config.nodes[0].derive_id();
+        {
+            let node = loaded.config.nodes_mut().next().unwrap();
+            node.tls_mut().unwrap().ech_config_path = Some(secret_path.clone());
+            node.id = node.derive_id();
+        }
         loaded
     };
     let hosts_candidate = || {
@@ -229,7 +238,7 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
         vless.tls.reality_public_key = Some("jHkr1EmJCyQxjU0HXJlNblVdXB4Z7yODHJhgJ5lqmzc".into());
         vless.tls.ech_config_path = Some(secret_path.clone());
         reality.id = reality.derive_id();
-        active.nodes.push(reality);
+        active.push_node(reality);
 
         assert_eq!(
             admit(tls_candidate(), &active)
@@ -252,9 +261,12 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
     }
 
     let mut active = tls_candidate().config;
-    active.nodes[0].tls_mut().unwrap().ech_config =
-        Some(honk_core::test_support::VALID_ECH_CONFIG_B64.into());
-    active.nodes[0].id = active.nodes[0].derive_id();
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().ech_config =
+            Some(honk_core::test_support::VALID_ECH_CONFIG_B64.into());
+        node.id = node.derive_id();
+    }
 
     assert_eq!(
         admit(tls_candidate(), &active)
@@ -273,7 +285,10 @@ fn unused_active_ech_paths_do_not_authorize_external_reads() {
         "offline-dependency-denied"
     );
 
-    active.nodes[0].tls_mut().unwrap().ech_config = None;
-    active.nodes[0].id = active.nodes[0].derive_id();
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().ech_config = None;
+        node.id = node.derive_id();
+    }
     assert!(admit(tls_candidate(), &active).is_ok());
 }

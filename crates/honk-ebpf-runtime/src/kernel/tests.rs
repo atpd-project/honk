@@ -477,7 +477,7 @@ fn large_policy_fixture(
         .to_string(),
     )
     .unwrap();
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "proxy".into(),
         ..Default::default()
     });

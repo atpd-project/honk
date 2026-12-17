@@ -145,7 +145,7 @@ pub(super) fn resolve_outbound_plan_for_target(
     #[cfg(feature = "native-api")]
     if match constraint {
         OutboundConstraint::Unavailable => true,
-        OutboundConstraint::Node(id) => !config.nodes.iter().any(|node| node.id == id),
+        OutboundConstraint::Node(id) => !config.nodes().any(|node| node.id == id),
         OutboundConstraint::Any | OutboundConstraint::Group => false,
     } {
         return ResolvedScorePlan {
@@ -175,7 +175,7 @@ pub(super) fn resolve_outbound_plan_for_target(
             observation: None,
         };
     }
-    if let Some(node) = config.nodes.iter().find(|node| match constraint {
+    if let Some(node) = config.nodes().find(|node| match constraint {
         OutboundConstraint::Any => node.name == outbound_name,
         OutboundConstraint::Group => false,
         #[cfg(feature = "native-api")]
@@ -225,11 +225,7 @@ pub(super) fn resolve_outbound_plan_for_target(
             observation: None,
         };
     }
-    if !config
-        .groups
-        .iter()
-        .any(|group| group.name == outbound_name)
-    {
+    if !config.groups().any(|group| group.name == outbound_name) {
         return ResolvedScorePlan {
             mode: honk_outbound::group::SelectionPlanMode::Authoritative,
             targets: vec![OwnedTarget::node(Config::builtin_direct_node())],

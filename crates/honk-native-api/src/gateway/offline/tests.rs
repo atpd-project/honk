@@ -97,13 +97,7 @@ fn offline_admission_does_not_create_runtime_state_or_connect() {
     let active = loaded.config.clone();
     let sources = loaded.sources.clone();
     let admitted = admit(loaded.clone(), &active).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "direct")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "direct"));
     assert!(admitted.dependencies.is_empty());
     assert!(!temp.path().join("state").exists());
     loaded
@@ -539,13 +533,7 @@ fn cached_subscriptions_remain_inside_source_budgets() {
         max_bytes: loaded.sources[0].content.len() + body.len(),
     };
     let admitted = admit_with_limits(loaded.clone(), &loaded.config, exact).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admitted.dependencies,
         admitted
@@ -688,14 +676,19 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     };
     loaded.config.subscriptions.push(subscription.clone());
     let mut active = loaded.config.clone();
-    active.nodes = parse_subscription_content_with_diagnostics(
-        &subscription,
-        "trojan://password@127.0.0.1:443#active",
-        &mut Vec::new(),
-    )
-    .unwrap();
-    active.nodes[0].tls_mut().unwrap().pin_sha256 = Some("invalid-pin".into());
-    active.nodes[0].id = active.nodes[0].derive_id();
+    active.set_nodes(
+        parse_subscription_content_with_diagnostics(
+            &subscription,
+            "trojan://password@127.0.0.1:443#active",
+            &mut Vec::new(),
+        )
+        .unwrap(),
+    );
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = Some("invalid-pin".into());
+        node.id = node.derive_id();
+    }
     loaded.config.subscriptions[0].id = uuid::Uuid::new_v4();
     let cache = cache_body(
         Path::new(&active.global().data_dir),
@@ -703,13 +696,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
         "socks5://127.0.0.1:1080#cached",
     );
     let cached_only = admit(loaded.clone(), &loaded.config).unwrap();
-    assert!(
-        cached_only
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(cached_only.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admit(loaded.clone(), &active)
             .err()
@@ -718,23 +705,14 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
             .code,
         "invalid-tls-config"
     );
-    active.nodes[0].tls_mut().unwrap().pin_sha256 = None;
-    active.nodes[0].id = active.nodes[0].derive_id();
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = None;
+        node.id = node.derive_id();
+    }
     let admitted = admit(loaded.clone(), &active).unwrap();
-    assert!(
-        admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "active")
-    );
-    assert!(
-        !admitted
-            .config
-            .nodes
-            .iter()
-            .any(|node| node.name == "cached")
-    );
+    assert!(admitted.config.nodes().any(|node| node.name == "active"));
+    assert!(!admitted.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admitted.dependencies[0].path,
         Path::new(&active.global().data_dir).join(format!(
@@ -762,8 +740,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     assert!(admitted.dependencies.is_empty());
     let names: Vec<_> = admitted
         .config
-        .nodes
-        .iter()
+        .nodes()
         .map(|node| node.name.as_str())
         .collect();
     assert!(names.contains(&"active"));
@@ -793,17 +770,17 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
     const LIVE: &str = "socks5://127.0.0.1:1082#land";
     let _cache = cache_body(Path::new(&active.global().data_dir), &sub, CACHED);
     let cached = admit(loaded.clone(), &active).unwrap().config;
-    active
-        .nodes
-        .extend(parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap());
+    active.extend_nodes(
+        parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap(),
+    );
     let live = admit(loaded, &active).unwrap().config;
 
-    let cached_id = cached.groups[0].nodes[0];
-    let live_id = live.groups[0].nodes[0];
+    let cached_id = cached.groups().next().unwrap().nodes[0];
+    let live_id = live.groups().next().unwrap().nodes[0];
     assert_ne!(cached_id, live_id);
     for (config, via, body) in [(cached, cached_id, CACHED), (live, live_id, LIVE)] {
         let expected_land = honk_config::node::Node::from_share_link(body).unwrap().id;
-        let via = config.nodes.iter().find(|node| node.id == via).unwrap();
+        let via = config.nodes().find(|node| node.id == via).unwrap();
         assert_eq!(via.name, "via");
         assert_eq!(via.resolved_chain_hops().unwrap()[1], expected_land);
         config.validate_assembled().unwrap();

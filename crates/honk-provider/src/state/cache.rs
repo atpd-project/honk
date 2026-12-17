@@ -1002,12 +1002,11 @@ impl Live {
     pub fn of(config: &honk_config::Config) -> Self {
         Self {
             selector_groups: config
-                .groups
-                .iter()
+                .groups()
                 .filter(|group| group.policy == honk_config::group::GroupPolicy::Selector)
                 .map(|group| group.name.clone())
                 .collect(),
-            nodes: config.nodes.iter().map(|node| node.name.clone()).collect(),
+            nodes: config.nodes().map(|node| node.name.clone()).collect(),
         }
     }
 }

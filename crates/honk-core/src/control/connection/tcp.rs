@@ -85,7 +85,7 @@ impl ControlPlaneHandle {
                 .outbound
                 .checked_sub(OutboundIndex::UserBase as u8)
                 .filter(|_| handoff.outbound < OutboundIndex::MustRules as u8)
-                .and_then(|index| config.groups.get(index as usize))
+                .and_then(|index| config.groups().nth(index as usize))
                 .ok_or_else(|| anyhow::anyhow!("invalid terminal TCP DNS outbound"))?
                 .name
                 .clone()

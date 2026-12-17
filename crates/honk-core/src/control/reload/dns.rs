@@ -103,8 +103,8 @@ impl ControlPlane {
                 &config.dns.upstream,
                 dns_router.clone(),
                 Some(self.proxy_registry.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
+                config.nodes_vec(),
+                config.groups_vec(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
                     &config.global().bootstrap_resolver,
                 ),
@@ -192,10 +192,8 @@ mod tests {
         anytls.tls.ech_config_path = Some(ech_path.to_string_lossy().into_owned());
         node.id = node.derive_id();
 
-        let config = Config {
-            nodes: vec![node],
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node);
 
         let dns_router =
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());
@@ -225,10 +223,11 @@ mod tests {
         )
         .unwrap();
 
+        let config_nodes = config.nodes_vec();
         let source_registry = Arc::new(
-            honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes).unwrap(),
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(&config_nodes).unwrap(),
         );
-        let group_manager = Arc::new(GroupManager::new(&config.groups, &config.nodes));
+        let group_manager = Arc::new(GroupManager::new(&config.groups_vec(), &config_nodes));
         let hosts_snapshot = crate::dns::forwarder::HostsSourceSet::load(&config.dns)
             .unwrap()
             .parse()
@@ -331,9 +330,10 @@ mod tests {
             .build_dns_forwarder(
                 &config,
                 Arc::new(router),
-                Arc::new(GroupManager::new(&config.groups, &config.nodes)),
+                Arc::new(GroupManager::new(&config.groups_vec(), &config.nodes_vec())),
                 Arc::new(
-                    honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes).unwrap(),
+                    honk_outbound::runtime::OutboundRuntimeRegistry::build(&config.nodes_vec())
+                        .unwrap(),
                 ),
                 policy,
                 dns_router,

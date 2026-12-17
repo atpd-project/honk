@@ -5,6 +5,8 @@ use super::*;
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
 /// unit, as Tokio's own I/O does.
 impl Device for TunDevice {
+    const BATCH: usize = 32;
+
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let budget = ready!(tokio::task::coop::poll_proceed(cx));
         let read = ready!(self.inner.poll_recv(cx, buf));
@@ -17,6 +19,72 @@ impl Device for TunDevice {
         let sent = ready!(self.inner.poll_send(cx, packet));
         budget.made_progress();
         Poll::Ready(sent)
+    }
+
+    fn poll_recv_batch(
+        &self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        stride: usize,
+        lens: &mut [usize],
+    ) -> Poll<io::Result<usize>> {
+        if lens.is_empty() || stride == 0 {
+            return Poll::Ready(Ok(0));
+        }
+        let Some(first_slot) = buf.get_mut(..stride) else {
+            return Poll::Ready(Ok(0));
+        };
+        let budget = ready!(tokio::task::coop::poll_proceed(cx));
+        let first = match ready!(self.inner.poll_recv(cx, first_slot)) {
+            Ok(n) => n,
+            Err(err) => return Poll::Ready(Err(err)),
+        };
+        lens[0] = first;
+        let mut count = 1usize;
+        let max_slots = lens.len().min(buf.len() / stride);
+        while count < max_slots {
+            let start = count * stride;
+            let slot = &mut buf[start..start + stride];
+            match self.inner.try_recv(slot) {
+                Ok(n) => {
+                    lens[count] = n;
+                    count += 1;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        budget.made_progress();
+        Poll::Ready(Ok(count))
+    }
+
+    fn poll_send_batch(
+        &self,
+        cx: &mut Context<'_>,
+        packets: &[&[u8]],
+        failed: &mut usize,
+    ) -> Poll<usize> {
+        let Some(&first) = packets.first() else {
+            return Poll::Ready(0);
+        };
+        let budget = ready!(tokio::task::coop::poll_proceed(cx));
+        match ready!(self.inner.poll_send(cx, first)) {
+            Ok(_) => {}
+            Err(_) => *failed += 1,
+        }
+        let mut consumed = 1usize;
+        for &packet in packets.iter().skip(1) {
+            match self.inner.try_send(packet) {
+                Ok(_) => consumed += 1,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    *failed += 1;
+                    consumed += 1;
+                }
+            }
+        }
+        budget.made_progress();
+        Poll::Ready(consumed)
     }
 }
 

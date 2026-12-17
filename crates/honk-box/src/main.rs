@@ -36,7 +36,9 @@ mod userspace_entry {
 
     use anyhow::Context as _;
     use clap::Parser;
-    use honk_box::{WintunBridge, WintunConfig, collect_bypass_server_ips, lookup_process_name};
+    use honk_box::{
+        WindowsTunComponent, WindowsTunConfig, collect_bypass_server_ips, lookup_process_name,
+    };
     use honk_core::box_runtime::{
         BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
     };
@@ -216,15 +218,13 @@ mod userspace_entry {
         {
             box_rt.register_component(Arc::new(native_api));
         }
-        box_rt.start().await?;
-
-        let wintun_bridge = if cli.tun {
+        if cli.tun {
             let bypass_ips = if cli.auto_route {
                 collect_bypass_server_ips(&cfg).await
             } else {
                 Vec::new()
             };
-            let tun_cfg = WintunConfig {
+            let tun_cfg = WindowsTunConfig {
                 adapter_name: cli.tun_name,
                 ipv4_addr: cli.tun_ip,
                 dns_server: Some(cli.tun_dns),
@@ -232,10 +232,12 @@ mod userspace_entry {
                 bypass_ips,
                 ..Default::default()
             };
-            Some(WintunBridge::start(tun_cfg, Arc::clone(&router)).await?)
-        } else {
-            None
-        };
+            box_rt.register_component(Arc::new(WindowsTunComponent::new(
+                tun_cfg,
+                Arc::clone(&router),
+            )));
+        }
+        box_rt.start().await?;
 
         info!(
             inbounds = cfg.inbounds.len(),
@@ -272,9 +274,6 @@ mod userspace_entry {
         tokio::signal::ctrl_c().await?;
         info!("Shutting down honk-box...");
 
-        if let Some(tun) = wintun_bridge {
-            tun.shutdown().await;
-        }
         let _ = box_rt.close().await;
         Ok(())
     }

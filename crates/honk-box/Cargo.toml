@@ -41,6 +41,7 @@ mcp = ["honk-core/mcp"]
 dns-syslog = ["core", "honk-core/dns-syslog"]
 
 [dependencies]
+honk-adapter.workspace = true
 honk-api = { workspace = true, default-features = false, optional = true }
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
@@ -51,6 +52,7 @@ honk-router.workspace = true
 honk-tun.workspace = true
 
 anyhow.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 clap.workspace = true
 parking_lot.workspace = true

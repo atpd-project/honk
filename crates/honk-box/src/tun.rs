@@ -1,8 +1,9 @@
-//! Windows Wintun L3 TUN adapter powered by `honk-tun` + `honk-netstack`.
+//! Windows TUN L3 adapter powered by `honk-tun` + `honk-netstack`.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
+use honk_adapter::{Lifecycle, StartStage};
 use honk_inbound::InboundRouter;
 use honk_tun::TunRunner;
 use tokio_util::sync::CancellationToken;
@@ -11,9 +12,9 @@ use tokio_util::task::TaskTracker;
 #[cfg(windows)]
 use crate::dll::resolve_wintun_dll_path;
 
-/// Configuration for the Windows Wintun virtual adapter.
+/// Configuration for the Windows TUN virtual adapter (`honk-tun`).
 #[derive(Debug, Clone)]
-pub struct WintunConfig {
+pub struct WindowsTunConfig {
     pub adapter_name: String,
     pub ipv4_addr: Ipv4Addr,
     pub ipv4_prefix: u8,
@@ -23,16 +24,16 @@ pub struct WintunConfig {
     pub bypass_ips: Vec<Ipv4Addr>,
 }
 
-impl Default for WintunConfig {
+impl Default for WindowsTunConfig {
     fn default() -> Self {
         Self {
             adapter_name: "honk".to_owned(),
             ipv4_addr: Ipv4Addr::new(198, 18, 0, 1),
             ipv4_prefix: 24,
             dns_server: Some(Ipv4Addr::new(1, 1, 1, 1)),
-            // Match sing-tun / concord-tun's 9000-byte jumbo MTU on Windows Wintun:
+            // Match sing-tun / concord-tun's 9000-byte jumbo MTU on Windows TUN:
             // traffic terminates at the local userspace netstack before dialing real
-            // upstream sockets, cutting per-MB Wintun packets & checksums ~6x.
+            // upstream sockets, cutting per-MB TUN packets & checksums ~6x.
             mtu: 9000,
             auto_route: false,
             bypass_ips: Vec::new(),
@@ -40,18 +41,21 @@ impl Default for WintunConfig {
     }
 }
 
-pub struct WintunBridge {
+pub struct WindowsTunBridge {
     runner: TunRunner,
     stop: CancellationToken,
     _tracker: TaskTracker,
 }
 
-impl WintunBridge {
-    pub async fn start(cfg: WintunConfig, router: Arc<dyn InboundRouter>) -> anyhow::Result<Self> {
+impl WindowsTunBridge {
+    pub async fn start(
+        cfg: WindowsTunConfig,
+        router: Arc<dyn InboundRouter>,
+    ) -> anyhow::Result<Self> {
         #[cfg(not(windows))]
         {
             let _ = (cfg, router);
-            anyhow::bail!("Wintun TUN adapter is only available on Windows targets")
+            anyhow::bail!("Windows TUN adapter is only available on Windows targets")
         }
 
         #[cfg(windows)]
@@ -67,7 +71,7 @@ impl WintunBridge {
             let dll_path = resolve_wintun_dll_path()?;
             let addr_prefix =
                 Prefix::new(IpAddr::V4(cfg.ipv4_addr), cfg.ipv4_prefix).ok_or_else(|| {
-                    anyhow::anyhow!("invalid Wintun IPv4 prefix /{}", cfg.ipv4_prefix)
+                    anyhow::anyhow!("invalid Windows TUN IPv4 prefix /{}", cfg.ipv4_prefix)
                 })?;
             let route_exclude_address = cfg
                 .bypass_ips
@@ -111,7 +115,7 @@ impl WintunBridge {
                 device = %runner.device_name(),
                 mtu = opts.mtu,
                 auto_route = opts.auto_route,
-                "Windows Wintun bridge started via honk-tun"
+                "Windows TUN bridge started via honk-tun"
             );
 
             Ok(Self {
@@ -125,5 +129,46 @@ impl WintunBridge {
     pub async fn shutdown(self) {
         self.runner.stop().await;
         self.stop.cancel();
+    }
+}
+
+/// [`Lifecycle`] adapter registering the CLI `--tun` bridge into `BoxRuntime`.
+pub struct WindowsTunComponent {
+    cfg: WindowsTunConfig,
+    router: Arc<dyn InboundRouter>,
+    bridge: tokio::sync::Mutex<Option<WindowsTunBridge>>,
+}
+
+impl WindowsTunComponent {
+    pub fn new(cfg: WindowsTunConfig, router: Arc<dyn InboundRouter>) -> Self {
+        Self {
+            cfg,
+            router,
+            bridge: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Lifecycle for WindowsTunComponent {
+    fn name(&self) -> &str {
+        "windows-tun"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage == StartStage::Start {
+            let bridge =
+                WindowsTunBridge::start(self.cfg.clone(), Arc::clone(&self.router)).await?;
+            *self.bridge.lock().await = Some(bridge);
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        let bridge = self.bridge.lock().await.take();
+        if let Some(bridge) = bridge {
+            bridge.shutdown().await;
+        }
+        Ok(())
     }
 }

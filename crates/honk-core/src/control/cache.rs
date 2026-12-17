@@ -191,7 +191,10 @@ impl ControlPlane {
             warn!(%error, "state db startup prune failed");
         }
         if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip.clone() {
-            let store = crate::dns::fakeip::FakeIpStore::open(fakeip_cfg, Some(Arc::clone(&db)));
+            let store = crate::dns::fakeip::FakeIpStore::open(
+                fakeip_cfg,
+                Some(Arc::clone(&db) as Arc<dyn honk_adapter::DnsCacheStore>),
+            );
             self.dns_resolver.forwarder().set_fakeip_store(Some(store));
         } else if let Err(error) = db.flush_fakeip() {
             warn!(%error, "state db stale fakeip clear failed");

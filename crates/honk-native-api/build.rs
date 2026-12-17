@@ -121,6 +121,10 @@ fn embed_ui_assets(root: &std::path::Path, name: &str) -> BuildResult<()> {
         .and_then(|jobs| jobs.parse::<usize>().ok())
         .map_or(workers, |jobs| workers.min(jobs.max(1)));
     let encoded = std::thread::scope(|scope| {
+        #[allow(
+            clippy::needless_collect,
+            reason = "spawn all worker threads before joining"
+        )]
         let tasks: Vec<_> = files
             .chunks(files.len().div_ceil(workers))
             .map(|chunk| {

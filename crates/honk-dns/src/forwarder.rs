@@ -377,7 +377,7 @@ impl DnsForwarder {
 
     /// Return a clone of the underlying cache Arc.
     pub fn cache(&self) -> Arc<Mutex<DnsCache>> {
-        self.cache.clone()
+        Arc::clone(&self.cache)
     }
 
     pub async fn cache_service(&self) -> Arc<DnsCacheService> {

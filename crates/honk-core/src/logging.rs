@@ -43,7 +43,7 @@ macro_rules! warn_on_entry {
         }
     };
 }
-pub use warn_on_entry;
+pub(crate) use warn_on_entry;
 
 /// [`warn_on_entry!`] for a failure that repeats per query with no episode
 /// boundary: WARN at most once per 10 s per call site, DEBUG in between.
@@ -54,7 +54,7 @@ macro_rules! warn_throttled {
         $crate::logging::warn_on_entry!($crate::logging::warn_due(&LAST), $($arg)+)
     }};
 }
-pub use warn_throttled;
+pub(crate) use warn_throttled;
 
 /// Monotonic clock: a wall-clock step must not mute the alarm.
 pub fn warn_due(last: &parking_lot::Mutex<Option<std::time::Instant>>) -> bool {

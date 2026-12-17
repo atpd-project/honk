@@ -243,11 +243,12 @@ impl UserspaceRouter {
                     None
                 }
             });
-        let fakeip = cfg
-            .dns
-            .fakeip
-            .as_ref()
-            .map(|fakeip_cfg| FakeIpStore::open(fakeip_cfg.clone(), cache_db));
+        let fakeip = cfg.dns.fakeip.as_ref().map(|fakeip_cfg| {
+            FakeIpStore::open(
+                fakeip_cfg.clone(),
+                cache_db.map(|db| db as Arc<dyn honk_adapter::DnsCacheStore>),
+            )
+        });
         let initial_state = Arc::new(UserspaceState::build(cfg, &alive, &fakeip)?);
         let default_mode = cfg.experimental.clash_api.default_mode.as_str();
         let default_global = cfg.routing.default_outbound.as_str();

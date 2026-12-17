@@ -133,7 +133,9 @@ impl ControlPlane {
                     Some(existing) if existing.config() == fakeip_cfg => Some(existing),
                     _ => Some(crate::dns::fakeip::FakeIpStore::open(
                         fakeip_cfg.clone(),
-                        self.cache_db.clone(),
+                        self.cache_db
+                            .as_ref()
+                            .map(|db| Arc::clone(db) as Arc<dyn honk_adapter::DnsCacheStore>),
                     )),
                 }
             }

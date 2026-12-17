@@ -1733,7 +1733,7 @@ impl InboundConfig {
             return self.users.clone();
         }
         let cred = match self.kind {
-            InboundType::VLess => self.uuid.as_deref(),
+            InboundType::VLess | InboundType::Vmess => self.uuid.as_deref(),
             _ => self.password.as_deref(),
         };
         if let Some(c) = cred.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1761,7 +1761,7 @@ impl InboundConfig {
         if let Some(transport) = &self.transport {
             if !matches!(
                 self.kind,
-                InboundType::VLess | InboundType::Trojan | InboundType::SS
+                InboundType::VLess | InboundType::Vmess | InboundType::Trojan | InboundType::SS
             ) {
                 return Err(format!(
                     "inbound '{}': transport is only supported on vless/trojan/ss",

@@ -40,6 +40,8 @@ pub enum InboundType {
     TProxy,
     /// Fixed-port direct TCP/UDP forwarder inbound.
     Direct,
+    /// Cloudflare Tunnel (`cloudflared`) ingress inbound.
+    Cloudflared,
 }
 
 impl InboundType {
@@ -60,6 +62,7 @@ impl InboundType {
             "redirect" => Some(Self::Redirect),
             "tproxy" => Some(Self::TProxy),
             "direct" => Some(Self::Direct),
+            "cloudflared" => Some(Self::Cloudflared),
             _ => None,
         }
     }
@@ -81,6 +84,7 @@ impl InboundType {
             Self::Redirect => "redirect",
             Self::TProxy => "tproxy",
             Self::Direct => "direct",
+            Self::Cloudflared => "cloudflared",
         }
     }
 }
@@ -578,6 +582,41 @@ pub struct InboundConfig {
     pub zero_rtt_handshake: bool,
     /// TUIC heartbeat interval string (e.g. `"10s"`).
     pub heartbeat: Option<String>,
+    /// Cloudflare Tunnel base64 token (`cloudflared` inbound).
+    pub tunnel_token: Option<String>,
+}
+
+/// Decoded Cloudflare Tunnel token payload (`{"a": account_tag, "t": tunnel_id, "s": tunnel_secret}`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CloudflaredToken {
+    #[serde(rename = "a")]
+    pub account_tag: String,
+    #[serde(rename = "t")]
+    pub tunnel_id: String,
+    #[serde(rename = "s")]
+    pub tunnel_secret: String,
+}
+
+/// Decode and validate a base64-encoded Cloudflare Tunnel token (fail-closed).
+pub fn parse_cloudflared_token(raw: &str) -> Result<CloudflaredToken, String> {
+    use base64::Engine as _;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("cloudflared tunnel_token must not be empty".into());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|e| format!("invalid cloudflared tunnel_token base64: {e}"))?;
+    let token: CloudflaredToken = serde_json::from_slice(&decoded)
+        .map_err(|e| format!("invalid cloudflared tunnel_token JSON: {e}"))?;
+    if token.account_tag.trim().is_empty()
+        || token.tunnel_id.trim().is_empty()
+        || token.tunnel_secret.trim().is_empty()
+    {
+        return Err("cloudflared tunnel_token missing required 'a'/'t'/'s' fields".into());
+    }
+    Ok(token)
 }
 
 /// Hysteria2 QUIC UDP obfuscation settings.
@@ -785,6 +824,7 @@ impl Default for InboundConfig {
             congestion_control: None,
             zero_rtt_handshake: false,
             heartbeat: None,
+            tunnel_token: None,
         }
     }
 }
@@ -1190,6 +1230,17 @@ define_inbound_wire! {
     }
 }
 
+define_inbound_wire! {
+    struct CloudflaredInboundWire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_port: Option<u16>,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum InboundWire {
@@ -1223,6 +1274,8 @@ enum InboundWire {
     TProxy(TProxyInboundWire),
     #[serde(rename = "direct")]
     Direct(DirectInboundWire),
+    #[serde(rename = "cloudflared")]
+    Cloudflared(CloudflaredInboundWire),
 }
 
 fn is_true(v: &bool) -> bool {
@@ -1490,6 +1543,14 @@ impl Serialize for InboundConfig {
                 override_address: self.override_address.clone(),
                 override_port: self.override_port,
             }),
+            InboundType::Cloudflared => InboundWire::Cloudflared(CloudflaredInboundWire {
+                tag: self.name.clone(),
+                listen: (!self.listen.is_empty()).then(|| self.listen.clone()),
+                listen_port: None,
+                tunnel_token: self.tunnel_token.clone(),
+                override_address: self.override_address.clone(),
+                override_port: self.override_port,
+            }),
         };
         wire.serialize(serializer)
     }
@@ -1665,6 +1726,15 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.kind = InboundType::Direct;
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.network = w.network;
+                cfg.override_address = w.override_address;
+                cfg.override_port = w.override_port;
+                None
+            }
+            InboundWire::Cloudflared(w) => {
+                cfg.name = w.tag;
+                cfg.kind = InboundType::Cloudflared;
+                cfg.listen = resolve_listen(w.listen, w.listen_port)?;
+                cfg.tunnel_token = w.tunnel_token;
                 cfg.override_address = w.override_address;
                 cfg.override_port = w.override_port;
                 None
@@ -2206,6 +2276,20 @@ impl InboundConfig {
                             self.name, addr
                         ));
                     }
+                }
+                Ok(())
+            }
+            InboundType::Cloudflared => {
+                let token = self.tunnel_token.as_deref().ok_or_else(|| {
+                    format!("inbound '{}': cloudflared requires tunnel_token", self.name)
+                })?;
+                parse_cloudflared_token(token)
+                    .map_err(|e| format!("inbound '{}': {e}", self.name))?;
+                if self.override_port == Some(0) {
+                    return Err(format!(
+                        "inbound '{}': cloudflared override_port must be 1..=65535",
+                        self.name
+                    ));
                 }
                 Ok(())
             }

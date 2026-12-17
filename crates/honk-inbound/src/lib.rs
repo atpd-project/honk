@@ -3,6 +3,7 @@
 
 #[cfg(feature = "server-inbounds")]
 mod anytls;
+mod cloudflared;
 mod direct;
 #[cfg(feature = "server-inbounds")]
 mod hysteria2;
@@ -207,6 +208,9 @@ impl InboundServer {
                 }
                 InboundType::Direct => {
                     tasks.extend(direct::spawn(cfg, listen, router).await?);
+                }
+                InboundType::Cloudflared => {
+                    tasks.push(cloudflared::spawn(cfg, listen, router).await?);
                 }
             }
         }

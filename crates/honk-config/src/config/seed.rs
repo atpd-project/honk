@@ -738,7 +738,14 @@ impl<'de> Visitor<'de> for ServicesSeed {
                         .map_err(|e| A::Error::custom(format!("invalid system service: {e}")))?;
                     system_services.push(svc);
                 }
-                _ => {}
+                Some(other) => {
+                    return Err(A::Error::custom(format!("unknown service type '{other}'")));
+                }
+                None => {
+                    return Err(A::Error::custom(
+                        "service entry missing required 'type' field",
+                    ));
+                }
             }
         }
         Ok((native_api, mcp_service, system_services))

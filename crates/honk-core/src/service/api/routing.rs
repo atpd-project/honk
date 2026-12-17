@@ -124,6 +124,7 @@ impl TraceInput {
             inbound: None,
             inbound_type: None,
             auth_user: None,
+            ..Default::default()
         }
     }
 }

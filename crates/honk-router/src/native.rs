@@ -168,6 +168,9 @@ pub(super) fn condition_display(
             CompiledPredicate::Inbound(_) => ("inbound", &[("", field!(inbound))]),
             CompiledPredicate::InboundType(_) => ("inbound_type", &[("", field!(inbound_type))]),
             CompiledPredicate::AuthUser(_) => ("auth_user", &[("", field!(auth_user))]),
+            CompiledPredicate::UserId(_) => ("user_id", &[("", field!(user_id))]),
+            CompiledPredicate::AndroidUser(_) => ("android_user", &[("", field!(android_user))]),
+            CompiledPredicate::PackageName(_) => ("package_name", &[("", field!(package_name))]),
             CompiledPredicate::RuleSet { .. } => ("rule_set", &[("", field!(rule_set))]),
         };
         let mut display = String::new();

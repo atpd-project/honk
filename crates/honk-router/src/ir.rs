@@ -37,6 +37,12 @@ pub enum CompiledPredicate {
     InboundType(Vec<String>),
     /// Authenticated inbound user names (userspace inbound traffic only).
     AuthUser(Vec<String>),
+    /// Process numeric user IDs (`user_id` / `uid`).
+    UserId(Vec<u32>),
+    /// Android multi-user profile IDs (`android_user`, or `user_id / 100_000`).
+    AndroidUser(Vec<u32>),
+    /// Android application package names (`package_name`).
+    PackageName(Vec<String>),
     /// Native `sing-box` binary `.srs` rule-set matchers `(tag, compiled_srs)` plus
     /// `ip_cidr_match_source` modifier.
     RuleSet {

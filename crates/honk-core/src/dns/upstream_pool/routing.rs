@@ -343,6 +343,7 @@ impl UpstreamPool {
             inbound: None,
             inbound_type: None,
             auth_user: None,
+            ..Default::default()
         };
         let (outbound_name, evaluation_id) =
             if let Some(router) = self.traffic_router_snapshot.read().as_ref() {

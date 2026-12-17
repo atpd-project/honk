@@ -503,7 +503,7 @@ impl ControlPlane {
 
     /// Makes the engine record into `native`; runs before the engine serves traffic.
     #[cfg(feature = "native-api")]
-    pub(crate) async fn attach_observation(
+    pub async fn attach_observation(
         &mut self,
         native: Arc<crate::observe::Observation>,
         owner: Arc<dyn crate::observe::Owner>,

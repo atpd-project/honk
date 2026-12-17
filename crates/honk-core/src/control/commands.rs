@@ -15,7 +15,7 @@ impl ReloadOutcome {
         self.generation().is_some()
     }
 
-    pub(crate) fn generation(self) -> Option<u64> {
+    pub fn generation(self) -> Option<u64> {
         match self {
             Self::Rejected => None,
             Self::Noop { generation }

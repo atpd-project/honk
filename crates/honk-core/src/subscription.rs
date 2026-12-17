@@ -35,13 +35,14 @@ pub(crate) use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies
 #[cfg(not(unix))]
 pub(crate) fn prune_bodies(
     _state: &crate::state::StateDb,
-    _missing: &mut bool,
-) -> Result<usize, crate::state::StateError> {
-    Ok(0)
+    _previous: &mut std::collections::HashSet<String>,
+) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 #[cfg(all(test, feature = "native-api"))]
 pub(crate) use route::FetchFailure;
+#[cfg(unix)]
 pub(crate) use route::{failure_code, failure_stage};
 #[cfg(unix)]
 pub(crate) use supervisor::SubscriptionMergeReply;

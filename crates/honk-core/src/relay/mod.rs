@@ -24,7 +24,9 @@ mod vision;
 #[cfg(all(unix, test))]
 mod progress_tests;
 
-use self::drain::{CopyProgress, drain_idle};
+use self::drain::CopyProgress;
+#[cfg(unix)]
+use self::drain::drain_idle;
 use futures::FutureExt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

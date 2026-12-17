@@ -7,7 +7,7 @@ use std::sync::Arc;
 use honk_config::Config;
 use tracing::{debug, error, warn};
 
-use crate::{Cli, ConfigStore, degradations, state, subscription};
+use crate::{degradations, state, subscription};
 
 /// Opens the state db in file mode; db mode opened it with its revisions.
 /// Returns `(db, reset)`: `reset` asks for a corrupt, non-strict db to be
@@ -16,9 +16,9 @@ use crate::{Cli, ConfigStore, degradations, state, subscription};
 /// Unless the db is strict, a db that is unavailable, unsafe or locked by
 /// `admin reset` leaves honk running without persistence; a newer schema or a
 /// foreign file still refuses startup, because only that binary can use it.
-fn state_db_requirement(cli: &Cli, config: &Config) -> (bool, bool) {
-    let strict = cli.store == ConfigStore::Db || config.experimental.native_api.password_auth;
-    let needed = cli.store != ConfigStore::Db
+fn state_db_requirement(db_store: bool, config: &Config) -> (bool, bool) {
+    let strict = db_store || config.experimental.native_api.password_auth;
+    let needed = !db_store
         && (config.experimental.cache_file.stores_selections()
             || config.global.store_subscribe
             || config.experimental.native_api.enabled
@@ -56,12 +56,12 @@ fn open_state_db_inner(
 
 #[cfg(test)]
 pub(crate) fn open_state_db(
-    cli: &Cli,
+    db_store: bool,
     config: &Config,
     data_dir: &std::path::Path,
     degradations: &degradations::Degradations,
 ) -> anyhow::Result<(Option<Arc<state::StateDb>>, bool)> {
-    let (strict, needed) = state_db_requirement(cli, config);
+    let (strict, needed) = state_db_requirement(db_store, config);
     open_state_db_inner(strict, needed, data_dir, degradations)
 }
 
@@ -69,12 +69,12 @@ pub(crate) type StateDbOpenTask =
     std::thread::JoinHandle<anyhow::Result<(Option<Arc<state::StateDb>>, bool)>>;
 
 pub(crate) fn spawn_open_state_db(
-    cli: &Cli,
+    db_store: bool,
     config: &Config,
     data_dir: PathBuf,
     degradations: Arc<degradations::Degradations>,
 ) -> Option<StateDbOpenTask> {
-    let (strict, needed) = state_db_requirement(cli, config);
+    let (strict, needed) = state_db_requirement(db_store, config);
     if !needed {
         return None;
     }
@@ -353,13 +353,12 @@ mod state_claim_tests {
         let file = state_dir.join(crate::state::DB_FILE);
         std::fs::write(&file, vec![0x5a; 8192]).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let cli = crate::Cli::parse_from(["honk-core"]);
         let mut config = honk_config::Config::default();
         config.global.store_subscribe = true;
 
         let degradations = crate::degradations::Degradations::default();
         let (db, reset) =
-            super::open_state_db(&cli, &config, directory.path(), &degradations).unwrap();
+            super::open_state_db(false, &config, directory.path(), &degradations).unwrap();
         assert!(db.is_none() && reset);
         let claimed = super::claim_state(
             db,

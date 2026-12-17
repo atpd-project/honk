@@ -120,10 +120,11 @@ pub const TARGET: &str = env!("HONK_TARGET");
 pub use platform::configure_process_environment;
 
 use honk_config::Config;
-use honk_config::diagnostic::{
-    DetailedDiagnostic, DiagnosticSources, SettingPath, finish_attempt, report_detailed_diagnostics,
-};
-use honk_config::error::{DetailedConfigError, ErrorCategory};
+use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
+use honk_config::error::DetailedConfigError;
+use configuration::load_operator_config;
+#[cfg(feature = "native-api")]
+pub(crate) use configuration::{admit_operator_config, load_operator_config_captured};
 use logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi, console_log_layer,
     resolved_log_file_path,
@@ -253,85 +254,6 @@ fn startup_clash_mode(
         .filter(|mode| known(mode))
         .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
         .unwrap_or_else(|| "Rule".to_owned())
-}
-
-fn load_operator_config(
-    path: &str,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<Config, DetailedConfigError> {
-    let start = diagnostics.len();
-    // The file loader already owns parse failures; only validation finishes here.
-    let config = Config::from_file_with_detailed_diagnostics(path, diagnostics)?;
-    let source = diagnostics.get(start).map_or_else(
-        || DiagnosticSources::new(Some(path.into())).root(),
-        |diagnostic| diagnostic.source.sources().root(),
-    );
-    admit_operator_config(config, source, diagnostics)
-}
-
-fn admit_operator_config(
-    config: Config,
-    source: honk_config::diagnostic::SourceRef,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<Config, DetailedConfigError> {
-    config.append_diagnostics(source.clone(), diagnostics);
-    let result = config.validate_detailed().and_then(|()| {
-        subscription::validate_subscription_ids(&config.subscriptions).map_err(|_| {
-            DetailedConfigError::new(
-                ErrorCategory::Validation,
-                "invalid-subscription-id",
-                source.clone(),
-                SettingPath::new("subscriptions").field("id"),
-                "subscription IDs must be non-nil and unique",
-            )
-        })
-    });
-    let result = result.map_err(|mut error| {
-        error.diagnostic.source = source;
-        error
-    });
-    finish_attempt(result.map(|()| config), diagnostics)
-}
-
-#[cfg(feature = "native-api")]
-fn load_operator_config_captured(
-    path: &std::path::Path,
-    diagnostics: &mut Vec<DetailedDiagnostic>,
-) -> Result<(Config, Option<configuration::SourceUpdate>), DetailedConfigError> {
-    if !path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-    {
-        return load_operator_config(path.to_str().unwrap_or(""), diagnostics)
-            .map(|config| (config, None));
-    }
-    let start = diagnostics.len();
-    let loaded = match Config::from_json_file_with_sources(
-        path,
-        &std::collections::HashMap::new(),
-        honk_config::sources::SourceLimits::default(),
-        diagnostics,
-    ) {
-        Ok(loaded) => loaded,
-        Err(captured_error) => {
-            diagnostics.truncate(start);
-            let config = load_operator_config(path.to_str().unwrap_or(""), diagnostics)?;
-            if config.experimental.native_api.config_write {
-                return Err(captured_error);
-            }
-            return Ok((config, None));
-        }
-    };
-    let source = loaded.sources[0].source.clone();
-    let config = admit_operator_config(loaded.config, source, diagnostics)?;
-    Ok((
-        config,
-        Some(configuration::SourceUpdate {
-            sources: loaded.sources,
-            dependencies: Vec::new(),
-            geo_sources: None,
-        }),
-    ))
 }
 
 fn report_startup_failure(diagnostics: &[DetailedDiagnostic]) {
@@ -745,7 +667,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let db_store_state: Option<Arc<state::StateDb>> = None;
     let state_db_task = if db_store_state.is_none() {
         spawn_open_state_db(
-            &cli,
+            cli.store == ConfigStore::Db,
             &config,
             honk_config::paths::data_dir().to_path_buf(),
             Arc::clone(&degradations),

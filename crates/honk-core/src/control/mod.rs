@@ -45,6 +45,7 @@ pub mod tcp_sniff;
 mod udp_dial;
 pub mod udp_endpoint;
 mod udp_ingress;
+pub mod ui_download;
 pub(crate) mod vpn_ready;
 use crate::connection_tracker::ConnectionTracker;
 use crate::control::packet_sniffer::PacketSnifferPool;
@@ -243,7 +244,7 @@ pub struct ControlPlane {
     subscriptions: Option<crate::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash-api")]
-    ui_download: Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>>,
+    ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
     #[cfg(feature = "clash-api")]
     clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
@@ -451,7 +452,7 @@ impl ControlPlane {
     #[cfg(feature = "clash-api")]
     pub fn ui_download_handle(
         &self,
-    ) -> Arc<tokio::sync::Mutex<Option<crate::clash_api::ui::UiDownloadTask>>> {
+    ) -> Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>> {
         Arc::clone(&self.ui_download)
     }
 

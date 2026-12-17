@@ -76,42 +76,7 @@ pub struct UiDownloadContext {
     pub runtime_registry: SharedRuntimeRegistry,
 }
 
-/// Owns the one startup download; stopping never schedules a retry.
-#[must_use = "retain the UI download owner and call stop_and_join before teardown"]
-pub struct UiDownloadTask {
-    stop: watch::Sender<bool>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl UiDownloadTask {
-    pub(crate) async fn stop_and_join(&mut self) -> anyhow::Result<()> {
-        self.stop.send_replace(true);
-        if let Some(handle) = self.handle.as_mut() {
-            // Await in place: a caller's deadline must not lose the extraction join.
-            let result = handle.await;
-            self.handle = None;
-            result.map_err(|error| anyhow::anyhow!("external UI download task failed: {error}"))?;
-        }
-        Ok(())
-    }
-
-    #[cfg(all(test, feature = "native-api"))]
-    pub(crate) fn from_handle(handle: JoinHandle<()>) -> Self {
-        Self {
-            stop: watch::channel(false).0,
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Drop for UiDownloadTask {
-    fn drop(&mut self) {
-        self.stop.send_replace(true);
-        if self.handle.is_some() {
-            tracing::error!("external UI download owner dropped without stop_and_join");
-        }
-    }
-}
+pub use crate::control::ui_download::UiDownloadTask;
 
 impl UiDownloadContext {
     fn outbounds(&self) -> Outbounds<'_> {
@@ -135,10 +100,7 @@ pub(crate) fn spawn_ui_download_if_needed(ctx: UiDownloadContext) -> UiDownloadT
             Err(e) => tracing::warn!("download external ui error: {:#}", e),
         }
     });
-    UiDownloadTask {
-        stop,
-        handle: Some(handle),
-    }
+    UiDownloadTask::new(stop, handle)
 }
 
 async fn download_stopped(stop: &mut Option<watch::Receiver<bool>>) {

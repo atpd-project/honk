@@ -246,7 +246,6 @@ fn the_log_file_rotates_into_one_private_copy() {
 fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let cli = Cli::parse_from(["honk-core"]);
     let mut config = honk_config::Config::default();
     config.experimental.cache_file.enabled = Some(true);
 
@@ -262,7 +261,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     };
     let degradations = crate::degradations::Degradations::default();
     let (db, reset) =
-        super::open_state_db(&cli, &config, unsafe_dir.path(), &degradations).unwrap();
+        super::open_state_db(false, &config, unsafe_dir.path(), &degradations).unwrap();
     assert!(db.is_none() && !reset);
     assert_eq!(reason(&degradations), Some("unsafe"));
     let entry = degradations.snapshot().pop().unwrap();
@@ -277,7 +276,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     .unwrap();
     let degradations = crate::degradations::Degradations::default();
     let (db, reset) =
-        super::open_state_db(&cli, &config, locked_dir.path(), &degradations).unwrap();
+        super::open_state_db(false, &config, locked_dir.path(), &degradations).unwrap();
     assert!(db.is_none() && !reset);
     assert_eq!(reason(&degradations), Some("locked"));
     drop(held);
@@ -285,7 +284,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     // Password mode makes the db strict: the same unsafe directory refuses startup.
     config.experimental.native_api.password_auth = true;
     assert!(
-        super::open_state_db(&cli, &config, unsafe_dir.path(), &Default::default()).is_err()
+        super::open_state_db(false, &config, unsafe_dir.path(), &Default::default()).is_err()
     );
 
     // A newer schema refuses startup either way.
@@ -305,7 +304,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     ))
     .unwrap();
     assert!(
-        super::open_state_db(&cli, &config, newer_dir.path(), &Default::default()).is_err()
+        super::open_state_db(false, &config, newer_dir.path(), &Default::default()).is_err()
     );
 }
 

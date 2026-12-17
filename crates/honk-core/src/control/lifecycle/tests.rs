@@ -452,11 +452,11 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
 async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
     let mut plane = mock_plane(crate::ebpf::mock::MockEbpfBackend::new()).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
-    *plane.ui_download.lock().await = Some(crate::clash_api::ui::UiDownloadTask::from_handle(
-        tokio::spawn(async move {
+    *plane.ui_download.lock().await = Some(
+        crate::control::ui_download::UiDownloadTask::from_handle(tokio::spawn(async move {
             let _ = parked.await;
-        }),
-    ));
+        })),
+    );
     let slot = Arc::clone(&plane.ui_download);
     let shutdown = plane.shutdown_runtime(None, None);
     tokio::pin!(shutdown);

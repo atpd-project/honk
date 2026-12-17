@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use boring::aead::{AeadCtx, Algorithm};
@@ -14,14 +17,58 @@ use md5::{Digest, Md5};
 use parking_lot::Mutex;
 use rand::RngExt;
 use sha1::Sha1;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
+use crate::ss_managed::ManagedShadowsocksHandle;
 use crate::ss2022::{self, CHUNK_HDR, ChunkSource, increment_nonce};
 use crate::{InboundMeta, InboundRouter, TargetAddr};
+
+struct CountingWriter<W> {
+    inner: W,
+    bytes: Arc<AtomicU64>,
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for CountingWriter<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let res = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = &res {
+            self.bytes.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+        res
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let res = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(n)) = &res {
+            self.bytes.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+        res
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 const MAX_CHUNK: usize = 0x3FFF;
 const TAG_LEN: usize = ss2022::TAG_LEN;
@@ -89,15 +136,18 @@ pub async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
-    if cfg.managed {
+    let managed_handle = if cfg.managed {
         let initial: Vec<(String, String)> = cfg
             .effective_users()
             .into_iter()
             .map(|u| (u.name, u.credential))
             .collect();
-        let handle = Arc::new(crate::ss_managed::ManagedShadowsocksHandle::new(initial));
-        crate::ss_managed::managed_registry().register(cfg.name.clone(), handle);
-    }
+        let handle = Arc::new(ManagedShadowsocksHandle::new(initial));
+        crate::ss_managed::managed_registry().register(cfg.name.clone(), Arc::clone(&handle));
+        Some(handle)
+    } else {
+        None
+    };
     let password = cfg
         .password
         .as_deref()
@@ -112,6 +162,7 @@ pub async fn spawn(
     let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_name = cfg.name.clone();
     let tcp_key = Arc::clone(&master_key);
+    let tcp_managed = managed_handle.clone();
     let tcp_router = Arc::clone(&router);
     tasks.push(tokio::spawn(async move {
         loop {
@@ -121,12 +172,22 @@ pub async fn spawn(
             let _ = stream.set_nodelay(true);
             let name = tcp_name.clone();
             let key = Arc::clone(&tcp_key);
+            let managed = tcp_managed.clone();
             let router = Arc::clone(&tcp_router);
             let server_transport = server_transport.clone();
             tokio::spawn(async move {
                 if matches!(server_transport, crate::transport::ServerTransport::Raw) {
-                    if let Err(err) =
-                        handle_tcp(stream, src_addr, &name, kind, &key, mux_enabled, router).await
+                    if let Err(err) = handle_tcp(
+                        stream,
+                        src_addr,
+                        &name,
+                        kind,
+                        &key,
+                        managed,
+                        mux_enabled,
+                        router,
+                    )
+                    .await
                     {
                         debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
                     }
@@ -135,12 +196,21 @@ pub async fn spawn(
                 let handler_name = name.clone();
                 let handler: crate::transport::StreamHandler = Arc::new(move |logical| {
                     let key = Arc::clone(&key);
+                    let managed = managed.clone();
                     let router = Arc::clone(&router);
                     let name = handler_name.clone();
                     Box::pin(async move {
-                        if let Err(err) =
-                            handle_tcp(logical, src_addr, &name, kind, &key, mux_enabled, router)
-                                .await
+                        if let Err(err) = handle_tcp(
+                            logical,
+                            src_addr,
+                            &name,
+                            kind,
+                            &key,
+                            managed,
+                            mux_enabled,
+                            router,
+                        )
+                        .await
                         {
                             debug!(inbound = %name, %src_addr, error = %err, "SS TCP inbound error");
                         }
@@ -158,7 +228,15 @@ pub async fn spawn(
         let udp_socket = Arc::new(UdpSocket::bind(listen).await?);
         let udp_name = cfg.name.clone();
         tasks.push(tokio::spawn(async move {
-            run_udp(udp_socket, udp_name, kind, master_key, router).await;
+            run_udp(
+                udp_socket,
+                udp_name,
+                kind,
+                master_key,
+                managed_handle,
+                router,
+            )
+            .await;
         }));
     }
 
@@ -196,12 +274,14 @@ async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_tcp<S>(
     mut stream: S,
     src_addr: SocketAddr,
     name: &str,
     kind: CipherKind,
     master_key: &[u8],
+    managed: Option<Arc<ManagedShadowsocksHandle>>,
     mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
@@ -211,27 +291,81 @@ where
     let key_len = kind.key_len();
     let mut rx_salt = [0u8; 32];
     stream.read_exact(&mut rx_salt[..key_len]).await?;
-    let mut rx_subkey = [0u8; 32];
-    derive_subkey(master_key, &rx_salt[..key_len], &mut rx_subkey[..key_len]);
-    let rx_ctx = kind.new_ctx(&rx_subkey[..key_len])?;
     let mut rx_nonce = [0u8; NONCE_LEN];
-
     let mut first_plain = Vec::with_capacity(2048);
-    if !read_aead_chunk(&mut stream, &rx_ctx, &mut rx_nonce, &mut first_plain).await? {
-        return Ok(());
-    }
+
+    let (rx_ctx, active_master_key, auth_user) = if let Some(ref handle) = managed {
+        let mut len_buf = [0u8; 2 + TAG_LEN];
+        match stream.read_exact(&mut len_buf).await {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(err) => return Err(err),
+        }
+        let mut matched = None;
+        for (user_name, user_pw) in handle.users() {
+            let mk = evp_bytes_to_key(&user_pw, key_len);
+            let mut sub = [0u8; 32];
+            derive_subkey(&mk, &rx_salt[..key_len], &mut sub[..key_len]);
+            let Ok(ctx) = kind.new_ctx(&sub[..key_len]) else {
+                continue;
+            };
+            let mut probe = len_buf;
+            let (len_ct, len_tag) = probe.split_at_mut(2);
+            if ctx.open_in_place(&rx_nonce, len_ct, len_tag, b"").is_ok() {
+                let payload_len = (u16::from_be_bytes([len_ct[0], len_ct[1]]) as usize) & MAX_CHUNK;
+                matched = Some((user_name, mk, ctx, payload_len));
+                break;
+            }
+        }
+        let Some((user_name, mk, rx_ctx, payload_len)) = matched else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SS managed user auth failed",
+            ));
+        };
+        increment_nonce(&mut rx_nonce);
+        if payload_len == 0 {
+            return Ok(());
+        }
+        first_plain.resize(payload_len + TAG_LEN, 0);
+        stream.read_exact(&mut first_plain).await?;
+        let (ct, tag) = first_plain.split_at_mut(payload_len);
+        rx_ctx
+            .open_in_place(&rx_nonce, ct, tag, b"")
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SS payload auth failed"))?;
+        increment_nonce(&mut rx_nonce);
+        first_plain.truncate(payload_len);
+        handle.record_tcp_session(&user_name);
+        (rx_ctx, mk, Some(user_name))
+    } else {
+        let mut rx_subkey = [0u8; 32];
+        derive_subkey(master_key, &rx_salt[..key_len], &mut rx_subkey[..key_len]);
+        let rx_ctx = kind.new_ctx(&rx_subkey[..key_len])?;
+        if !read_aead_chunk(&mut stream, &rx_ctx, &mut rx_nonce, &mut first_plain).await? {
+            return Ok(());
+        }
+        (rx_ctx, master_key.to_vec(), None)
+    };
+
     let (target, consumed) = decode_socks_addr_slice(&first_plain)?;
+    let accounting = managed
+        .as_ref()
+        .and_then(|h| auth_user.as_ref().map(|u| (Arc::clone(h), u.clone())));
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
         inbound_type: "ss",
         protocol: "ss",
-        auth_user: None,
+        auth_user,
         src_addr,
     };
     let mut tx_salt = [0u8; 32];
     rand::rng().fill(&mut tx_salt[..key_len]);
     let mut tx_subkey = [0u8; 32];
-    derive_subkey(master_key, &tx_salt[..key_len], &mut tx_subkey[..key_len]);
+    derive_subkey(
+        &active_master_key,
+        &tx_salt[..key_len],
+        &mut tx_subkey[..key_len],
+    );
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
     let tx_nonce = [0u8; NONCE_LEN];
     let initial_payload = &first_plain[consumed..];
@@ -258,6 +392,7 @@ where
             tx_nonce,
             &tx_salt[..key_len],
             max_slots,
+            accounting,
         )
         .await;
         mux_task.abort();
@@ -282,6 +417,7 @@ where
             tx_nonce,
             &tx_salt[..key_len],
             max_slots,
+            accounting,
         )
         .await
     } else {
@@ -297,6 +433,7 @@ where
             tx_nonce,
             &tx_salt[..key_len],
             max_slots,
+            accounting,
         )
         .await
     }
@@ -476,6 +613,7 @@ async fn relay_ss_tcp<S, R, W>(
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
     max_slots: usize,
+    accounting: Option<(Arc<ManagedShadowsocksHandle>, String)>,
 ) -> io::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -486,10 +624,17 @@ where
         up_w.write_all(initial_payload).await?;
     }
 
+    let up_bytes = Arc::new(AtomicU64::new(initial_payload.len() as u64));
+    let down_bytes = Arc::new(AtomicU64::new(0));
     let (c_r, mut c_w) = tokio::io::split(stream);
     c_w.write_all(tx_salt).await?;
 
-    let c2u = relay_aead_c2u(c_r, up_w, rx_ctx, rx_nonce, MAX_CHUNK, true);
+    let c2u_writer = CountingWriter {
+        inner: up_w,
+        bytes: Arc::clone(&up_bytes),
+    };
+    let c2u = relay_aead_c2u(c_r, c2u_writer, rx_ctx, rx_nonce, MAX_CHUNK, true);
+    let down_counter = Arc::clone(&down_bytes);
     let u2c = async move {
         let mut slots = 1;
         let mut slot_buf = vec![0u8; CHUNK_SLOT];
@@ -515,6 +660,7 @@ where
             if n == 0 {
                 break;
             }
+            down_counter.fetch_add(n as u64, Ordering::Relaxed);
             let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
             c_w.write_all(&slot_buf[..wire]).await?;
             if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
@@ -526,6 +672,13 @@ where
         Ok::<(), io::Error>(())
     };
     let _ = tokio::task::coop::unconstrained(async { tokio::try_join!(c2u, u2c) }).await;
+    if let Some((handle, user)) = accounting {
+        handle.record_traffic(
+            &user,
+            up_bytes.load(Ordering::Relaxed),
+            down_bytes.load(Ordering::Relaxed),
+        );
+    }
     Ok(())
 }
 
@@ -540,6 +693,7 @@ async fn run_udp(
     name: String,
     kind: CipherKind,
     master_key: Arc<Vec<u8>>,
+    managed: Option<Arc<ManagedShadowsocksHandle>>,
     router: Arc<dyn InboundRouter>,
 ) {
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>>> =
@@ -555,22 +709,50 @@ async fn run_udp(
             continue;
         }
         let (salt, rest) = buf[..n].split_at(key_len);
-        let mut subkey = [0u8; 32];
-        derive_subkey(&master_key, salt, &mut subkey[..key_len]);
-        let Ok(ctx) = kind.new_ctx(&subkey[..key_len]) else {
-            continue;
+        let (plain, active_key, auth_user) = if let Some(ref handle) = managed {
+            let mut matched = None;
+            for (user_name, user_pw) in handle.users() {
+                let mk = evp_bytes_to_key(&user_pw, key_len);
+                let mut subkey = [0u8; 32];
+                derive_subkey(&mk, salt, &mut subkey[..key_len]);
+                let Ok(ctx) = kind.new_ctx(&subkey[..key_len]) else {
+                    continue;
+                };
+                let mut attempt = rest.to_vec();
+                let ct_len = attempt.len() - TAG_LEN;
+                let (ct, tag) = attempt.split_at_mut(ct_len);
+                if ctx.open_in_place(&[0u8; NONCE_LEN], ct, tag, b"").is_ok() {
+                    attempt.truncate(ct_len);
+                    matched = Some((attempt, Arc::new(mk), Some(user_name)));
+                    break;
+                }
+            }
+            let Some(m) = matched else {
+                continue;
+            };
+            m
+        } else {
+            let mut subkey = [0u8; 32];
+            derive_subkey(&master_key, salt, &mut subkey[..key_len]);
+            let Ok(ctx) = kind.new_ctx(&subkey[..key_len]) else {
+                continue;
+            };
+            let mut plain = rest.to_vec();
+            let ct_len = plain.len() - TAG_LEN;
+            let (ct, tag) = plain.split_at_mut(ct_len);
+            if ctx.open_in_place(&[0u8; NONCE_LEN], ct, tag, b"").is_err() {
+                continue;
+            }
+            plain.truncate(ct_len);
+            (plain, Arc::clone(&master_key), None)
         };
-        let mut plain = rest.to_vec();
-        let ct_len = plain.len() - TAG_LEN;
-        let (ct, tag) = plain.split_at_mut(ct_len);
-        if ctx.open_in_place(&[0u8; NONCE_LEN], ct, tag, b"").is_err() {
-            continue;
-        }
-        plain.truncate(ct_len);
         let Ok((target, consumed)) = decode_socks_addr_slice(&plain) else {
             continue;
         };
         let payload = &plain[consumed..];
+        if let (Some(handle), Some(user)) = (managed.as_ref(), auth_user.as_deref()) {
+            handle.record_traffic(user, payload.len() as u64, 0);
+        }
         let key = (client_addr, target.clone());
 
         let transport = {
@@ -594,11 +776,14 @@ async fn run_udp(
         let transport = match transport {
             Some(t) => t,
             None => {
+                if let (Some(handle), Some(user)) = (managed.as_ref(), auth_user.as_deref()) {
+                    handle.record_udp_session(user);
+                }
                 let meta = InboundMeta {
                     inbound_name: name.clone(),
                     inbound_type: "ss",
                     protocol: "ss-udp",
-                    auth_user: None,
+                    auth_user: auth_user.clone(),
                     src_addr: client_addr,
                 };
                 let Ok(t) = router.open_udp(&meta, &target).await else {
@@ -607,13 +792,19 @@ async fn run_udp(
                 let last_active = Arc::new(Mutex::new(Instant::now()));
                 let reply_sock = Arc::clone(&socket);
                 let reply_t = Arc::clone(&t);
-                let reply_key = Arc::clone(&master_key);
+                let reply_key = Arc::clone(&active_key);
                 let reply_active = Arc::clone(&last_active);
+                let reply_accounting = managed
+                    .as_ref()
+                    .and_then(|h| auth_user.as_ref().map(|u| (Arc::clone(h), u.clone())));
                 let reply_task = tokio::spawn(async move {
                     let mut rbuf = vec![0u8; 65535];
                     let mut out = Vec::with_capacity(2048);
                     while let Ok((rn, peer)) = reply_t.recv_packet(&mut rbuf).await {
                         *reply_active.lock() = Instant::now();
+                        if let Some((ref handle, ref user)) = reply_accounting {
+                            handle.record_traffic(user, 0, rn as u64);
+                        }
                         out.clear();
                         let mut tx_salt = [0u8; 32];
                         rand::rng().fill(&mut tx_salt[..key_len]);

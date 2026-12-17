@@ -1,13 +1,17 @@
 //! Concrete [`honk_adapter::CertificateProvider`] backed by `acme` / `origin_ca`
 //! config entries in top-level `"certificate_providers": [...]`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use honk_adapter::{CertificateProvider, StartStage};
 use honk_config::experimental::CertificateProviderConfig;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
+use tokio::task::JoinHandle;
+use tracing::debug;
 
 /// Loaded PEM certificate chain and private key pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,17 +21,23 @@ pub struct PemKeyPair {
 }
 
 /// Concrete [`CertificateProvider`] supporting both `origin_ca` (inline/file PEM)
-/// and `acme` (file/cache-directory PEM) entries with live reload.
+/// and `acme` (file/cache-directory PEM + HTTP-01 challenge map + mtime hot-reload).
 pub struct LocalCertificateProvider {
     config: CertificateProviderConfig,
-    pair: RwLock<Option<PemKeyPair>>,
+    pair: Arc<RwLock<Option<PemKeyPair>>>,
+    last_mtime: Arc<Mutex<Option<SystemTime>>>,
+    http01_challenges: Arc<RwLock<HashMap<String, String>>>,
+    watcher: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl LocalCertificateProvider {
     pub fn new(config: CertificateProviderConfig) -> Self {
         Self {
             config,
-            pair: RwLock::new(None),
+            pair: Arc::new(RwLock::new(None)),
+            last_mtime: Arc::new(Mutex::new(None)),
+            http01_challenges: Arc::new(RwLock::new(HashMap::new())),
+            watcher: Mutex::new(None),
         }
     }
 
@@ -35,10 +45,63 @@ impl LocalCertificateProvider {
         self.pair.read().clone()
     }
 
+    pub fn set_http01_challenge(&self, token: impl Into<String>, key_auth: impl Into<String>) {
+        self.http01_challenges
+            .write()
+            .insert(token.into(), key_auth.into());
+    }
+
+    pub fn get_http01_challenge(&self, token: &str) -> Option<String> {
+        self.http01_challenges.read().get(token).cloned()
+    }
+
+    pub fn clear_http01_challenge(&self, token: &str) {
+        self.http01_challenges.write().remove(token);
+    }
+
     pub fn reload(&self) -> anyhow::Result<()> {
         let loaded = self.load_from_source()?;
+        if let Some((cert_p, _)) = self.resolved_paths() {
+            *self.last_mtime.lock() = std::fs::metadata(cert_p)
+                .ok()
+                .and_then(|m| m.modified().ok());
+        }
         *self.pair.write() = loaded;
         Ok(())
+    }
+
+    fn resolved_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        match &self.config {
+            CertificateProviderConfig::OriginCa {
+                certificate_path,
+                key_path,
+                ..
+            } => Some((
+                honk_config::paths::resolve_dependency_path(certificate_path.as_deref()?),
+                honk_config::paths::resolve_dependency_path(key_path.as_deref()?),
+            )),
+            CertificateProviderConfig::Acme {
+                domain,
+                data_directory,
+                certificate_path,
+                key_path,
+                ..
+            } => match (certificate_path.as_deref(), key_path.as_deref()) {
+                (Some(c), Some(k)) => Some((
+                    honk_config::paths::resolve_dependency_path(c),
+                    honk_config::paths::resolve_dependency_path(k),
+                )),
+                _ => {
+                    let dir = data_directory.as_deref()?;
+                    let primary = domain.first()?;
+                    let base = PathBuf::from(dir);
+                    Some((
+                        base.join(format!("{primary}.crt")),
+                        base.join(format!("{primary}.key")),
+                    ))
+                }
+            },
+        }
     }
 
     fn load_from_source(&self) -> anyhow::Result<Option<PemKeyPair>> {
@@ -154,13 +217,53 @@ impl CertificateProvider for LocalCertificateProvider {
                 }
                 Ok(())
             }
-            StartStage::Start => self.reload(),
+            StartStage::Start => {
+                self.reload()?;
+                if let Some((cert_p, key_p)) = self.resolved_paths() {
+                    let pair = Arc::clone(&self.pair);
+                    let last_mtime = Arc::clone(&self.last_mtime);
+                    let tag = self.tag().to_owned();
+                    let handle = tokio::spawn(async move {
+                        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        ticker.tick().await;
+                        loop {
+                            ticker.tick().await;
+                            let Ok(meta) = std::fs::metadata(&cert_p) else {
+                                continue;
+                            };
+                            let Ok(mtime) = meta.modified() else {
+                                continue;
+                            };
+                            if *last_mtime.lock() == Some(mtime) {
+                                continue;
+                            }
+                            if let (Ok(cert_pem), Ok(key_pem)) =
+                                (std::fs::read(&cert_p), std::fs::read(&key_p))
+                            {
+                                *pair.write() = Some(PemKeyPair {
+                                    certificate_pem: cert_pem,
+                                    key_pem,
+                                });
+                                *last_mtime.lock() = Some(mtime);
+                                debug!(provider = %tag, "reloaded updated PEM certificate");
+                            }
+                        }
+                    });
+                    *self.watcher.lock() = Some(handle);
+                }
+                Ok(())
+            }
             StartStage::PostStart | StartStage::Started => Ok(()),
         }
     }
 
     async fn close(&self) -> anyhow::Result<()> {
+        if let Some(handle) = self.watcher.lock().take() {
+            handle.abort();
+        }
         *self.pair.write() = None;
+        self.http01_challenges.write().clear();
         Ok(())
     }
 }

@@ -52,6 +52,48 @@ impl BoxRuntime {
                 idle_timeout_ms: entry.idle_timeout_ms,
             })?;
         }
+        for cp in &cfg.certificate_providers {
+            rt.certificate_providers
+                .register(crate::service::cert_provider::build_provider(cp.clone()))?;
+        }
+        for svc in &cfg.services {
+            match svc {
+                honk_config::experimental::SystemServiceConfig::OomKiller {
+                    tag,
+                    memory_limit,
+                    check_interval_secs,
+                    kill_on_exceed,
+                } => {
+                    rt.services.register(Arc::new(
+                        crate::service::oomkiller::OomKillerService::new(
+                            tag.clone(),
+                            *memory_limit,
+                            *check_interval_secs,
+                            *kill_on_exceed,
+                        ),
+                    ))?;
+                }
+                #[cfg(feature = "userspace")]
+                honk_config::experimental::SystemServiceConfig::SsmApi {
+                    tag,
+                    listen,
+                    secret,
+                    servers,
+                } => {
+                    rt.services
+                        .register(Arc::new(crate::service::ssmapi::SsmApiService::new(
+                            tag.clone(),
+                            listen.clone(),
+                            secret.clone(),
+                            servers.clone(),
+                        )))?;
+                }
+                #[cfg(not(feature = "userspace"))]
+                honk_config::experimental::SystemServiceConfig::SsmApi { .. } => {}
+                honk_config::experimental::SystemServiceConfig::Derp { .. }
+                | honk_config::experimental::SystemServiceConfig::Resolved { .. } => {}
+            }
+        }
         Ok(rt)
     }
 

@@ -141,7 +141,7 @@ mod unix_cli;
 mod unix_process;
 pub use unix_cli::{
     AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
-    preload_startup_btf,
+    handle_clash_command_with_native, preload_startup_btf,
 };
 pub(crate) use unix_process::*;
 
@@ -498,7 +498,7 @@ pub async fn run_with_clash_api(
     .await
 }
 
-pub(crate) async fn run_with_apis(
+pub async fn run_with_apis(
     cli: Cli,
     #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
     #[cfg(feature = "native-api")] native_api_bridge: Option<Box<dyn native_bridge::NativeApiBridge>>,

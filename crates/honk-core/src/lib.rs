@@ -22,15 +22,18 @@ pub mod box_runtime;
 pub mod clash_log;
 pub mod config_diagnostics;
 #[cfg(unix)]
-pub(crate) mod configuration;
+#[doc(hidden)]
+pub mod configuration;
 pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
 pub mod daens;
 #[cfg(unix)]
-pub(crate) mod degradations;
-pub(crate) mod digest;
+#[doc(hidden)]
+pub mod degradations;
+#[doc(hidden)]
+pub mod digest;
 pub mod dns;
 pub mod download_route;
 #[cfg(unix)]
@@ -39,7 +42,8 @@ pub mod experimental;
 #[cfg(all(unix, feature = "server"))]
 pub mod inbound;
 #[cfg(unix)]
-mod logging;
+#[doc(hidden)]
+pub mod logging;
 #[cfg(not(unix))]
 pub(crate) mod logging {
     macro_rules! warn_on_entry {
@@ -61,13 +65,14 @@ pub mod marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
-pub(crate) mod native_bridge;
+pub mod native_bridge;
 #[cfg(all(unix, feature = "native-api"))]
 pub use service::api as native_api;
 #[cfg(all(unix, feature = "ebpf"))]
 pub(crate) mod netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
-pub(crate) mod observe;
+#[doc(hidden)]
+pub mod observe;
 pub use honk_platform as platform;
 pub mod pool;
 pub mod protocol;

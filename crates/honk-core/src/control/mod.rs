@@ -94,7 +94,7 @@ use tracing::{debug, error, info, trace, warn};
 mod commands;
 
 pub use client::ControlClient;
-pub(crate) use commands::{ControlCommand, ReloadOutcome, ReloadReply};
+pub use commands::{ControlCommand, ReloadOutcome, ReloadReply};
 use connection::*;
 use probers::*;
 #[cfg(feature = "native-api")]
@@ -144,7 +144,7 @@ impl Drop for ClashPublicationPause {
 
 #[cfg(feature = "native-api")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnginePhase {
+pub enum EnginePhase {
     Starting,
     Running,
     Draining,
@@ -267,14 +267,14 @@ pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
 impl ControlPlane {
     #[cfg(feature = "native-api")]
-    pub(crate) fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
+    pub fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase
             .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
             .subscribe()
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn publish_phase(&self, phase: EnginePhase) {
+    pub fn publish_phase(&self, phase: EnginePhase) {
         if let Some(native) = &self.native
             && phase == EnginePhase::Running
         {
@@ -301,7 +301,7 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
+    pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
         Arc::clone(&self.janitor_telemetry)
     }
 

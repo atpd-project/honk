@@ -8,11 +8,11 @@ use parking_lot::{Mutex, RwLock};
 
 use super::digest;
 
-pub(crate) const MAX_SOURCE_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
-pub(crate) const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
+pub const MAX_SOURCE_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
+pub const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DependencyReader {
+pub enum DependencyReader {
     Hosts(usize, String),
     Ech(usize, String),
     Subscription(usize),
@@ -20,13 +20,13 @@ pub(crate) enum DependencyReader {
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DependencySnapshot {
-    pub(crate) path: PathBuf,
-    pub(crate) sha256: String,
-    pub(crate) bytes: usize,
+pub struct DependencySnapshot {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub bytes: usize,
     /// Runtime assets remain fingerprinted but do not consume the operator source budget.
-    pub(crate) asset: bool,
-    pub(crate) readers: Vec<DependencyReader>,
+    pub asset: bool,
+    pub readers: Vec<DependencyReader>,
 }
 
 impl std::fmt::Debug for DependencySnapshot {
@@ -38,32 +38,32 @@ impl std::fmt::Debug for DependencySnapshot {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SourceUpdate {
-    pub(crate) sources: Vec<SourceSnapshot>,
-    pub(crate) dependencies: Vec<DependencySnapshot>,
-    pub(crate) geo_sources: Option<crate::routing::GeoSourceSet>,
+pub struct SourceUpdate {
+    pub sources: Vec<SourceSnapshot>,
+    pub dependencies: Vec<DependencySnapshot>,
+    pub geo_sources: Option<crate::routing::GeoSourceSet>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Accepted {
-    pub(crate) update: Arc<SourceUpdate>,
-    pub(crate) ids: HashMap<PathBuf, String>,
-    pub(crate) hashes: Vec<String>,
-    pub(crate) revision: String,
+pub struct Accepted {
+    pub update: Arc<SourceUpdate>,
+    pub ids: HashMap<PathBuf, String>,
+    pub hashes: Vec<String>,
+    pub revision: String,
     config_key: String,
-    pub(crate) generation: u64,
-    pub(crate) group_sources: HashMap<String, usize>,
-    pub(crate) rule_sources: honk_config::json_edit::RuleSourceIndex,
-    pub(crate) accepted_at: SystemTime,
+    pub generation: u64,
+    pub group_sources: HashMap<String, usize>,
+    pub rule_sources: honk_config::json_edit::RuleSourceIndex,
+    pub accepted_at: SystemTime,
 }
 
 #[derive(Default)]
-pub(crate) struct AcceptedSources {
-    pub(crate) accepted: RwLock<Option<Accepted>>,
+pub struct AcceptedSources {
+    pub accepted: RwLock<Option<Accepted>>,
     entry: Mutex<Option<PathBuf>>,
 }
 
-pub(crate) struct PreparedAcceptance {
+pub struct PreparedAcceptance {
     expected: Option<(String, u64)>,
     accepted: Option<Accepted>,
 }

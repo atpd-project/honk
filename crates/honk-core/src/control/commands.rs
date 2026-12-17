@@ -3,7 +3,7 @@ use honk_config::{Config, node::Node};
 use crate::subscription::AuthorizedSubscription;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReloadOutcome {
+pub enum ReloadOutcome {
     Rejected,
     Noop { generation: u64 },
     Committed { generation: u64 },
@@ -26,14 +26,14 @@ impl ReloadOutcome {
 }
 
 #[derive(Debug)]
-pub(crate) struct ReloadReply {
+pub struct ReloadReply {
     pub outcome: ReloadOutcome,
     pub authorized: Vec<AuthorizedSubscription>,
 }
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum ControlCommand {
+pub enum ControlCommand {
     #[cfg(any(feature = "native-api", feature = "clash-api"))]
     SetSelector {
         request: super::client::SelectionRequest,

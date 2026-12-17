@@ -162,7 +162,7 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     .await
 }
 
-pub(crate) async fn handle_clash_command_with_native(
+pub async fn handle_clash_command_with_native(
     cli: &Cli,
     #[cfg(feature = "native-api")] native_bridge: Option<&dyn crate::native_bridge::NativeApiBridge>,
 ) -> anyhow::Result<()> {

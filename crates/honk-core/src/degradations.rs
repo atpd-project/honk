@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use parking_lot::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Component {
+pub enum Component {
     Persistence,
     StateCache,
     #[cfg_attr(not(feature = "ebpf"), allow(dead_code))]
@@ -57,7 +57,7 @@ pub(crate) struct Issue {
 
 #[cfg_attr(not(feature = "native-api"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Degradation {
+pub struct Degradation {
     pub(crate) component: Component,
     pub(crate) issue: Issue,
     /// A stable code for the check that failed, when `reason` names a class.
@@ -69,7 +69,7 @@ type Notify = Box<dyn Fn() + Send + Sync>;
 
 /// One entry per component, so the list is bounded by `Component::COUNT`.
 #[derive(Default)]
-pub(crate) struct Degradations {
+pub struct Degradations {
     entries: Mutex<[Option<Degradation>; Component::COUNT]>,
     notify: Mutex<Option<Notify>>,
 }

@@ -24,12 +24,12 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTime {
 /// retiring AnyTLS sessions die as a matter of course (the SYNACK watchdog
 /// kills them on purpose), so that target is silenced unless `RUST_LOG` says
 /// otherwise.
-pub(crate) const QUIET_LOG_TARGETS: &str = "quinn::endpoint=off";
+pub const QUIET_LOG_TARGETS: &str = "quinn::endpoint=off";
 
 /// The target [`QUIET_LOG_TARGETS`] silences; Clash and native log capture
 /// always exclude it.
 #[cfg(any(feature = "clash-api", feature = "native-api"))]
-pub(crate) const QUIET_TARGET: &str = "quinn::endpoint";
+pub const QUIET_TARGET: &str = "quinn::endpoint";
 
 /// WARN when a persisting state is entered, DEBUG for its repeats, so a
 /// failure retried every tick reports once per episode. The caller decides

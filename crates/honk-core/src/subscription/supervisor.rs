@@ -18,7 +18,7 @@ const MAX_ACTIVE_FETCHES: usize = 4;
 const MAX_REFRESH_QUEUE: usize = 16;
 
 #[derive(Debug)]
-pub(crate) struct SubscriptionMergeReply {
+pub struct SubscriptionMergeReply {
     pub(crate) outcome: ReloadOutcome,
     pub(crate) node_count: usize,
     pub(crate) authorized: Vec<AuthorizedSubscription>,
@@ -73,7 +73,7 @@ struct ObservedProvider {
 type Observations = Arc<parking_lot::RwLock<HashMap<uuid::Uuid, ObservedProvider>>>;
 
 #[derive(Clone, Debug)]
-pub(crate) struct AuthorizedSubscription {
+pub struct AuthorizedSubscription {
     pub(crate) subscription: Subscription,
     pub(crate) revision: u64,
 }
@@ -82,7 +82,7 @@ fn same_worker_spec(left: &Subscription, right: &Subscription) -> bool {
     left.id == right.id && same_subscription_source_spec(left, right)
 }
 
-pub(crate) fn same_subscription_source_spec(left: &Subscription, right: &Subscription) -> bool {
+pub fn same_subscription_source_spec(left: &Subscription, right: &Subscription) -> bool {
     left.name == right.name
         && left.url == right.url
         && left.sub_type == right.sub_type
@@ -808,7 +808,7 @@ enum SupervisorCommand {
 }
 
 #[derive(Clone)]
-pub(crate) struct SubscriptionSupervisorHandle {
+pub struct SubscriptionSupervisorHandle {
     command_tx: mpsc::Sender<SupervisorCommand>,
     #[cfg(feature = "native-api")]
     observations: Observations,

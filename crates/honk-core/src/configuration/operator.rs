@@ -11,7 +11,7 @@ use honk_config::error::{DetailedConfigError, ErrorCategory};
 use super::SourceUpdate;
 use crate::subscription;
 
-pub(crate) fn load_operator_config(
+pub fn load_operator_config(
     path: &str,
     diagnostics: &mut Vec<DetailedDiagnostic>,
 ) -> Result<Config, DetailedConfigError> {
@@ -25,7 +25,7 @@ pub(crate) fn load_operator_config(
     admit_operator_config(config, source, diagnostics)
 }
 
-pub(crate) fn admit_operator_config(
+pub fn admit_operator_config(
     config: Config,
     source: SourceRef,
     diagnostics: &mut Vec<DetailedDiagnostic>,
@@ -50,7 +50,7 @@ pub(crate) fn admit_operator_config(
 }
 
 #[cfg(feature = "native-api")]
-pub(crate) fn load_operator_config_captured(
+pub fn load_operator_config_captured(
     path: &std::path::Path,
     diagnostics: &mut Vec<DetailedDiagnostic>,
 ) -> Result<(Config, Option<SourceUpdate>), DetailedConfigError> {

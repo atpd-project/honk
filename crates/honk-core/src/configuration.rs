@@ -3,11 +3,11 @@
 #[cfg(feature = "native-api")]
 mod accepted;
 #[cfg(feature = "native-api")]
-pub(crate) use accepted::*;
+pub use accepted::*;
 mod operator;
-pub(crate) use operator::load_operator_config;
+pub use operator::load_operator_config;
 #[cfg(feature = "native-api")]
-pub(crate) use operator::{admit_operator_config, load_operator_config_captured};
+pub use operator::{admit_operator_config, load_operator_config_captured};
 
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
 use tokio::sync::{mpsc, oneshot};

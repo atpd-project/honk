@@ -45,17 +45,18 @@ pub(crate) use route::FetchFailure;
 #[cfg(unix)]
 pub(crate) use route::{failure_code, failure_stage};
 #[cfg(unix)]
-pub(crate) use supervisor::SubscriptionMergeReply;
+pub use supervisor::SubscriptionMergeReply;
 #[cfg(all(unix, feature = "native-api"))]
-pub(crate) use supervisor::same_subscription_source_spec;
+pub use supervisor::same_subscription_source_spec;
 #[cfg(unix)]
-pub(crate) use supervisor::{
-    AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionSupervisor,
-    SubscriptionSupervisorHandle, drop_nodes_published_elsewhere, same_subscription_worker_set,
-    validate_subscription_ids,
-};
+pub use supervisor::{AuthorizedSubscription, SubscriptionSupervisorHandle};
 #[cfg(all(unix, feature = "native-api"))]
 pub(crate) use supervisor::{ProviderLoad, RefreshRefusal, RefreshReport};
+#[cfg(unix)]
+pub(crate) use supervisor::{
+    SubscriptionAuthorizations, SubscriptionSupervisor, drop_nodes_published_elsewhere,
+    same_subscription_worker_set, validate_subscription_ids,
+};
 
 /// Bounds what a hostile or broken origin can make honk buffer before parsing.
 const MAX_SUBSCRIPTION_BYTES: usize = 8 * 1024 * 1024;

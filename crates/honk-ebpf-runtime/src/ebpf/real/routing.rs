@@ -66,7 +66,7 @@ impl Target {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn prepare_targets(program: &SchedClassifier) -> anyhow::Result<[Target; 2]> {
     let cache = parking_lot::Mutex::new(None);
     prepare_targets_cached(program, &cache)

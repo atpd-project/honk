@@ -54,7 +54,7 @@ impl ReceiveTraceOffsets {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn detect(data: &[u8]) -> Option<ReceiveTraceOffsets> {
     let btf = OffsetBtf::parse(data)?;
     detect_from_btf(&btf)
@@ -79,7 +79,7 @@ pub(super) fn detect_from_cursors(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn detect_from_btf(btf: &OffsetBtf<'_>) -> Option<ReceiveTraceOffsets> {
     let [sock, sock_common, sk_buff] = btf.find_structs(["sock", "sock_common", "sk_buff"]);
     detect_from_cursors(btf, sock, sock_common, sk_buff)

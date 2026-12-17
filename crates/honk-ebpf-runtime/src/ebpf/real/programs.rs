@@ -105,7 +105,7 @@ impl ProgramLoader {
         self.object.try_lock()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
         self.object.lock()
     }

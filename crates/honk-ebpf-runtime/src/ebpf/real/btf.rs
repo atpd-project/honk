@@ -33,7 +33,7 @@ pub(super) fn read_kernel_bytes() -> anyhow::Result<Vec<u8>> {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", test, feature = "test-support"))]
 pub(super) fn load_kernel() -> anyhow::Result<(Vec<u8>, aya::Btf)> {
     #[cfg(target_os = "android")]
     return load_running_kernel();

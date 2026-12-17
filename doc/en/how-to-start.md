@@ -380,7 +380,7 @@ Add one of the following blocks to the configuration, then restart honk. These e
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded"
@@ -389,7 +389,7 @@ Add one of the following blocks to the configuration, then restart honk. These e
 }
 ```
 
-Open `http://127.0.0.1:9527/ui/` after startup.
+Open `http://127.0.0.1:9080/ui/` after startup.
 
 - `enabled` starts the native API listener; `listen` sets its address and port.
 - `password_auth` enables password login. Follow doona's [First sign-in](https://daeuniverse.org/doona/first-sign-in) to create the administrator account; honk stores it under `data_dir` in `state/honk.db`, not in the configuration file.
@@ -403,7 +403,7 @@ Open `http://127.0.0.1:9527/ui/` after startup.
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded-lite"

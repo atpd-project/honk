@@ -372,7 +372,7 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 
 | Subcommand | Meaning |
 | --- | --- |
-| `check` | Merge `-c`/`-C` JSON sources, validate, and dry-run route/runtime assembly. |
+| `check` | Merge `-c`/`-C` JSON sources, validate, and dry-run route/runtime assembly. Parse warnings for ignored or unsupported settings print to stderr; warnings alone keep the exit status 0. |
 | `format [-w]` | Pretty-print JSON config fragments (`-w` writes in place). |
 | `merge [PATH]` | Deep-merge JSON fragments to PATH or stdout. |
 | `version` | Print version, environment, and build tags. |
@@ -563,7 +563,7 @@ honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 | Key | Default / Env | Behavior |
 | --- | --- | --- |
-| `--api URL` | `http://127.0.0.1:9527` (`HONK_NATIVE_API`) | Base HTTP URL for the Native API listener. |
+| `--api URL` | `http://127.0.0.1:9080` (`HONK_NATIVE_API`) | Base HTTP URL for the Native API listener. |
 | `--secret TOKEN` | `HONK_NATIVE_API_SECRET` | Bearer token passed in `Authorization: Bearer <TOKEN>`. |
 | `--config PATH` | omitted | Read-only offline mode for `status`: parses `<PATH>` (`advertise_tags`, `exit_node`, `control_url`) and reads `<data_dir>/state/honk.db` public keys (`machine_public`, `node_public`, `disco_public`) without calling the API or printing `auth_key` or private scalars. |
 | `--clear` | `false` | Clear `exit_node` (`{"exit_node": null}`) in `set-exit-node`. |

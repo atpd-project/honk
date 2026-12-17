@@ -45,6 +45,8 @@ ipnet.workspace = true
 lru.workspace = true
 parking_lot.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
 percent-encoding.workspace = true
 quinn.workspace = true
 rand.workspace = true
@@ -84,8 +86,6 @@ hkdf.workspace = true
 libc.workspace = true
 nix.workspace = true
 pin-project-lite.workspace = true
-serde_json.workspace = true
-serde_yaml.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -138,7 +138,6 @@ tempfile.workspace = true
 
 [target.'cfg(not(unix))'.dev-dependencies]
 chrono.workspace = true
-serde_json.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true

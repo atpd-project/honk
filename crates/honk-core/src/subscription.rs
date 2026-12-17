@@ -15,31 +15,38 @@ use honk_config::types::SubscriptionType;
 
 mod clash;
 mod json;
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 mod network;
 mod records;
 mod route;
+#[cfg(unix)]
 mod store;
+#[cfg(unix)]
 mod supervisor;
 
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 pub(crate) use store::StoredBodies;
+#[cfg(unix)]
 pub use store::SubscriptionStore;
+#[cfg(unix)]
 pub(crate) use store::same_subscription_fetch_identity;
+#[cfg(unix)]
 pub(crate) use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
 
 #[cfg(all(test, feature = "native-api"))]
 pub(crate) use route::FetchFailure;
 pub(crate) use route::{failure_code, failure_stage};
+#[cfg(unix)]
 pub(crate) use supervisor::SubscriptionMergeReply;
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 pub(crate) use supervisor::same_subscription_source_spec;
+#[cfg(unix)]
 pub(crate) use supervisor::{
     AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionSupervisor,
     SubscriptionSupervisorHandle, drop_nodes_published_elsewhere, same_subscription_worker_set,
     validate_subscription_ids,
 };
-#[cfg(feature = "native-api")]
+#[cfg(all(unix, feature = "native-api"))]
 pub(crate) use supervisor::{ProviderLoad, RefreshRefusal, RefreshReport};
 
 /// Bounds what a hostile or broken origin can make honk buffer before parsing.
@@ -494,7 +501,7 @@ async fn fetch_following(
 
 enum SubscriptionHttp {
     Shared(crate::marked_http::Client),
-    #[cfg(feature = "native-api")]
+    #[cfg(all(unix, feature = "native-api"))]
     Owned(network::SubscriptionNetwork),
 }
 
@@ -513,7 +520,7 @@ impl SubscriptionManager {
         })
     }
 
-    #[cfg(feature = "native-api")]
+    #[cfg(all(unix, feature = "native-api"))]
     async fn new_owned() -> anyhow::Result<Self> {
         let network = network::SubscriptionNetwork::new()?;
         network.ready().await?;
@@ -528,6 +535,7 @@ impl SubscriptionManager {
         let _ = self.routing.set(routing);
     }
 
+    #[cfg(unix)]
     async fn pause_network(&self) -> anyhow::Result<()> {
         #[cfg(feature = "native-api")]
         if let SubscriptionHttp::Owned(network) = &self.http {
@@ -538,8 +546,13 @@ impl SubscriptionManager {
 
     /// Fetch a subscription URL and parse its contents into a list of nodes.
     pub async fn fetch(&self, sub: &Subscription) -> anyhow::Result<Vec<Node>> {
-        self.fetch_and_store(sub, None).await
+        let mut diagnostics = Vec::new();
+        let (nodes, _, _) = self.fetch_content(sub, &mut diagnostics).await?;
+        report_detailed_diagnostics(&diagnostics);
+        Ok(nodes)
     }
+
+    #[cfg(unix)]
     pub async fn fetch_and_store(
         &self,
         sub: &Subscription,
@@ -554,6 +567,7 @@ impl SubscriptionManager {
     }
 
     /// Body acceptance and persistence precede, and are independent of, runtime publication.
+    #[cfg(unix)]
     pub async fn fetch_and_store_with_diagnostics(
         &self,
         sub: &Subscription,
@@ -574,7 +588,7 @@ impl SubscriptionManager {
         let (body, userinfo) = if route::direct(sub) {
             match &self.http {
                 SubscriptionHttp::Shared(client) => fetch_body(client, sub).await?,
-                #[cfg(feature = "native-api")]
+                #[cfg(all(unix, feature = "native-api"))]
                 SubscriptionHttp::Owned(network) => network.fetch(sub).await?,
             }
         } else {
@@ -600,6 +614,7 @@ impl SubscriptionManager {
         Ok((nodes, content, userinfo))
     }
 
+    #[cfg(unix)]
     async fn persist_content(
         sub: &Subscription,
         store: Option<&SubscriptionStore>,
@@ -996,8 +1011,8 @@ fn parse_clash_subscription(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod store_tests;

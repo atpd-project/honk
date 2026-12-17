@@ -75,7 +75,6 @@ pub mod service;
 pub mod sniffing;
 pub use experimental::state;
 pub mod stats;
-#[cfg(unix)]
 pub mod subscription;
 #[cfg(all(unix, feature = "ebpf"))]
 mod sysctl;

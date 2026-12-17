@@ -89,6 +89,24 @@ pub fn client_endpoint_with_mtu(ipv6: bool, max_udp_payload_size: u16) -> io::Re
     client_endpoint_with_mtu_and_owner(ipv6, max_udp_payload_size, (), None)
 }
 
+/// [`client_endpoint_with_mtu`] scoped to a known peer: loopback peers bind a
+/// loopback local socket so `SO_BINDTODEVICE` on the WAN interface is skipped.
+pub(crate) fn client_endpoint_for_peer(
+    peer: SocketAddr,
+    max_udp_payload_size: u16,
+) -> io::Result<Endpoint> {
+    if peer.ip().to_canonical().is_loopback() {
+        let bind_addr: SocketAddr = if peer.is_ipv6() {
+            "[::1]:0".parse().expect("hardcoded IPv6 loopback bind")
+        } else {
+            "127.0.0.1:0".parse().expect("hardcoded IPv4 loopback bind")
+        };
+        let socket = crate::util::marked_udp_socket(bind_addr)?;
+        return client_endpoint_from_socket(socket, max_udp_payload_size, (), None);
+    }
+    client_endpoint_with_mtu(peer.is_ipv6(), max_udp_payload_size)
+}
+
 /// [`client_endpoint_with_mtu`] binding its UDP socket via `dialer`.
 pub(crate) fn client_endpoint_with_dialer(
     ipv6: bool,

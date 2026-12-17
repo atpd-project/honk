@@ -407,11 +407,13 @@ mod tests {
         let h2_io = H2ConnectStream::new(resp.into_body(), send_stream);
         let mut padded = NaivePaddingStream::new(h2_io, PaddingType::Variant1);
         padded.write_all(b"hello-naive-server").await.unwrap();
+        padded.flush().await.unwrap();
         let mut buf = [0u8; 18];
         padded.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"hello-naive-server");
         padded.shutdown().await.unwrap();
 
+        drop(padded);
         drop(send_req);
         let _ = conn_task.await;
         let _ = server_task.await;

@@ -6,20 +6,20 @@ use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
 
 /// A DNS query can redial the same path in both its transport and address retry.
 #[derive(Default)]
-pub(crate) struct RouteFailures(Vec<(DialKey, IpVersion)>);
+pub struct RouteFailures(Vec<(DialKey, IpVersion)>);
 
-pub(crate) enum RouteExchange<'a> {
+pub enum RouteExchange<'a> {
     Tcp(TcpRouteExchange<'a>),
     Packet(&'a OwnedTarget),
 }
 
-pub(crate) struct TcpRouteExchange<'a> {
-    pub(crate) manager: &'a GroupManager,
-    pub(crate) group: &'a str,
-    pub(crate) family: IpVersion,
-    pub(crate) revision: RouteHealthRevision,
-    pub(crate) target: &'a OwnedTarget,
-    pub(crate) reported_failures: &'a mut RouteFailures,
+pub struct TcpRouteExchange<'a> {
+    pub manager: &'a GroupManager,
+    pub group: &'a str,
+    pub family: IpVersion,
+    pub revision: RouteHealthRevision,
+    pub target: &'a OwnedTarget,
+    pub reported_failures: &'a mut RouteFailures,
 }
 
 impl TcpRouteExchange<'_> {

@@ -6,7 +6,7 @@ use honk_config::dns::{
 };
 
 use super::DnsRouter;
-use honk_router::DnsResponseDecision;
+use crate::routing::DnsResponseDecision;
 
 #[test]
 fn upstream_match_preserves_first_match_and_fallback() {

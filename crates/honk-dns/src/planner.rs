@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use crate::query::DnsRequestMeta;
-use honk_router::{DnsRequestDecision, DnsResponseDecision, DnsRouter};
+use crate::routing::{DnsRequestDecision, DnsResponseDecision, DnsRouter};
 
 pub const MAX_RESPONSE_UPSTREAMS: usize = 3;
 

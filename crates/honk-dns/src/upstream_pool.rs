@@ -395,8 +395,8 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use self::admission::AdmissionGate;
 use self::entries::{UpstreamEntry, build_entries};
+use crate::routing::DnsRouter;
 use honk_outbound::proxy::ProxyRegistry;
-use honk_router::DnsRouter;
 use honk_router::Router;
 
 const MAX_UDP_SHARDS: usize = 4;

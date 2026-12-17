@@ -108,7 +108,7 @@ pub(super) fn scan_single_question_query(raw: &[u8]) -> Result<Option<u16>, Quer
     Ok(advertised_size)
 }
 
-pub(crate) fn parse_name(raw: &[u8], start: usize) -> Result<(DnsName, usize), QueryError> {
+pub fn parse_name(raw: &[u8], start: usize) -> Result<(DnsName, usize), QueryError> {
     let mut wire = [0; 255];
     let (length, end) = parse_name_into(raw, start, &mut wire)?;
     Ok((DnsName(wire[..length].into()), end))
@@ -118,7 +118,7 @@ pub(crate) fn parse_name(raw: &[u8], start: usize) -> Result<(DnsName, usize), Q
 /// non-root label, and each one adds at least two bytes to `wire`. A loop
 /// therefore ends at the hop budget or the 255-byte name limit with the same
 /// error a visited-offset table would report.
-pub(crate) fn parse_name_into(
+pub fn parse_name_into(
     raw: &[u8],
     start: usize,
     wire: &mut [u8; 255],

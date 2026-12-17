@@ -265,7 +265,7 @@ impl NetStream {
         let closing = Arc::new(self.closing);
         (
             NetReadHalf {
-                closing: closing.clone(),
+                closing: Arc::clone(&closing),
             },
             NetWriteHalf { closing },
         )

@@ -10,8 +10,8 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use super::{address_response, resolver_with_config, resolver_with_strategy};
 use crate::cache::DnsCache;
 use crate::forwarder::{DnsForwarder, DnsUpstreamPool, parse_dns_question};
+use crate::routing::DnsRouter;
 use crate::service::DnsService;
-use honk_router::DnsRouter;
 
 #[derive(Clone, Copy)]
 enum Reply {

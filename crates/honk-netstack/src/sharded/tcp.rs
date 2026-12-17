@@ -147,7 +147,7 @@ impl TcpShard {
         let (inbound_tx, inbound_rx) = mpsc::channel(MAX_QUEUED_INBOUND);
         let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
         let active_timers = Arc::new(AtomicUsize::new(0));
-        let timers_clone = active_timers.clone();
+        let timers_clone = Arc::clone(&active_timers);
 
         let handle = tokio::spawn(run_shard(
             mtu,

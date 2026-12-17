@@ -194,7 +194,7 @@ mod tests {
         let forwarder = crate::forwarder::DnsForwarder::new(
             Arc::new(NoPool),
             Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
-            Arc::new(honk_router::DnsRouter::new_from_dns_config(&dns).unwrap()),
+            Arc::new(crate::routing::DnsRouter::new_from_dns_config(&dns).unwrap()),
         )
         .with_node_hosts(
             ["node.private.example", "node.public.example"]
@@ -257,7 +257,7 @@ mod tests {
         let forwarder = crate::forwarder::DnsForwarder::new(
             pool.clone(),
             Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
-            Arc::new(honk_router::DnsRouter::new_from_dns_config(&dns).unwrap()),
+            Arc::new(crate::routing::DnsRouter::new_from_dns_config(&dns).unwrap()),
         )
         .with_policy_from_config(&dns)
         .unwrap()

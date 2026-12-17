@@ -6,7 +6,7 @@ use honk_config::dns::{
 };
 
 use super::{DnsRouter, router_from_request};
-use honk_router::DnsRequestDecision;
+use crate::routing::DnsRequestDecision;
 
 fn rule(condition: DnsCond, action: DnsRequestAction) -> DnsRequestRule {
     DnsRequestRule {

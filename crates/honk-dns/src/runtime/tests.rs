@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cache::DnsCache;
 use crate::forwarder::{DnsForwarder, DnsUpstreamPool};
-use honk_router::DnsRouter;
+use crate::routing::DnsRouter;
 use honk_router::Router;
 use tokio::sync::{Mutex, Notify};
 

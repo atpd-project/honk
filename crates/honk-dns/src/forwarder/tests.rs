@@ -4,8 +4,8 @@ use std::time::Duration;
 use super::*;
 use crate::cache::DnsCache;
 use crate::query::{DnsRequestMeta, IngressProfile};
+use crate::routing::DnsRouter;
 use honk_config::dns::{DnsRouting, DnsRule};
-use honk_router::DnsRouter;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

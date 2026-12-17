@@ -58,6 +58,8 @@ pub trait DnsCacheStore: Send + Sync {
 
     fn flush_fakeip(&self) -> Result<(), CacheStoreError>;
 
+    fn reset_fakeip_with_meta(&self, meta: FakeIpMetaRow) -> Result<(), CacheStoreError>;
+
     fn for_each_dns(&self, visitor: &mut dyn FnMut(&str, &[u8])) -> Result<(), CacheStoreError>;
 
     fn write_dns(

@@ -15,7 +15,7 @@ use crate::forwarder::{DnsForwardError, DnsForwarder, DnsUpstreamPool, build_dns
 use crate::outcome::{OutcomeStatus, Provenance, ResponseClass};
 use crate::planner::{PlanError, RequestPlan};
 use crate::query::{DnsRequestMeta, IngressProfile};
-use honk_router::DnsRouter;
+use crate::routing::DnsRouter;
 #[tokio::test]
 async fn real_forwarding_paths_classify_each_response() {
     let query = build_dns_query("example.com", 1);

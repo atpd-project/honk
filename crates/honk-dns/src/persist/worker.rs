@@ -115,11 +115,11 @@ async fn run_loop(
         tokio::select! {
             biased;
             _ = interval.tick() => {
-                let _ = write_active(&db, &mut pending, active_epoch, &counters);
+                let _ = write_active(db.as_ref(), &mut pending, active_epoch, &counters);
             }
             command = receiver.recv() => {
                 let Some(command) = command else {
-                    let _ = write_newest(&db, &mut pending, &mut active_epoch, &counters);
+                    let _ = write_newest(db.as_ref(), &mut pending, &mut active_epoch, &counters);
                     return;
                 };
                 counters.queued.fetch_sub(1, Ordering::Relaxed);
@@ -132,7 +132,7 @@ async fn run_loop(
                     ),
                     Command::Flush { epoch, ack } => {
                         let result = flush(
-                            &db,
+                            db.as_ref(),
                             &mut pending,
                             &mut active_epoch,
                             &mut cleared_epoch,
@@ -143,17 +143,17 @@ async fn run_loop(
                     }
                     #[cfg(any(feature = "native-api", test))]
                     Command::Invalidate { epoch, selection, ack } => {
-                        let result = invalidate(&db, &mut pending, &mut active_epoch,
+                        let result = invalidate(db.as_ref(), &mut pending, &mut active_epoch,
                             epoch, selection, &counters);
                         let _ = ack.send(result);
                     }
                     Command::Restore { cache, publication_epoch, policy, ack } => {
-                        let restored = restore::restore(&db, &cache, publication_epoch, policy.as_ref(), &counters);
+                        let restored = restore::restore(db.as_ref(), &cache, publication_epoch, policy.as_ref(), &counters);
                         let _ = ack.send(restored);
                     }
                     Command::Shutdown { ack } => {
                         let result =
-                            write_newest(&db, &mut pending, &mut active_epoch, &counters);
+                            write_newest(db.as_ref(), &mut pending, &mut active_epoch, &counters);
                         let _ = ack.send(result);
                         return;
                     }

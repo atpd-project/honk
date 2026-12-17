@@ -99,28 +99,7 @@ struct CacheHitHint {
     applied_at: tokio::time::Instant,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RoutingProjectionSnapshot {
-    generation: u64,
-    matcher: Arc<Router>,
-}
-
-impl RoutingProjectionSnapshot {
-    pub(crate) fn new(generation: u64, matcher: Arc<Router>) -> Self {
-        Self {
-            generation,
-            matcher,
-        }
-    }
-
-    pub(crate) const fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub(crate) fn bitmap_for(&self, domain: &str) -> Option<DomainRouting> {
-        self.matcher.domain_bitmap(domain)
-    }
-}
+pub(crate) use crate::dns::runtime::RoutingProjectionSnapshot;
 
 /// A/AAAA results own only their address family; NXDOMAIN clears the name.
 #[derive(Debug, Clone, Copy)]

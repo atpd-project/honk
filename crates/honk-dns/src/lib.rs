@@ -281,6 +281,15 @@ pub(crate) mod test_support {
             Ok(())
         }
 
+        fn reset_fakeip_with_meta(
+            &self,
+            meta: honk_adapter::FakeIpMetaRow,
+        ) -> Result<(), honk_adapter::CacheStoreError> {
+            *self.fakeip_meta.lock() = Some(meta);
+            self.fakeip_entries.lock().clear();
+            Ok(())
+        }
+
         fn for_each_dns(
             &self,
             visitor: &mut dyn FnMut(&str, &[u8]),

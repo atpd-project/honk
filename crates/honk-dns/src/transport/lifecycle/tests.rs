@@ -13,8 +13,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::forwarder::DnsUpstreamPool;
+use crate::routing::DnsRouter;
 use crate::upstream_pool::UpstreamPool;
-use honk_router::DnsRouter;
 use honk_router::Router;
 
 mod idle_retirement;

@@ -13,7 +13,7 @@ use honk_config::node::{Group, Node};
 use honk_config::types::DnsProtocol;
 
 use super::*;
-use honk_router::DnsRouter;
+use crate::routing::DnsRouter;
 
 fn make_router() -> Arc<DnsRouter> {
     Arc::new(

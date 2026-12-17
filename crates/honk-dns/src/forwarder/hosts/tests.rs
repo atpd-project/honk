@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use crate::cache::DnsCache;
 use crate::forwarder::{DnsUpstreamPool, build_dns_query};
 use crate::outcome::{OutcomeStatus, Provenance, ResponseClass};
-use honk_router::DnsRouter;
+use crate::routing::DnsRouter;
 
 use super::super::response::make_empty_response;
 use super::*;

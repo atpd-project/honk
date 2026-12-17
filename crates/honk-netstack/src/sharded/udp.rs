@@ -126,7 +126,7 @@ impl UdpTable {
             dst,
             mtu,
             sink,
-            table: self.clone(),
+            table: Arc::clone(self),
             rx: tokio::sync::Mutex::new(rx),
         })
     }

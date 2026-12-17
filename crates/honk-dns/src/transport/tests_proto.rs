@@ -19,13 +19,13 @@ use tokio_rustls::rustls::{self, ServerConfig};
 
 use crate::endpoint::DnsEndpoint;
 use crate::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query, parse_dns_question};
+use crate::routing::DnsRouter;
 use crate::transport::{DialContext, ProxyDial, TcpPool};
 use crate::upstream_pool::UpstreamPool;
 use crate::{DnsResolver, cache::DnsCache};
 use honk_outbound::proxy::{
     PacketOutbound, PacketTransport, ProtocolEntry, ProxyStream, TcpOutbound,
 };
-use honk_router::DnsRouter;
 
 mod quic_lifecycle;
 
@@ -1221,9 +1221,9 @@ fn encrypted_endpoint_defaults() {
 async fn live_google_doh_request_path() {
     use crate::cache::DnsCache;
     use crate::forwarder::{DnsForwarder, build_dns_query, extract_answer_ips};
+    use crate::routing::DnsRouter;
     use crate::upstream_pool::UpstreamPool;
     use honk_config::dns::{DnsRequestAction, DnsRequestRouting, DnsRouting, DnsUpstream};
-    use honk_router::DnsRouter;
     use std::time::Instant;
     use tokio::sync::Mutex;
 

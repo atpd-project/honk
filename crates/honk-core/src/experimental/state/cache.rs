@@ -902,6 +902,22 @@ impl honk_adapter::DnsCacheStore for CacheDb {
         CacheDb::flush_fakeip(self).map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
     }
 
+    fn reset_fakeip_with_meta(
+        &self,
+        meta: honk_adapter::FakeIpMetaRow,
+    ) -> Result<(), honk_adapter::CacheStoreError> {
+        CacheDb::reset_fakeip_with_meta(
+            self,
+            FakeIpMetaRow {
+                inet4_range: meta.inet4_range,
+                inet6_range: meta.inet6_range,
+                inet4_current: meta.inet4_current,
+                inet6_current: meta.inet6_current,
+            },
+        )
+        .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
+    }
+
     fn for_each_dns(
         &self,
         visitor: &mut dyn FnMut(&str, &[u8]),

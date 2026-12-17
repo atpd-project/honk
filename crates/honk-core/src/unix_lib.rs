@@ -1180,71 +1180,38 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // startup traffic router snapshot after that runtime retires.
     drop(dns_upstream_pool);
 
-    #[cfg(feature = "server")]
     let box_rt = {
         let config_handle = control_plane.config_handle();
         let cfg_snapshot = config_handle.read().await.clone();
-        let has_tailscale_endpoints = {
-            #[cfg(feature = "tailscale")]
+        let has_server_work = {
+            #[cfg(feature = "server")]
             {
-                tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+                let has_tailscale_endpoints = {
+                    #[cfg(feature = "tailscale")]
+                    {
+                        tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+                    }
+                    #[cfg(not(feature = "tailscale"))]
+                    {
+                        false
+                    }
+                };
+                !cfg_snapshot.inbounds.is_empty()
+                    || !cfg_snapshot.endpoints.is_empty()
+                    || has_tailscale_endpoints
             }
-            #[cfg(not(feature = "tailscale"))]
+            #[cfg(not(feature = "server"))]
             {
                 false
             }
         };
-        if cfg_snapshot.inbounds.is_empty()
-            && cfg_snapshot.endpoints.is_empty()
+        if !has_server_work
             && cfg_snapshot.subscriptions.is_empty()
-            && !has_tailscale_endpoints
+            && cfg_snapshot.services.is_empty()
+            && cfg_snapshot.certificate_providers.is_empty()
         {
             None
         } else {
-            let shared_outbounds = download_route::SharedOutbounds {
-                router: control_plane.traffic_router(),
-                config: Arc::clone(&config_handle),
-                group_manager: control_plane.group_manager(),
-                proxy_registry: control_plane.proxy_registry(),
-                runtime_registry: control_plane.runtime_registry(),
-            };
-            #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
-            let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
-            #[cfg(feature = "tailscale")]
-            if let Some(ts_mgr) = &tailscale_manager {
-                for ts in &cfg_snapshot.tailscales {
-                    if let Some(handle) = ts_mgr.get(&ts.name)
-                        && ep_mgr.get(&ts.name).is_none()
-                    {
-                        let ep = honk_endpoint::TailscaleEndpoint::new(
-                            honk_config::endpoint::EndpointConfig {
-                                name: ts.name.clone(),
-                                kind: honk_config::endpoint::EndpointType::Tailscale,
-                                listen: String::new(),
-                                local_address: Vec::new(),
-                                private_key: None,
-                                peers: Vec::new(),
-                                mtu: None,
-                                advertise_routes: Vec::new(),
-                                tls_cert: None,
-                                tls_key: None,
-                                path: None,
-                                username: None,
-                                password: None,
-                            },
-                        );
-                        ep.attach_handle(handle);
-                        let _ = ep_mgr.register(Arc::new(ep));
-                    }
-                }
-            }
-            let ep_mgr = Arc::new(ep_mgr);
-            let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
-                inbound::CoreInboundRouter::new(shared_outbounds)
-                    .with_dns_service(control_plane.dns_service())
-                    .with_endpoints(Arc::clone(&ep_mgr))
-                    .with_connection_tracker(control_plane.connection_tracker()),
-            );
             let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
             for sub in &cfg_snapshot.subscriptions {
                 if !sub.name.trim().is_empty() {
@@ -1256,17 +1223,65 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                     ));
                 }
             }
-            if !cfg_snapshot.inbounds.is_empty() {
-                rt.register_component(Arc::new(box_runtime::InboundComponent::new(
-                    cfg_snapshot.inbounds.clone(),
-                    Arc::clone(&router),
-                )));
-            }
-            if !ep_mgr.is_empty() {
-                rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
-                    Arc::clone(&ep_mgr),
-                    Arc::clone(&router),
-                )));
+            #[cfg(feature = "server")]
+            if has_server_work {
+                let shared_outbounds = download_route::SharedOutbounds {
+                    router: control_plane.traffic_router(),
+                    config: Arc::clone(&config_handle),
+                    group_manager: control_plane.group_manager(),
+                    proxy_registry: control_plane.proxy_registry(),
+                    runtime_registry: control_plane.runtime_registry(),
+                };
+                #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
+                let mut ep_mgr =
+                    honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+                #[cfg(feature = "tailscale")]
+                if let Some(ts_mgr) = &tailscale_manager {
+                    for ts in &cfg_snapshot.tailscales {
+                        if let Some(handle) = ts_mgr.get(&ts.name)
+                            && ep_mgr.get(&ts.name).is_none()
+                        {
+                            let ep = honk_endpoint::TailscaleEndpoint::new(
+                                honk_config::endpoint::EndpointConfig {
+                                    name: ts.name.clone(),
+                                    kind: honk_config::endpoint::EndpointType::Tailscale,
+                                    listen: String::new(),
+                                    local_address: Vec::new(),
+                                    private_key: None,
+                                    peers: Vec::new(),
+                                    mtu: None,
+                                    advertise_routes: Vec::new(),
+                                    tls_cert: None,
+                                    tls_key: None,
+                                    path: None,
+                                    username: None,
+                                    password: None,
+                                },
+                            );
+                            ep.attach_handle(handle);
+                            let _ = ep_mgr.register(Arc::new(ep));
+                        }
+                    }
+                }
+                let ep_mgr = Arc::new(ep_mgr);
+                let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(
+                    inbound::CoreInboundRouter::new(shared_outbounds)
+                        .with_dns_service(control_plane.dns_service())
+                        .with_endpoints(Arc::clone(&ep_mgr))
+                        .with_connection_tracker(control_plane.connection_tracker()),
+                );
+                if !cfg_snapshot.inbounds.is_empty() {
+                    rt.register_component(Arc::new(box_runtime::InboundComponent::new(
+                        cfg_snapshot.inbounds.clone(),
+                        Arc::clone(&router),
+                    )));
+                }
+                if !ep_mgr.is_empty() {
+                    rt.register_component(Arc::new(box_runtime::EndpointComponent::new(
+                        Arc::clone(&ep_mgr),
+                        Arc::clone(&router),
+                    )));
+                }
             }
             rt.start().await?;
             Some(rt)
@@ -1577,7 +1592,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
-    #[cfg(feature = "server")]
     if let Some(rt) = box_rt {
         let _ = rt.close().await;
     }

@@ -1,7 +1,7 @@
 //! Unified `honk-box` cross-platform CLI entrypoint:
 //! - On Unix with `--features core`: runs the full `honk-core` eBPF/DNS/API gateway.
 //! - Otherwise (Windows client-only or Linux userspace server): runs the
-//!   unified `honk-core::userspace::UserspaceRouter` + inbound/endpoint/Wintun runner.
+//!   unified `honk-core::userspace::UserspaceRouter` + `BoxRuntime` (inbounds / endpoints / `honk-tun`).
 
 mod cli;
 #[cfg(all(unix, feature = "core"))]
@@ -48,7 +48,7 @@ mod userspace_entry {
     #[command(
         name = "honk-box",
         version,
-        about = "honk-box unified client / server / endpoint / Windows Wintun runner"
+        about = "honk-box unified client / server / endpoint / TUN runner"
     )]
     struct Cli {
         /// Path to JSON configuration file (`config.json`).
@@ -57,19 +57,19 @@ mod userspace_entry {
         /// Override default fallback outbound node name (or `direct`).
         #[arg(long)]
         outbound: Option<String>,
-        /// Enable Windows Wintun L3 TUN adapter (requires Administrator privileges on Windows).
+        /// Enable Windows TUN (`honk-tun`) L3 adapter (requires Administrator privileges on Windows).
         #[arg(long)]
         tun: bool,
-        /// Wintun adapter name.
+        /// TUN adapter name.
         #[arg(long, default_value = "honk")]
         tun_name: String,
-        /// Wintun adapter IPv4 address.
+        /// TUN adapter IPv4 address.
         #[arg(long, default_value = "198.18.0.1")]
         tun_ip: Ipv4Addr,
-        /// DNS server IPv4 address assigned to the Wintun adapter.
+        /// DNS server IPv4 address assigned to the TUN adapter.
         #[arg(long, default_value = "1.1.1.1")]
         tun_dns: Ipv4Addr,
-        /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the Wintun adapter.
+        /// Install default routes (0.0.0.0/1 and 128.0.0.0/1) onto the TUN adapter.
         #[arg(long)]
         auto_route: bool,
     }

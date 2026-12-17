@@ -1,13 +1,13 @@
 //! Unix CLI subcommands, argument schema, and Clash/admin/android-check dispatch.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use clap::Parser;
 use honk_config::Config;
 
 #[cfg(feature = "ebpf")]
 use crate::DEFAULT_BPF_OBJECT;
+use crate::VERSION;
 #[cfg(feature = "ebpf")]
 use crate::ebpf;
 #[cfg(feature = "native-api")]

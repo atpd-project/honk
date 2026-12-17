@@ -3,6 +3,7 @@
 #[cfg(test)]
 use std::path::PathBuf;
 
+use crate::control;
 #[cfg(feature = "ebpf")]
 use crate::ebpf;
 use crate::platform;
@@ -326,7 +327,7 @@ pub(crate) fn acquire_instance_lock_file(
 
 #[cfg(test)]
 thread_local! {
-    static TEST_INSTANCE_LOCK: std::cell::RefCell<Option<PathBuf>> =
+    pub(crate) static TEST_INSTANCE_LOCK: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 

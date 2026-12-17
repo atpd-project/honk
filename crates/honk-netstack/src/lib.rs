@@ -8,7 +8,7 @@ pub use compat::{Attached, CONGESTION_CONTROLLERS, DirectIo, OwnedTcp, SocketObs
 
 mod attach;
 mod bbr;
-mod buffer;
+pub mod buffer;
 mod cc;
 mod engine;
 pub mod frag;

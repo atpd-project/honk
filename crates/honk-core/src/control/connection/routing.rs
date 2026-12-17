@@ -72,6 +72,7 @@ pub(super) fn build_connection_info(
         inbound: None,
         inbound_type: None,
         auth_user: None,
+        ..Default::default()
     }
 }
 

@@ -109,6 +109,9 @@ pub struct ConnectionInfo {
     pub inbound: Option<String>,
     pub inbound_type: Option<String>,
     pub auth_user: Option<String>,
+    pub user_id: Option<u32>,
+    pub android_user: Option<u32>,
+    pub package_name: Option<String>,
 }
 
 impl Default for ConnectionInfo {
@@ -127,6 +130,9 @@ impl Default for ConnectionInfo {
             inbound: None,
             inbound_type: None,
             auth_user: None,
+            user_id: None,
+            android_user: None,
+            package_name: None,
         }
     }
 }
@@ -146,6 +152,9 @@ pub struct PredicateInput<'a> {
     pub inbound: Option<&'a str>,
     pub inbound_type: Option<&'a str>,
     pub auth_user: Option<&'a str>,
+    pub user_id: Option<u32>,
+    pub android_user: Option<u32>,
+    pub package_name: Option<&'a str>,
 }
 
 /// Human-readable connection identity for routing debug logs.
@@ -577,6 +586,9 @@ impl Router {
             inbound: conn.inbound.as_deref(),
             inbound_type: conn.inbound_type.as_deref(),
             auth_user: conn.auth_user.as_deref(),
+            user_id: conn.user_id,
+            android_user: conn.android_user,
+            package_name: conn.package_name.as_deref(),
         };
         !route.conditions.is_empty()
             && route
@@ -659,6 +671,16 @@ impl Router {
             CompiledPredicate::AuthUser(users) => input.auth_user.map(|auth_user| {
                 bounded_any::<BOUNDED, _>(users, deadline, |want| want == auth_user)
             }),
+            CompiledPredicate::UserId(uids) => input
+                .user_id
+                .map(|uid| bounded_any::<BOUNDED, _>(uids, deadline, |want| *want == uid)),
+            CompiledPredicate::AndroidUser(users) => input
+                .android_user
+                .or_else(|| input.user_id.map(|uid| uid / 100_000))
+                .map(|au| bounded_any::<BOUNDED, _>(users, deadline, |want| *want == au)),
+            CompiledPredicate::PackageName(pkgs) => input
+                .package_name
+                .map(|pkg| bounded_any::<BOUNDED, _>(pkgs, deadline, |want| want == pkg)),
             CompiledPredicate::RuleSet {
                 sets,
                 ip_cidr_match_source,
@@ -680,6 +702,7 @@ impl Router {
                     src_port: input.src_port,
                     dst_port: input.dst_port,
                     process_name: input.process_name,
+                    package_name: input.package_name,
                     ..Default::default()
                 };
                 Some(bounded_any::<BOUNDED, _>(sets, deadline, |(_, set)| {
@@ -867,6 +890,9 @@ fn append_conditions(
     let inbounds = field!(inbound);
     let inbound_types = field!(inbound_type);
     let auth_users = field!(auth_user);
+    let user_ids = field!(user_id);
+    let android_users = field!(android_user);
+    let package_names = field!(package_name);
     let rule_set_tags = field!(rule_set);
     if !clash_modes.is_empty() {
         let ids = clash_modes
@@ -909,6 +935,42 @@ fn append_conditions(
             not,
             predicate: CompiledPredicate::AuthUser(
                 auth_users.iter().map(|s| s.trim().to_owned()).collect(),
+            ),
+        });
+    }
+    if !user_ids.is_empty() {
+        let parsed = user_ids
+            .iter()
+            .map(|s| {
+                s.trim()
+                    .parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("invalid user_id '{s}'"))
+            })
+            .collect::<anyhow::Result<Vec<u32>>>()?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::UserId(parsed),
+        });
+    }
+    if !android_users.is_empty() {
+        let parsed = android_users
+            .iter()
+            .map(|s| {
+                s.trim()
+                    .parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("invalid android_user '{s}'"))
+            })
+            .collect::<anyhow::Result<Vec<u32>>>()?;
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::AndroidUser(parsed),
+        });
+    }
+    if !package_names.is_empty() {
+        conditions.push(CompiledCondition {
+            not,
+            predicate: CompiledPredicate::PackageName(
+                package_names.iter().map(|s| s.trim().to_owned()).collect(),
             ),
         });
     }

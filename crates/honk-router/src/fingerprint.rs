@@ -148,6 +148,18 @@ fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
             encoder.tag(13);
             encoder.list(users, |encoder, user| encoder.string(user));
         }
+        CompiledPredicate::UserId(uids) => {
+            encoder.tag(15);
+            encoder.list(uids, |encoder, uid| encoder.u32(*uid));
+        }
+        CompiledPredicate::AndroidUser(users) => {
+            encoder.tag(16);
+            encoder.list(users, |encoder, user| encoder.u32(*user));
+        }
+        CompiledPredicate::PackageName(pkgs) => {
+            encoder.tag(17);
+            encoder.list(pkgs, |encoder, pkg| encoder.string(pkg));
+        }
         CompiledPredicate::RuleSet {
             sets,
             ip_cidr_match_source,

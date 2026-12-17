@@ -32,6 +32,9 @@ impl Router {
                         | CompiledPredicate::Inbound(_)
                         | CompiledPredicate::InboundType(_)
                         | CompiledPredicate::AuthUser(_)
+                        | CompiledPredicate::UserId(_)
+                        | CompiledPredicate::AndroidUser(_)
+                        | CompiledPredicate::PackageName(_)
                         | CompiledPredicate::RuleSet { .. } => None,
                     };
                     match matched.map(|matched| matched != condition.not) {

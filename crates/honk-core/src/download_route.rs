@@ -246,6 +246,7 @@ impl Outbounds<'_> {
             inbound,
             inbound_type,
             auth_user,
+            ..Default::default()
         };
         // Reload publishes router, config, groups and runtimes under these locks, in this order.
         let router = self.router.read().await;

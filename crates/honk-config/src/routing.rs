@@ -129,6 +129,25 @@ struct WireCondition {
     auth_user: Vec<String>,
     #[serde(
         default,
+        alias = "uid",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    user_id: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_scalar_list"
+    )]
+    android_user: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_string_or_list"
+    )]
+    package_name: Vec<String>,
+    #[serde(
+        default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_string_or_list"
     )]
@@ -230,6 +249,9 @@ impl WireCondition {
             inbound: c.inbound.clone(),
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
+            user_id: c.user_id.clone(),
+            android_user: c.android_user.clone(),
+            package_name: c.package_name.clone(),
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -262,6 +284,9 @@ impl WireCondition {
             inbound: c.inbound.clone(),
             inbound_type: c.inbound_type.clone(),
             auth_user: c.auth_user.clone(),
+            user_id: c.user_id.clone(),
+            android_user: c.android_user.clone(),
+            package_name: c.package_name.clone(),
             rule_set: c.rule_set.clone(),
             rule_set_ip_cidr_match_source: c.rule_set_ip_cidr_match_source,
             ip_is_private: false,
@@ -293,6 +318,9 @@ impl WireCondition {
             && self.inbound.is_empty()
             && self.inbound_type.is_empty()
             && self.auth_user.is_empty()
+            && self.user_id.is_empty()
+            && self.android_user.is_empty()
+            && self.package_name.is_empty()
             && self.rule_set.is_empty()
             && !self.ip_is_private
             && !self.source_ip_is_private
@@ -339,6 +367,9 @@ impl WireCondition {
             inbound: self.inbound,
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
+            user_id: self.user_id,
+            android_user: self.android_user,
+            package_name: self.package_name,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
             not: RoutingNotCondition::default(),
@@ -367,6 +398,9 @@ impl WireCondition {
             inbound: self.inbound,
             inbound_type: self.inbound_type,
             auth_user: self.auth_user,
+            user_id: self.user_id,
+            android_user: self.android_user,
+            package_name: self.package_name,
             rule_set: self.rule_set,
             rule_set_ip_cidr_match_source: self.rule_set_ip_cidr_match_source,
         }
@@ -535,6 +569,15 @@ pub struct RoutingCondition {
     /// Authenticated inbound user names (`auth_user(...)`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_user: Vec<String>,
+    /// Process numeric user IDs (`user_id` / `uid`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_id: Vec<String>,
+    /// Android multi-user profile IDs (`android_user`, derived as `uid / 100000`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub android_user: Vec<String>,
+    /// Android application package names (`package_name`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_name: Vec<String>,
     /// `sing-box` rule-set tags (`rule_set: ["geosite-cn", ...]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
@@ -591,6 +634,12 @@ pub struct RoutingNotCondition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_user: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_id: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub android_user: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_name: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_set: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub rule_set_ip_cidr_match_source: bool,
@@ -618,6 +667,9 @@ impl RoutingCondition {
             ("inbound", self.inbound.as_slice()),
             ("inbound_type", self.inbound_type.as_slice()),
             ("auth_user", self.auth_user.as_slice()),
+            ("user_id", self.user_id.as_slice()),
+            ("android_user", self.android_user.as_slice()),
+            ("package_name", self.package_name.as_slice()),
             ("rule_set", self.rule_set.as_slice()),
         ]
         .into_iter()
@@ -677,6 +729,9 @@ fn clash_api_rule_type(kind: &'static str) -> &'static str {
         "clash_mode" => "clash-mode",
         "inbound_type" => "inbound-type",
         "auth_user" => "auth-user",
+        "user_id" => "user-id",
+        "android_user" => "android-user",
+        "package_name" => "package-name",
         "rule_set" => "rule-set",
         other => other,
     }

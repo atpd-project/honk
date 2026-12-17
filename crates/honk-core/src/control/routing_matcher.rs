@@ -565,6 +565,9 @@ impl RoutingPushPlan {
                     CompiledPredicate::Inbound(_)
                     | CompiledPredicate::InboundType(_)
                     | CompiledPredicate::AuthUser(_)
+                    | CompiledPredicate::UserId(_)
+                    | CompiledPredicate::AndroidUser(_)
+                    | CompiledPredicate::PackageName(_)
                     | CompiledPredicate::RuleSet { .. } => KernelPredicate::UserspaceOnly,
                 };
                 conditions.push(KernelCondition {

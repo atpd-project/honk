@@ -211,6 +211,20 @@ impl DeviceIo {
             },
         }
     }
+
+    #[cfg(windows)]
+    fn try_recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tokio(device) => device.try_recv(buf),
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_send(&self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tokio(device) => device.try_send(buf),
+        }
+    }
 }
 
 #[cfg(unix)]

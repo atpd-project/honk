@@ -298,10 +298,7 @@ impl InboundRouter for CoreInboundRouter {
                         io::Error::new(io::ErrorKind::AddrNotAvailable, "UDP DNS lookup empty")
                     })?,
             };
-            return ep
-                .open_udp(resolved_addr, self.connect_timeout)
-                .await
-                .map_err(io::Error::other);
+            return ep.dial_udp(resolved_addr).await.map_err(io::Error::other);
         }
 
         match decision.route {

@@ -610,33 +610,6 @@ async fn c14_empty_refresh_has_no_body_snapshot() {
     assert_eq!(cp.config.read().await.as_ref(), &config);
 }
 
-#[cfg(feature = "clash-api")]
-fn clash_state_for(cp: &ControlPlane) -> Arc<honk_clash_api::gateway::ClashState> {
-    Arc::new(honk_clash_api::gateway::ClashState {
-        config: cp.config_handle(),
-        diagnostics: cp.diagnostics_handle(),
-        stats: cp.stats_handle(),
-        alive_set: cp.alive_set(),
-        group_manager: cp.group_manager(),
-        cache_db: None,
-        connection_tracker: cp.connection_tracker(),
-        proxy_registry: cp.proxy_registry(),
-        runtime_registry: cp.runtime_registry(),
-        mode_state: cp.mode_state.clone().unwrap(),
-        datapath_flags: cp.datapath_flags_handle().unwrap(),
-        control: Some(cp.control_client()),
-        ui_download: cp.ui_download_handle(),
-        secret: String::new(),
-        connection_pool: cp.connection_pool(),
-        external_ui: String::new(),
-        router: cp.traffic_router(),
-        log_handle: honk_clash_api::gateway::logs::layer::<tracing_subscriber::Registry>().1,
-        dns_service: cp.dns_service(),
-        stream_samplers: Arc::new(honk_clash_api::gateway::StreamSamplers::new()),
-    })
-}
-
-#[cfg(feature = "clash-api")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c14_get_waits_for_a_consistent_reload_commit() {
     use futures::FutureExt;
@@ -651,33 +624,6 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
         )
         .await,
     );
-    let state = clash_state_for(&cp);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let request_polled = Arc::new(tokio::sync::Notify::new());
-    let request_pending = Arc::new(AtomicBool::new(false));
-    let polled = request_polled.clone();
-    let pending = request_pending.clone();
-    let app = honk_clash_api::gateway::router(state).layer(axum::middleware::from_fn(
-        move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let polled = polled.clone();
-            let pending = pending.clone();
-            async move {
-                let response = next.run(request);
-                tokio::pin!(response);
-                let first_poll = response.as_mut().now_or_never();
-                pending.store(first_poll.is_none(), Ordering::SeqCst);
-                polled.notify_one();
-                match first_poll {
-                    Some(response) => response,
-                    None => response.await,
-                }
-            }
-        },
-    ));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
     let entered = Arc::new(tokio::sync::Notify::new());
     let (release, blocked) = std::sync::mpsc::channel();
     let notice = entered.clone();
@@ -690,80 +636,34 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
         reload(&reloader, changed_routing_config(), warning("new", 2)).await
     });
     entered.notified().await;
-    let response = tokio::spawn(async move {
-        reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(format!("http://{address}/configs"))
-            .send()
-            .await
-            .unwrap()
+
+    let reader_polled = Arc::new(tokio::sync::Notify::new());
+    let reader_pending = Arc::new(AtomicBool::new(false));
+    let polled = reader_polled.clone();
+    let pending = reader_pending.clone();
+    let reader_cp = cp.clone();
+    let snapshot_task = tokio::spawn(async move {
+        let config_handle = reader_cp.config_handle();
+        let read_fut = config_handle.read();
+        tokio::pin!(read_fut);
+        let first_poll = read_fut.as_mut().now_or_never();
+        pending.store(first_poll.is_none(), Ordering::SeqCst);
+        polled.notify_one();
+        let cfg = match first_poll {
+            Some(guard) => guard,
+            None => read_fut.await,
+        };
+        let diag = reader_cp.diagnostics_handle().snapshot();
+        (cfg.global.log_level.clone(), diag)
     });
-    tokio::time::timeout(Duration::from_secs(2), request_polled.notified())
+    tokio::time::timeout(Duration::from_secs(2), reader_polled.notified())
         .await
         .unwrap();
     release.send(()).unwrap();
     assert!(committing.await.unwrap());
-    assert!(request_pending.load(Ordering::SeqCst));
-    let body: serde_json::Value = response.await.unwrap().json().await.unwrap();
-    assert_eq!(body["log-level"], "info");
-    assert_eq!(body["honk-diagnostics"]["generation"], 1);
-    assert_eq!(body["honk-diagnostics"]["diagnostics"][0]["code"], "new");
-    server.abort();
-}
-
-#[cfg(feature = "clash-api")]
-#[tokio::test]
-async fn clash_api_serve_when_ready_waits_for_signal_before_binding() {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-
-    let mut cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
-    let state = clash_state_for(&cp);
-    let tracker = cp.connection_tracker();
-    let rx = cp.subscribe_clash_api_ready();
-
-    let server = tokio::spawn(honk_clash_api::gateway::serve_when_ready(state, addr, rx));
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(
-        tokio::net::TcpStream::connect(addr).await.is_err(),
-        "Clash API must not bind before readiness signal"
-    );
-    assert!(!tracker.is_enabled());
-
-    let ready_tx = cp.clash_api_ready.take().expect("ready sender installed");
-    ready_tx.send(()).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "Clash API did not bind after readiness signal"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(tracker.is_enabled());
-    server.abort();
-}
-
-#[cfg(feature = "clash-api")]
-#[tokio::test]
-async fn clash_api_serve_when_ready_exits_without_binding_when_dropped() {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-
-    let mut cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
-    let state = clash_state_for(&cp);
-    let tracker = cp.connection_tracker();
-    let rx = cp.subscribe_clash_api_ready();
-    drop(cp.clash_api_ready.take());
-
-    honk_clash_api::gateway::serve_when_ready(state, addr, rx).await;
-    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
-    assert!(!tracker.is_enabled());
+    assert!(reader_pending.load(Ordering::SeqCst));
+    let (log_level, diag) = snapshot_task.await.unwrap();
+    assert_eq!(log_level, "info");
+    assert_eq!(diag.generation, 1);
+    assert_eq!(diag.diagnostics[0].code, "new");
 }

@@ -124,13 +124,13 @@ fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task:
 #[cfg(test)]
 type PreDnsPublicationHook = Box<dyn FnOnce(&Arc<GroupManager>) + Send>;
 
-#[cfg(all(test, feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
 struct ClashPublicationPause {
     unlocked: Arc<tokio::sync::Notify>,
     resume: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(test, feature = "clash-api"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
 impl Drop for ClashPublicationPause {
     fn drop(&mut self) {
         self.unlocked.notify_one();
@@ -252,7 +252,7 @@ pub struct ControlPlane {
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(all(test, feature = "clash-api"))]
+    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
     clash_publication_pause: parking_lot::Mutex<Option<ClashPublicationPause>>,
     /// Interface watcher, stopped and joined before `detach_hooks` during
     /// shutdown so it cannot re-attach hooks mid-drain.
@@ -347,7 +347,7 @@ impl ControlPlane {
         self.datapath_flags.clone()
     }
 
-    async fn initialize_datapath_flags(
+    pub async fn initialize_datapath_flags(
         &self,
         nfqueue_enabled: bool,
         nfqueue_ready: bool,
@@ -461,6 +461,25 @@ impl ControlPlane {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.clash_api_ready = Some(tx);
         rx
+    }
+
+    #[cfg(all(any(test, feature = "test-support"), feature = "clash-api"))]
+    pub fn install_clash_publication_pause(
+        &self,
+        unlocked: Arc<tokio::sync::Notify>,
+        resume: std::sync::mpsc::Receiver<()>,
+    ) {
+        *self.clash_publication_pause.lock() = Some(ClashPublicationPause { unlocked, resume });
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn reload_group_manager_for_test(&self) -> anyhow::Result<()> {
+        self.reload_group_manager().await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn lock_udp_warm_task_for_test(&self) -> impl Drop + '_ {
+        self.udp_warm_task.lock().await
     }
 
     #[cfg(feature = "native-api")]

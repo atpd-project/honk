@@ -122,6 +122,8 @@ udp-bench = []
 reload-bench = []
 reload-alloc-bench = ["reload-bench"]
 reload-bench-counters = ["reload-bench"]
+# Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
+test-support = []
 
 [build-dependencies]
 anyhow.workspace = true

@@ -2789,3 +2789,57 @@ async fn stats_exposes_udp_metrics() {
     assert_eq!(warm["sessions"]["tuic"], 0);
     assert_eq!(warm["sessions"]["hysteria2"], 0);
 }
+
+#[tokio::test]
+async fn clash_api_serve_when_ready_waits_for_signal_before_binding() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let app = spawn_app("", "").await;
+    let state = Arc::clone(&app.state);
+    let tracker = Arc::clone(&state.connection_tracker);
+    tracker.disable_api();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
+    let server = tokio::spawn(clash_api::serve_when_ready(state, addr, ready_rx));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        tokio::net::TcpStream::connect(addr).await.is_err(),
+        "Clash API must not bind before readiness signal"
+    );
+    assert!(!tracker.is_enabled());
+
+    ready_tx.send(()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Clash API did not bind after readiness signal"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(tracker.is_enabled());
+    server.abort();
+}
+
+#[tokio::test]
+async fn clash_api_serve_when_ready_exits_without_binding_when_dropped() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let app = spawn_app("", "").await;
+    let state = Arc::clone(&app.state);
+    let tracker = Arc::clone(&state.connection_tracker);
+    tracker.disable_api();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    drop(ready_tx);
+
+    clash_api::serve_when_ready(state, addr, ready_rx).await;
+    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    assert!(!tracker.is_enabled());
+}

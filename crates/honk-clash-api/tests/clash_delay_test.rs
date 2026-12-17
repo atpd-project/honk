@@ -1,10 +1,152 @@
-use super::{canonical_socks5, control_plane};
-use crate::control::ControlPlane;
-use crate::control::tests::support::changed_routing_config;
-use crate::ebpf::RoutingPushPhase;
-use crate::mode::ModeState;
-use crate::test_support::{Socks5Relay, socks5_chain, socks5_relay};
+#![cfg(unix)]
+#![allow(clippy::clone_on_ref_ptr)]
+
 use honk_clash_api::gateway::{self as clash_api, ClashState};
+use honk_core::control::ControlPlane;
+use honk_core::ebpf::RoutingPushPhase;
+use honk_core::mode::ModeState;
+
+fn canonical_socks5(
+    name: &str,
+    address: &str,
+    port: u16,
+    subscription_id: Option<uuid::Uuid>,
+) -> honk_config::node::Node {
+    let mut node = honk_config::node::Node {
+        name: name.to_owned(),
+        address: address.to_owned(),
+        port,
+        outbound: honk_config::node::OutboundConfig::from_protocol(
+            honk_config::types::NodeProtocol::Socks5,
+        ),
+        subscription_id,
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+    node
+}
+
+fn test_dns_forwarder() -> Arc<honk_core::dns::forwarder::DnsForwarder> {
+    let cache = Arc::new(tokio::sync::Mutex::new(
+        honk_core::dns::cache::DnsCache::new(100),
+    ));
+    let router = Arc::new(
+        honk_core::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
+            rules: vec![],
+            fallback: "default".into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let upstream_pool = Arc::new(
+        honk_core::dns::upstream_pool::UpstreamPool::new(
+            &[honk_config::dns::DnsUpstream {
+                name: "default".into(),
+                address: "8.8.8.8:53".into(),
+                protocol: honk_config::types::DnsProtocol::Udp,
+                tls_server_name: None,
+                outbound: None,
+                ..Default::default()
+            }],
+            Arc::clone(&router),
+        )
+        .unwrap(),
+    );
+    honk_core::dns::forwarder::DnsForwarder::new(upstream_pool, cache, router)
+        .with_cache_enabled(false)
+        .into()
+}
+
+fn control_plane(config: honk_config::Config) -> ControlPlane {
+    ControlPlane::new(
+        config,
+        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
+        honk_core::routing::Router::new(&[], "direct").expect("test router"),
+        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().expect("test proxy registry")),
+        honk_core::dns::DnsResolver::new(&honk_config::dns::DnsConfig::default())
+            .expect("test DNS resolver"),
+        test_dns_forwarder(),
+    )
+    .expect("test control plane")
+}
+
+fn changed_routing_config() -> honk_config::Config {
+    let mut config = honk_config::Config::default();
+    config
+        .routing
+        .rules
+        .push(honk_config::routing::RoutingRule {
+            name: "reload-change".into(),
+            condition: honk_config::routing::RoutingCondition {
+                domain: vec!["reload.example".into()],
+                ..Default::default()
+            },
+            outbound: honk_config::routing::RoutingOutbound::Simple("direct".into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        });
+    config
+}
+
+struct Socks5Relay {
+    addr: SocketAddr,
+    requests: Arc<parking_lot::Mutex<Vec<SocketAddr>>>,
+}
+
+async fn socks5_relay() -> Socks5Relay {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests: Arc<parking_lot::Mutex<Vec<_>>> = Arc::default();
+    let log = Arc::clone(&requests);
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                let mut greeting = [0u8; 2];
+                client.read_exact(&mut greeting).await.unwrap();
+                let mut methods = vec![0u8; greeting[1] as usize];
+                client.read_exact(&mut methods).await.unwrap();
+                client.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0u8; 10];
+                client.read_exact(&mut request).await.unwrap();
+                assert_eq!(request[..4], [5, 1, 0, 1], "IPv4 CONNECT");
+                let target = SocketAddr::from((
+                    [request[4], request[5], request[6], request[7]],
+                    u16::from_be_bytes([request[8], request[9]]),
+                ));
+                log.lock().push(target);
+                let mut upstream = TcpStream::connect(target).await.unwrap();
+                client
+                    .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    Socks5Relay { addr, requests }
+}
+
+fn socks5_chain(front: &Socks5Relay, land: &Socks5Relay) -> [honk_config::node::Node; 3] {
+    use honk_config::node::{Node, OutboundConfig};
+    let socks5 = |name: &str, relay: &Socks5Relay| {
+        let mut node = Node {
+            name: name.into(),
+            address: relay.addr.to_string(),
+            port: relay.addr.port(),
+            outbound: OutboundConfig::Socks5(Default::default()),
+            ..Default::default()
+        };
+        node.id = node.derive_id();
+        node
+    };
+    let front = socks5("front", front);
+    let land = socks5("land", land);
+    let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
+    [via, front, land]
+}
 use honk_config::{
     Config,
     group::GroupPolicy,
@@ -253,14 +395,14 @@ async fn publish_while_warm_blocked(
     config: Config,
     after_publication: impl FnOnce(),
 ) -> JoinHandle<bool> {
-    let generation = control.runtime_registry.read().generation();
+    let generation = control.runtime_registry().read().generation();
     let plane = Arc::clone(control);
     let reload = tokio::spawn(async move {
         plane
             .reload_runtime_config(config, Default::default())
             .await
     });
-    while control.runtime_registry.read().generation() == generation {
+    while control.runtime_registry().read().generation() == generation {
         assert!(!reload.is_finished(), "reload ended before publication");
         tokio::task::yield_now().await;
     }
@@ -290,13 +432,13 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     let is_alive = || alive.is_alive_for(a, ProbeDomain::Tcp, IpVersion::V4);
     let force_dead = || alive.report_unavailable_forced(a, ProbeDomain::Tcp, IpVersion::V4);
 
-    let prior = control.runtime_registry.read().clone();
+    let prior = control.runtime_registry().read().clone();
     let mut unrelated = config_a.clone();
     unrelated.nodes.push(Config::builtin_block_node());
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, unrelated).await;
-            let successor = control.runtime_registry.read();
+            let successor = control.runtime_registry().read();
             assert!(!Arc::ptr_eq(
                 &prior.get(&a).unwrap(),
                 &successor.get(&a).unwrap()
@@ -319,7 +461,7 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, replaced_exit).await;
-            let successor = control.runtime_registry.read();
+            let successor = control.runtime_registry().read();
             let exit = config_a.nodes[2].id;
             assert!(!Arc::ptr_eq(
                 &prior.get(&exit).unwrap(),
@@ -430,7 +572,7 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     assert_eq!(delay.visible_delay("via").await, Some(measured));
 
     // Registrations must already agree with the published runtime while warm-up waits.
-    let warm = control.udp_warm_task.lock().await;
+    let warm = control.lock_udp_warm_task_for_test().await;
     let (response, reload) = delay
         .measure(
             "204 No Content",
@@ -502,7 +644,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     let mut config = urltest_config(vec![node]);
     let (control, api, server) = spawn_clash(config.clone()).await;
     let delay = ClashDelay::new(api, Some(exit), "/proxies/steady/delay", "delay");
-    let runtime = || control.runtime_registry.read().get(&id).unwrap();
+    let runtime = || control.runtime_registry().read().get(&id).unwrap();
     let history = || {
         control
             .alive_set
@@ -553,7 +695,7 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
                     .await
             );
             assert!(Arc::ptr_eq(&retained, &runtime()));
-            assert!(control.alive_set.registered_nodes().contains_key(&id));
+            assert!(control.alive_set().registered_nodes().contains_key(&id));
         })
         .await;
     let measured = delay.success(response);
@@ -595,10 +737,7 @@ fn pause_after_publication(
 ) -> (Arc<tokio::sync::Notify>, std::sync::mpsc::Sender<()>) {
     let unlocked = Arc::new(tokio::sync::Notify::new());
     let (resume_tx, resume) = std::sync::mpsc::channel();
-    *control.clash_publication_pause.lock() = Some(crate::control::ClashPublicationPause {
-        unlocked: Arc::clone(&unlocked),
-        resume,
-    });
+    control.install_clash_publication_pause(Arc::clone(&unlocked), resume);
     (unlocked, resume_tx)
 }
 
@@ -623,7 +762,7 @@ async fn clash_ungrouped_delay_only_updates_display_history() {
         );
     }));
     let average = alive.get_moving_average(id, domain, family);
-    let score = control.group_manager.read().score_cache_snapshot();
+    let score = control.group_manager().read().score_cache_snapshot();
     assert_eq!(delay.visible_delay("measured").await, None);
 
     let mut measured = 0;
@@ -649,7 +788,7 @@ async fn clash_ungrouped_delay_only_updates_display_history() {
     let health = alive.get_probe_history(id, domain, family);
     assert_eq!(health.len(), 1);
     assert!(!health[0].success);
-    assert_eq!(control.group_manager.read().score_cache_snapshot(), score);
+    assert_eq!(control.group_manager().read().score_cache_snapshot(), score);
 
     let (response, successor) = delay
         .measure("204 No Content", async {
@@ -685,7 +824,9 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
     let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
     let restored = Duration::from_millis(394);
     let restored_at = std::time::SystemTime::now() + Duration::from_secs(3600);
-    control.alive_set.restore_latency(id, restored, restored_at);
+    control
+        .alive_set()
+        .restore_latency(id, restored, restored_at);
     assert_eq!(delay.visible_delay("measured").await, Some(394));
     // A's first HEAD has already succeeded. B publishes before A's second HEAD
     // receives EOF, so A returns its own earlier first-round measurement.
@@ -712,20 +853,20 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
 
     for full_reload in [false, true] {
         let before = delay.document("/proxies/measured").await;
-        let generation = control.runtime_registry.read().generation();
+        let generation = control.runtime_registry().read().generation();
         let (response, ()) = delay
             .measure("204 No Content", async {
                 if full_reload {
                     config.nodes.push(Config::builtin_direct_node());
                     reload(&control, config.clone()).await;
                 } else {
-                    control.reload_group_manager().await.unwrap();
+                    control.reload_group_manager_for_test().await.unwrap();
                 }
                 assert_eq!(
-                    control.runtime_registry.read().generation() != generation,
+                    control.runtime_registry().read().generation() != generation,
                     full_reload
                 );
-                assert!(!control.alive_set.registered_nodes().contains_key(&id));
+                assert!(!control.alive_set().registered_nodes().contains_key(&id));
                 assert_eq!(
                     delay.document("/proxies/measured").await["history"],
                     before["history"]
@@ -782,10 +923,10 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
         .measure("204 No Content", async {
             let mut absent = config.clone();
             absent.nodes.retain(|node| node.id != id);
-            *control.config.write().await = Arc::new(absent);
-            control.reload_group_manager().await.unwrap();
-            *control.config.write().await = Arc::new(config.clone());
-            control.reload_group_manager().await.unwrap();
+            *control.config_handle().write().await = Arc::new(absent);
+            control.reload_group_manager_for_test().await.unwrap();
+            *control.config_handle().write().await = Arc::new(config.clone());
+            control.reload_group_manager_for_test().await.unwrap();
         })
         .await;
     delay.success(response);
@@ -828,22 +969,25 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     config.nodes.push(new);
     let (control, api, server) = spawn_clash(config).await;
     let mut delay = ClashDelay::new(api, Some(old_exit), "/group/pool/delay", "old");
-    let generation = control.runtime_registry.read().generation();
+    let generation = control.runtime_registry().read().generation();
     let (unlocked, resume_tx) = pause_after_publication(&control);
     let (response, (rebuild, resume_tx)) = delay
         .measure("204 No Content", async {
-            Arc::make_mut(&mut *control.config.write().await).groups[0].nodes = vec![new_id];
+            Arc::make_mut(&mut *control.config_handle().write().await).groups[0].nodes =
+                vec![new_id];
             let runtime = tokio::runtime::Handle::current();
             let plane = Arc::clone(&control);
             let rebuild = tokio::task::spawn_blocking(move || {
-                runtime.block_on(plane.reload_group_manager()).unwrap();
+                runtime
+                    .block_on(plane.reload_group_manager_for_test())
+                    .unwrap();
             });
             unlocked.notified().await;
             (rebuild, resume_tx)
         })
         .await;
     delay.success(response);
-    assert_eq!(control.runtime_registry.read().generation(), generation);
+    assert_eq!(control.runtime_registry().read().generation(), generation);
     assert_eq!(delay.visible_delay("old").await, None);
     assert!(
         control
@@ -852,10 +996,10 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
             .is_empty()
     );
     assert_eq!(
-        control.group_manager.read().get_urltest_selection("pool"),
+        control.group_manager().read().get_urltest_selection("pool"),
         None
     );
-    assert!(control.alive_set.is_group_idle("pool"));
+    assert!(control.alive_set().is_group_idle("pool"));
     resume_tx.send(()).unwrap();
     rebuild.await.unwrap();
 
@@ -872,7 +1016,7 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
             .as_deref(),
         Some("new")
     );
-    assert!(!control.alive_set.is_group_idle("pool"));
+    assert!(!control.alive_set().is_group_idle("pool"));
     server.abort();
 }
 
@@ -884,9 +1028,9 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     config.nodes.push(direct);
     let (control, api, server) = spawn_clash(config.clone()).await;
     let delay = ClashDelay::new(api, None, "/proxies/direct/delay", "delay");
-    let runtime = || control.runtime_registry.read().get(&id).unwrap();
+    let runtime = || control.runtime_registry().read().get(&id).unwrap();
     let retained = runtime();
-    let registered = || control.alive_set.registered_nodes().contains_key(&id);
+    let registered = || control.alive_set().registered_nodes().contains_key(&id);
     assert!(!registered());
 
     config
@@ -928,7 +1072,7 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
     let (response, ()) = delay
         .measure("204 No Content", async {
             reload(&control, without_direct).await;
-            assert!(control.runtime_registry.read().get(&id).is_none());
+            assert!(control.runtime_registry().read().get(&id).is_none());
             reload(&control, config).await;
             assert!(!registered());
             assert!(!Arc::ptr_eq(&runtime(), &retained));
@@ -967,10 +1111,10 @@ async fn delay_cannot_select_a_successor(
     let (control, api, server) = spawn_clash(urltest_config(vec![old_node])).await;
     let mut delay = ClashDelay::new(api, Some(old), path, old_key);
     let successor = urltest_config(vec![peer_node("new", &new), Config::builtin_block_node()]);
-    let choice = || control.group_manager.read().get_urltest_selection("pool");
-    let idle = || control.alive_set.is_group_idle("pool");
+    let choice = || control.group_manager().read().get_urltest_selection("pool");
+    let idle = || control.alive_set().is_group_idle("pool");
 
-    let warm = control.udp_warm_task.lock().await;
+    let warm = control.lock_udp_warm_task_for_test().await;
     let (response, reload) = delay
         .measure(
             "204 No Content",

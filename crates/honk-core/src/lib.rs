@@ -32,7 +32,6 @@ pub mod daens;
 pub(crate) mod degradations;
 pub(crate) mod digest;
 pub mod dns;
-#[cfg(unix)]
 pub(crate) mod download_route;
 #[cfg(unix)]
 pub mod ebpf;
@@ -80,7 +79,7 @@ pub mod stats;
 pub mod subscription;
 #[cfg(all(unix, feature = "ebpf"))]
 mod sysctl;
-#[cfg(all(unix, feature = "tailscale"))]
+#[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]
 pub mod userspace;

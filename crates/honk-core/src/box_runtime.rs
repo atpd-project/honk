@@ -291,6 +291,55 @@ impl Lifecycle for HealthCheckComponent {
     }
 }
 
+/// Cross-platform Tailscale/Headscale runtime lifecycle component for [`BoxRuntime`].
+#[cfg(all(feature = "userspace", feature = "tailscale"))]
+pub struct TailscaleComponent {
+    config: Config,
+    state_db: Option<Arc<crate::state::StateDb>>,
+    manager: tokio::sync::Mutex<Option<Arc<crate::tailscale::TailscaleManager>>>,
+}
+
+#[cfg(all(feature = "userspace", feature = "tailscale"))]
+impl TailscaleComponent {
+    pub fn new(config: Config, state_db: Option<Arc<crate::state::StateDb>>) -> Self {
+        Self {
+            config,
+            state_db,
+            manager: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(all(feature = "userspace", feature = "tailscale"))]
+#[async_trait::async_trait]
+impl Lifecycle for TailscaleComponent {
+    fn name(&self) -> &str {
+        "tailscale"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage == StartStage::Start && !self.config.tailscales.is_empty() {
+            let mgr = crate::tailscale::TailscaleManager::start_all(
+                &self.config,
+                self.state_db.clone(),
+                Arc::new(|name| {
+                    tracing::debug!(instance = %name, "tailscale liveness changed");
+                }),
+            )
+            .await?;
+            *self.manager.lock().await = Some(mgr);
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if let Some(mgr) = self.manager.lock().await.take() {
+            mgr.shutdown().await;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

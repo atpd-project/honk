@@ -36,7 +36,7 @@ rprx = ["core", "honk-core/rprx"]
 clash-api = ["honk-core/clash-api"]
 native-api = ["core", "honk-core/native-api"]
 native-ui = ["core", "honk-core/native-ui"]
-tailscale = ["core", "honk-core/tailscale"]
+tailscale = ["honk-core/tailscale"]
 mcp = ["core", "honk-core/mcp"]
 dns-syslog = ["core", "honk-core/dns-syslog"]
 

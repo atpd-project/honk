@@ -159,6 +159,13 @@ mod userspace_entry {
                 Arc::clone(&router),
             )));
         }
+        #[cfg(feature = "tailscale")]
+        if !cfg.tailscales.is_empty() {
+            box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
+                cfg.clone(),
+                userspace.state_db(),
+            )));
+        }
         if !cfg.nodes.is_empty() {
             let (check_interval, check_timeout) = userspace.check_schedule();
             box_rt.register_component(Arc::new(HealthCheckComponent::new(

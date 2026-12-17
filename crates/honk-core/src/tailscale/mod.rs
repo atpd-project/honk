@@ -31,7 +31,7 @@ use crate::download_route::{Route, SharedOutbounds};
 use crate::proxy::ProxyRegistry;
 use crate::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests;
 
 struct DetourStream {

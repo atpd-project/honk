@@ -304,6 +304,17 @@ pub enum SystemServiceConfig {
     },
 }
 
+impl SystemServiceConfig {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::OomKiller { tag, .. }
+            | Self::SsmApi { tag, .. }
+            | Self::Derp { tag, .. }
+            | Self::Resolved { tag, .. } => tag,
+        }
+    }
+}
+
 fn default_oomkiller_tag() -> String {
     "oomkiller".to_owned()
 }

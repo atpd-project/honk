@@ -270,3 +270,65 @@ fn sing_box_dns_and_route_1_12_fields_and_jsonc_round_trip() {
         Some("7d")
     );
 }
+
+#[test]
+fn sing_box_cross_block_route_references_validate_and_fail_closed() {
+    let valid = r#"{
+      "http_clients": [
+        { "tag": "hc-direct", "detour": "direct" }
+      ],
+      "dns": {
+        "servers": [
+          { "type": "udp", "tag": "dns-local", "server": "223.5.5.5" }
+        ]
+      },
+      "route": {
+        "default_domain_resolver": "dns-local",
+        "default_http_client": "hc-direct",
+        "default_domain_match_strategy": "prefer_fqdn",
+        "final": "direct"
+      }
+    }"#;
+    let parsed = Config::from_json(valid).expect("valid cross-block config must parse");
+    parsed
+        .validate()
+        .expect("valid cross-block references must validate");
+
+    let bad_resolver = r#"{
+      "dns": {
+        "servers": [
+          { "type": "udp", "tag": "dns-local", "server": "223.5.5.5" }
+        ]
+      },
+      "route": {
+        "default_domain_resolver": "missing-dns"
+      }
+    }"#;
+    let parsed_bad_resolver = Config::from_json(bad_resolver).expect("parses before validation");
+    assert!(
+        parsed_bad_resolver.validate().is_err(),
+        "unknown route.default_domain_resolver must fail validation"
+    );
+
+    let bad_http_client = r#"{
+      "route": {
+        "default_http_client": "missing-client"
+      }
+    }"#;
+    let parsed_bad_client = Config::from_json(bad_http_client).expect("parses before validation");
+    assert!(
+        parsed_bad_client.validate().is_err(),
+        "unknown route.default_http_client must fail validation"
+    );
+
+    let bad_strategy = r#"{
+      "route": {
+        "default_domain_match_strategy": "bogus"
+      }
+    }"#;
+    let parsed_bad_strategy = Config::from_json(bad_strategy).expect("parses before validation");
+    assert!(
+        parsed_bad_strategy.validate().is_err(),
+        "invalid route.default_domain_match_strategy must fail validation"
+    );
+}

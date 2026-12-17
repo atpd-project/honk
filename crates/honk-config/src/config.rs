@@ -1870,6 +1870,42 @@ impl Config {
                 ));
             }
         }
+        if let Some(default_client) = self.routing.default_http_client.as_deref()
+            && !default_client.trim().is_empty()
+            && !seen_http_clients.contains(default_client)
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_http_client"),
+                "unknown-default-http-client",
+                "route.default_http_client references an undeclared http_clients tag",
+            ));
+        }
+        if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
+            let server = resolver.server().trim();
+            let exists = !server.is_empty()
+                && (self.dns.upstream.iter().any(|u| u.name == server)
+                    || self.dns.fakeip.as_ref().is_some_and(|f| f.tag == server));
+            if !exists {
+                return Err(config_validation_error(
+                    source,
+                    SettingPath::new("route").field("default_domain_resolver"),
+                    "unknown-default-domain-resolver",
+                    "route.default_domain_resolver references an undeclared dns server tag",
+                ));
+            }
+        }
+        if let Some(strategy) = self.routing.default_domain_match_strategy.as_deref()
+            && !strategy.is_empty()
+            && !matches!(strategy, "as_is" | "prefer_fqdn" | "prefer_sniffhost")
+        {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_domain_match_strategy"),
+                "invalid-config-value",
+                "route.default_domain_match_strategy must be one of as_is, prefer_fqdn, or prefer_sniffhost",
+            ));
+        }
         let mut seen_rule_sets = std::collections::HashSet::new();
         for (index, rs) in self.routing.rule_set.iter().enumerate() {
             if rs.tag.trim().is_empty() {

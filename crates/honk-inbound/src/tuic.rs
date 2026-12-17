@@ -296,7 +296,7 @@ pub async fn spawn(
                 let conn = match incoming.await {
                     Ok(c) => c,
                     Err(err) => {
-                        debug!(inbound = %name, error = %err, "tuic QUIC accept failed");
+                        warn!(inbound = %name, error = %err, "tuic QUIC accept failed");
                         return;
                     }
                 };

@@ -93,6 +93,12 @@ pub trait NativeApiBridge: Send + Sync {
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> anyhow::Result<NativeDbStartup>;
 
+    /// Export the active configuration revision from the Native API SQLite store.
+    fn export_db(&self, data_dir: &Path, with_secrets: bool) -> anyhow::Result<String>;
+
+    /// Export the active configuration revision from the Native API SQLite store to `out`.
+    fn export_db_to(&self, data_dir: &Path, out: &Path, with_secrets: bool) -> anyhow::Result<()>;
+
     /// Build the tracing subscriber layer that feeds the Native API log stream.
     fn tracing_layer(&self) -> Box<dyn Layer<Registry> + Send + Sync>;
 

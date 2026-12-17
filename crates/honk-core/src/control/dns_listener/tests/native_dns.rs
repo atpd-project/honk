@@ -3,14 +3,14 @@ use super::*;
 #[tokio::test]
 async fn native_log_records_bound_udp_success_and_header_only_refusal() {
     let (controller, _) = controller([192, 0, 2, 10]);
-    let api = Arc::new(crate::native_api::dns::DnsApi::new(
+    let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "bound-log".into(),
-        true,
         std::sync::Weak::new(),
+        true,
     ));
     controller
         .dns_service()
-        .attach_observer(Arc::downgrade(&api.recorder));
+        .attach_observer(Arc::downgrade(&recorder));
     let (mut listener, address, drain) =
         start_listener("udp://127.0.0.1:0", Arc::clone(&controller));
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -30,7 +30,7 @@ async fn native_log_records_bound_udp_success_and_header_only_refusal() {
         controller_with_config([192, 0, 2, 10], &honk_config::dns::DnsConfig::default(), 0);
     saturated
         .dns_service()
-        .attach_observer(Arc::downgrade(&api.recorder));
+        .attach_observer(Arc::downgrade(&recorder));
     let (mut listener, address, drain) = start_listener("udp://127.0.0.1:0", saturated);
     client
         .send_to(&query("refused.example", 2), address)
@@ -43,16 +43,12 @@ async fn native_log_records_bound_udp_success_and_header_only_refusal() {
     assert_eq!(length, 12);
     assert_eq!(bytes[3] & 15, 5);
     stop_listener(&mut listener, &drain).await;
-    let page = api.log_page_for_test();
-    let body = axum::body::to_bytes(page.into_body(), 262144)
-        .await
-        .unwrap();
-    let log: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(log["total"], 2);
-    assert_eq!(log["records"][0]["status"], "REFUSED");
-    assert_eq!(log["records"][0]["question"]["name"], "refused.example.");
-    assert_eq!(log["records"][0]["src"], source.to_string());
-    assert_eq!(log["records"][1]["answers"][0]["data"], "192.0.2.10");
+    let entries = recorder.history().view();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].response.ends_with(&[192, 0, 2, 10]));
+    assert_eq!(entries[1].response[3] & 15, 5);
+    assert_eq!(entries[1].question.name, "refused.example.");
+    assert_eq!(entries[1].source, Some(source));
 }
 
 #[tokio::test]

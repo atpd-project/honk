@@ -152,6 +152,20 @@ pub fn preload_startup_btf(cli: &Cli) {
 }
 
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
+    #[cfg(feature = "native-api")]
+    let bridge = native_api::GatewayNativeApiBridge::new();
+    handle_clash_command_with_native(
+        cli,
+        #[cfg(feature = "native-api")]
+        Some(&bridge),
+    )
+    .await
+}
+
+pub(crate) async fn handle_clash_command_with_native(
+    cli: &Cli,
+    #[cfg(feature = "native-api")] native_bridge: Option<&dyn crate::native_bridge::NativeApiBridge>,
+) -> anyhow::Result<()> {
     use std::time::Duration;
 
     let cmd = cli.command.as_ref().expect("subcommand required");
@@ -160,8 +174,10 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
             ConfigStore::File => Ok(Config::from_file(cli.config.to_str().unwrap())?),
             #[cfg(feature = "native-api")]
             ConfigStore::Db => {
-                let text = native_api::store::db::export(&cli.data_dir, true)
-                    .map_err(|error| anyhow::anyhow!("configuration db: {error}"))?;
+                let bridge = native_bridge.ok_or_else(|| {
+                    anyhow::anyhow!("--store db requires a registered native-api bridge")
+                })?;
+                let text = bridge.export_db(&cli.data_dir, true)?;
                 Ok(Config::from_json_str(&text)?)
             }
             #[cfg(not(feature = "native-api"))]
@@ -181,7 +197,10 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
                     without_secrets,
                 },
         } => {
-            native_api::store::db::export_to(&cli.data_dir, out, !without_secrets)?;
+            let bridge = native_bridge.ok_or_else(|| {
+                anyhow::anyhow!("config export requires a registered native-api bridge")
+            })?;
+            bridge.export_db_to(&cli.data_dir, out, !without_secrets)?;
             println!(
                 "Exported the active configuration revision to {}",
                 out.display()

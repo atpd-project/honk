@@ -1301,25 +1301,18 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     )));
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &config,
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
-    native.attach_for_test();
-    cp.configuration = Some(Arc::clone(&native.configuration.sources));
+    let core = crate::observe::Observation::for_test(&config);
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
         r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"]}],"route":{"final":"direct"}}"#,
     );
-    native
-        .configuration
-        .sources
-        .accept(native.configuration.sources.prepare_accept(&sources), 0);
-    native
-        .configuration
-        .sources
+    core.sources
+        .accept(core.sources.prepare_accept(&sources), 0);
+    core.sources
         .generation_committed(&crate::observe::catalog::revision_for(&config), 0);
-    let expected = native.configuration.sources.revision().unwrap();
+    let expected = core.sources.revision().unwrap();
     let mut candidate = config.clone();
     candidate.groups[0].default = Some(first.name.clone());
     let mut authorizations =
@@ -1338,8 +1331,8 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
         .unwrap()
         .accepted()
     );
-    let before = native.configuration.snapshot().unwrap();
-    assert_ne!(before["revision"], expected);
+    let before_revision = core.sources.revision().unwrap();
+    assert_ne!(before_revision, expected);
     let (result, applied) = tokio::sync::oneshot::channel();
     assert!(
         cp.dispatch_control_command(
@@ -1359,7 +1352,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
         .await
     );
     assert_eq!(applied.await.unwrap().outcome, ReloadOutcome::Rejected);
-    assert_eq!(native.configuration.snapshot().unwrap(), before);
+    assert_eq!(core.sources.revision().unwrap(), before_revision);
     let current = cp.config.read().await;
     assert_eq!(current.groups[0].default, None);
     assert!(current.nodes.iter().any(|node| node.id == replacement.id));
@@ -1371,13 +1364,17 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
 async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
     let config = cp.config.read().await.as_ref().clone();
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &config,
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
-    native.attach_for_test();
-    cp.configuration = Some(Arc::clone(&native.configuration.sources));
+    let core = crate::observe::Observation::for_test(&config);
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.configuration = Some(Arc::clone(&core.sources));
+    let snapshot_sources = || {
+        core.sources
+            .accepted
+            .read()
+            .as_ref()
+            .map(|a| (a.hashes.clone(), a.revision.clone(), a.generation))
+    };
     let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let first = cp
@@ -1392,7 +1389,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .await
         .unwrap();
     let generation = first.generation().unwrap();
-    let before = native.configuration.snapshot().unwrap();
+    let before = snapshot_sources().unwrap();
     let changed = source_update(r#"{"_note":"updated comment","route":{"final":"direct"}}"#);
 
     assert_eq!(
@@ -1408,15 +1405,12 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap(),
         ReloadOutcome::Noop { generation },
     );
-    let accepted = native.configuration.snapshot().unwrap();
+    let accepted = snapshot_sources().unwrap();
     let hash = crate::configuration::digest(changed.sources[0].content.as_bytes());
-    assert_eq!(accepted["sources"][0]["content_sha256"], hash);
-    assert_ne!(
-        accepted["sources"][0]["content_sha256"],
-        before["sources"][0]["content_sha256"]
-    );
-    assert_ne!(accepted["revision"], before["revision"]);
-    assert_eq!(accepted["generation_id"], before["generation_id"]);
+    assert_eq!(accepted.0[0], hash);
+    assert_ne!(accepted.0[0], before.0[0]);
+    assert_ne!(accepted.1, before.1);
+    assert_eq!(accepted.2, before.2);
 
     let mut restart_required = config.clone();
     restart_required.global.tproxy_port += 1;
@@ -1433,7 +1427,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .unwrap(),
         ReloadOutcome::Rejected,
     );
-    assert_eq!(native.configuration.snapshot().unwrap(), accepted);
+    assert_eq!(snapshot_sources().unwrap(), accepted);
 
     let provider = uuid::Uuid::new_v4();
     cp.merge_subscription_nodes(
@@ -1447,8 +1441,8 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         Vec::new(),
     )
     .await;
-    let derived = native.configuration.snapshot().unwrap();
-    assert_eq!(derived["sources"], accepted["sources"]);
+    let derived = snapshot_sources().unwrap();
+    assert_eq!(derived.0, accepted.0);
     assert!(
         cp.dns_controller
             .runtime_provider()
@@ -1470,10 +1464,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         .await
         .unwrap();
     assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
-    assert_eq!(
-        native.configuration.snapshot().unwrap()["sources"],
-        accepted["sources"]
-    );
+    assert_eq!(snapshot_sources().unwrap().0, accepted.0);
     drop(_reload);
 
     let programmatic = cp.config.read().await.as_ref().clone();
@@ -1481,7 +1472,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
         cp.reload_runtime_config(programmatic, Default::default())
             .await
     );
-    assert!(native.configuration.snapshot().is_none());
+    assert!(snapshot_sources().is_none());
 }
 
 #[cfg(feature = "native-api")]
@@ -1781,17 +1772,14 @@ async fn failed_reload_keeps_old_score_authority() {
 async fn post_publication_datapath_failure_is_committed_degraded() {
     let cp = test_cp_with_nfq(true).await;
     #[cfg(feature = "native-api")]
-    let (cp, native) = {
+    let (cp, core) = {
         let mut cp = cp;
         let config = cp.config.read().await.as_ref().clone();
-        let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-            &config,
-        ));
-        cp.native = Some(Arc::clone(&native.core));
-        cp.native_owner = Some(Arc::clone(&native) as _);
-        native.attach_for_test();
-        cp.configuration = Some(Arc::clone(&native.core.sources));
-        (cp, native)
+        let core = crate::observe::Observation::for_test(&config);
+        cp.native = Some(Arc::clone(&core));
+        cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+        cp.configuration = Some(Arc::clone(&core.sources));
+        (cp, core)
     };
     let first_revision = 1;
     assert!(
@@ -1836,17 +1824,13 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     assert_ne!(provider.current_generation(), before_dns);
     #[cfg(feature = "native-api")]
     {
-        let snapshot = native.configuration.snapshot().unwrap();
+        let accepted = core.sources.accepted.read();
+        let accepted = accepted.as_ref().unwrap();
         assert_eq!(
-            snapshot["sources"][0]["content_sha256"],
+            accepted.hashes[0],
             crate::configuration::digest(sources.sources[0].content.as_bytes())
         );
-        assert!(
-            snapshot["generation_id"]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!(":{}", before_dns.get() + 1))
-        );
+        assert_eq!(accepted.generation, before_dns.get() + 1);
     }
     assert_eq!(
         cp.config.read().await.routing.rules[0].name,

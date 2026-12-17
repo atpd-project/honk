@@ -219,6 +219,15 @@ impl crate::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         Ok(result)
     }
 
+    fn export_db(&self, data_dir: &Path, with_secrets: bool) -> anyhow::Result<String> {
+        super::store::db::export(data_dir, with_secrets)
+            .map_err(|error| anyhow::anyhow!("configuration db: {error}"))
+    }
+
+    fn export_db_to(&self, data_dir: &Path, out: &Path, with_secrets: bool) -> anyhow::Result<()> {
+        super::store::db::export_to(data_dir, out, with_secrets)
+    }
+
     fn tracing_layer(
         &self,
     ) -> Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync> {

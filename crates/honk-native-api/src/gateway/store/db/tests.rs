@@ -393,10 +393,12 @@ fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
     // page: 4096 of them take about 18 MiB.
     for batch in 0..8u64 {
         let rows = (0..512u64)
-            .map(|index| honk_adapter::DnsCacheRecord {
-                key: format!("{batch:032x}{index:032x}"),
-                expires_at: 10_000 + index,
-                value: vec![7; 4050],
+            .map(|index| {
+                (
+                    format!("{batch:032x}{index:032x}"),
+                    10_000 + index,
+                    vec![7; 4050],
+                )
             })
             .collect();
         db.write_dns(rows).unwrap();

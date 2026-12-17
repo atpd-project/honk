@@ -855,68 +855,85 @@ impl CacheDb {
 }
 
 impl honk_adapter::DnsCacheStore for CacheDb {
-    fn load_dns(&self) -> anyhow::Result<Vec<honk_adapter::DnsCacheRecord>> {
-        let mut rows = Vec::new();
-        self.for_each_dns(|key, wire| {
-            rows.push(honk_adapter::DnsCacheRecord {
-                key: key.to_owned(),
-                expires_unix: 0,
-                wire: wire.to_vec(),
-            });
-        })?;
-        Ok(rows)
+    fn load_fakeip(
+        &self,
+    ) -> Result<
+        (
+            Option<honk_adapter::FakeIpMetaRow>,
+            Vec<honk_adapter::FakeIpMappingRow>,
+        ),
+        honk_adapter::CacheStoreError,
+    > {
+        let (meta, entries) = CacheDb::load_fakeip(self)
+            .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))?;
+        let meta = meta.map(|m| honk_adapter::FakeIpMetaRow {
+            inet4_range: m.inet4_range,
+            inet6_range: m.inet6_range,
+            inet4_current: m.inet4_current,
+            inet6_current: m.inet6_current,
+        });
+        Ok((meta, entries))
     }
 
-    fn write_dns(&self, rows: Vec<honk_adapter::DnsCacheRecord>) -> anyhow::Result<()> {
-        let entries = rows
-            .into_iter()
-            .map(|r| (r.key, r.expires_unix, r.wire))
-            .collect();
-        CacheDb::write_dns(self, entries)
-            .map(|_| ())
-            .map_err(|(err, _)| anyhow::anyhow!("{err}"))
+    fn save_fakeip_mapping(
+        &self,
+        meta: honk_adapter::FakeIpMetaRow,
+        ip: String,
+        domain: String,
+        is_v6: bool,
+        updated_unix: u64,
+    ) {
+        CacheDb::save_fakeip_mapping(
+            self,
+            FakeIpMetaRow {
+                inet4_range: meta.inet4_range,
+                inet6_range: meta.inet6_range,
+                inet4_current: meta.inet4_current,
+                inet6_current: meta.inet6_current,
+            },
+            ip,
+            domain,
+            is_v6,
+            updated_unix,
+        );
     }
 
-    fn flush_dns(&self) -> anyhow::Result<()> {
-        CacheDb::flush_dns(self).map_err(Into::into)
+    fn flush_fakeip(&self) -> Result<(), honk_adapter::CacheStoreError> {
+        CacheDb::flush_fakeip(self).map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
     }
 
-    fn load_fakeip(&self) -> anyhow::Result<Vec<honk_adapter::FakeIpEntryRecord>> {
-        let (_meta, entries) = CacheDb::load_fakeip(self)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for (ip_str, domain, _is_v6) in entries {
-            if let Ok(ip) = ip_str.parse() {
-                out.push(honk_adapter::FakeIpEntryRecord {
-                    ip,
-                    domain,
-                    updated_unix: 0,
-                });
-            }
+    fn for_each_dns(
+        &self,
+        visitor: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), honk_adapter::CacheStoreError> {
+        CacheDb::for_each_dns(self, |suffix, bytes| visitor(suffix, bytes))
+            .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
+    }
+
+    fn write_dns(
+        &self,
+        entries: Vec<honk_adapter::DnsCacheRow>,
+    ) -> Result<
+        honk_adapter::DnsWriteOutcome,
+        (
+            honk_adapter::CacheStoreError,
+            Vec<honk_adapter::DnsCacheRow>,
+        ),
+    > {
+        match CacheDb::write_dns(self, entries) {
+            Ok(DnsWrite::Written) => Ok(honk_adapter::DnsWriteOutcome::Written),
+            Ok(DnsWrite::Skipped) => Ok(honk_adapter::DnsWriteOutcome::Skipped),
+            Err((err, returned)) => Err((honk_adapter::CacheStoreError(err.to_string()), returned)),
         }
-        Ok(out)
     }
 
-    fn write_fakeip(&self, rows: Vec<honk_adapter::FakeIpEntryRecord>) -> anyhow::Result<()> {
-        let meta = FakeIpMetaRow {
-            inet4_range: String::new(),
-            inet6_range: String::new(),
-            inet4_current: String::new(),
-            inet6_current: String::new(),
-        };
-        for row in rows {
-            self.save_fakeip_mapping(
-                meta.clone(),
-                row.ip.to_string(),
-                row.domain,
-                row.ip.is_ipv6(),
-                row.updated_unix,
-            );
-        }
-        Ok(())
+    fn flush_dns(&self) -> Result<(), honk_adapter::CacheStoreError> {
+        CacheDb::flush_dns(self).map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
     }
 
-    fn flush_fakeip(&self) -> anyhow::Result<()> {
-        CacheDb::flush_fakeip(self).map_err(Into::into)
+    fn delete_dns_entries(&self, suffixes: &[String]) -> Result<(), honk_adapter::CacheStoreError> {
+        CacheDb::delete_dns_entries(self, suffixes)
+            .map_err(|err| honk_adapter::CacheStoreError(err.to_string()))
     }
 }
 

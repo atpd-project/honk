@@ -40,19 +40,16 @@ pub type SharedModeState = Arc<parking_lot::RwLock<ModeState>>;
 /// The mode ID last written to `DATAPATH_FLAGS_MAP`. DNS request routing reads
 /// it per query because its many entry points hold no `ModeState`; one process
 /// has one flags writer and a restart-fixed mode list.
-static PUBLISHED_MODE_ID: honk_adapter::AtomicModeProvider =
-    honk_adapter::AtomicModeProvider::new(0);
-
 pub fn mode_provider() -> &'static dyn honk_adapter::ModeProvider {
-    &PUBLISHED_MODE_ID
+    honk_adapter::global_mode_provider()
 }
 
 pub fn published_mode_id() -> u8 {
-    PUBLISHED_MODE_ID.get() as u8
+    honk_adapter::published_mode_id()
 }
 
 fn publish_mode(slot: &SharedModeState, mode: ModeState) {
-    PUBLISHED_MODE_ID.set(u64::from(mode.mode_id));
+    honk_adapter::publish_mode_id(mode.mode_id);
     *slot.write() = mode;
 }
 

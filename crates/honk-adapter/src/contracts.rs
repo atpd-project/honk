@@ -3,35 +3,91 @@
 //! These traits allow `honk-dns` and `honk-native-api` to consume cache persistence,
 //! routing mode state, and datapath health without depending on `honk-core` internals.
 
-use std::net::IpAddr;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Persisted DNS response cache row exchanged across `honk-dns` and state storage.
+/// Error returned by a [`DnsCacheStore`] implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DnsCacheRecord {
-    pub key: String,
-    pub expires_unix: u64,
-    pub wire: Vec<u8>,
+pub struct CacheStoreError(pub String);
+
+impl fmt::Display for CacheStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
-/// Persisted FakeIP mapping entry exchanged across `honk-dns` and state storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeIpEntryRecord {
-    pub ip: IpAddr,
-    pub domain: String,
-    pub updated_unix: u64,
+impl std::error::Error for CacheStoreError {}
+
+/// Outcome of a batched DNS cache persistence write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsWriteOutcome {
+    Written,
+    Skipped,
 }
+
+/// Persisted FakeIP pool metadata exchanged across `honk-dns` and state storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeIpMetaRow {
+    pub inet4_range: String,
+    pub inet6_range: String,
+    pub inet4_current: String,
+    pub inet6_current: String,
+}
+
+/// Raw persisted DNS response row `(key_suffix, expire_at_unix, encoded_bytes)`.
+pub type DnsCacheRow = (String, u64, Vec<u8>);
+
+/// Raw persisted FakeIP mapping row `(ip_str, domain, is_v6)`.
+pub type FakeIpMappingRow = (String, String, bool);
 
 /// Persistence contract for DNS response cache and FakeIP mappings
 /// (mirroring `sing-box` `adapter.DNSCacheStore` / `adapter.FakeIPStorage`).
 pub trait DnsCacheStore: Send + Sync {
-    fn load_dns(&self) -> anyhow::Result<Vec<DnsCacheRecord>>;
-    fn write_dns(&self, rows: Vec<DnsCacheRecord>) -> anyhow::Result<()>;
-    fn flush_dns(&self) -> anyhow::Result<()>;
+    fn load_fakeip(
+        &self,
+    ) -> Result<(Option<FakeIpMetaRow>, Vec<FakeIpMappingRow>), CacheStoreError>;
 
-    fn load_fakeip(&self) -> anyhow::Result<Vec<FakeIpEntryRecord>>;
-    fn write_fakeip(&self, rows: Vec<FakeIpEntryRecord>) -> anyhow::Result<()>;
-    fn flush_fakeip(&self) -> anyhow::Result<()>;
+    fn save_fakeip_mapping(
+        &self,
+        meta: FakeIpMetaRow,
+        ip: String,
+        domain: String,
+        is_v6: bool,
+        updated_unix: u64,
+    );
+
+    fn flush_fakeip(&self) -> Result<(), CacheStoreError>;
+
+    fn for_each_dns(&self, visitor: &mut dyn FnMut(&str, &[u8])) -> Result<(), CacheStoreError>;
+
+    fn write_dns(
+        &self,
+        entries: Vec<DnsCacheRow>,
+    ) -> Result<DnsWriteOutcome, (CacheStoreError, Vec<DnsCacheRow>)>;
+
+    fn flush_dns(&self) -> Result<(), CacheStoreError>;
+
+    fn delete_dns_entries(&self, suffixes: &[String]) -> Result<(), CacheStoreError>;
+}
+
+static PUBLISHED_MODE_ID: AtomicModeProvider = AtomicModeProvider::new(0);
+
+/// Returns the process-wide atomic [`ModeProvider`] updated by the control plane.
+#[inline]
+pub fn global_mode_provider() -> &'static dyn ModeProvider {
+    &PUBLISHED_MODE_ID
+}
+
+/// Lock-free read of the currently published routing mode ID (`u8`).
+#[inline]
+pub fn published_mode_id() -> u8 {
+    PUBLISHED_MODE_ID.get() as u8
+}
+
+/// Publishes the active routing mode ID (`u8`) for DNS and routing hot paths.
+#[inline]
+pub fn publish_mode_id(id: u8) {
+    PUBLISHED_MODE_ID.set(u64::from(id));
 }
 
 /// Lock-free provider of the active published routing mode ID, decoupling

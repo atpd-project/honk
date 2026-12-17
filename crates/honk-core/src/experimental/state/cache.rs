@@ -796,7 +796,7 @@ impl CacheDb {
         self.request(|ack| Write::Maintain(work, ack))
     }
 
-    pub(crate) fn flush_dns(&self) -> Result<(), CacheDbError> {
+    pub fn flush_dns(&self) -> Result<(), CacheDbError> {
         self.request(Write::FlushDns)
     }
 
@@ -849,7 +849,7 @@ impl CacheDb {
         self.request(|ack| Write::ResetFakeIp(Some(meta), ack))
     }
 
-    pub(crate) fn flush_fakeip(&self) -> Result<(), CacheDbError> {
+    pub fn flush_fakeip(&self) -> Result<(), CacheDbError> {
         self.request(|ack| Write::ResetFakeIp(None, ack))
     }
 

@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseOutcome {
+pub enum CloseOutcome {
     Closed,
     Gone,
     NotClosable,
@@ -21,10 +21,10 @@ pub(crate) enum CloseOutcome {
 
 /// Tally of one bulk close; `failed` means some retirement could not be confirmed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CloseSummary {
-    pub(crate) closed: usize,
-    pub(crate) skipped: usize,
-    pub(crate) failed: bool,
+pub struct CloseSummary {
+    pub closed: usize,
+    pub skipped: usize,
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,7 +303,7 @@ impl ConnectionTracker {
         }
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) != 0
     }
 
@@ -400,7 +400,7 @@ impl ConnectionTracker {
     }
 
     /// Closes every connection `snapshot_close` selects and tallies the outcomes.
-    pub(crate) async fn close_matching(
+    pub async fn close_matching(
         &self,
         network: Option<&str>,
         source: Option<IpAddr>,
@@ -445,7 +445,7 @@ impl ConnectionTracker {
     }
 
     #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
-    pub(crate) async fn close_id(&self, id: &str) -> CloseOutcome {
+    pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
             owner: tracked.owner.clone(),

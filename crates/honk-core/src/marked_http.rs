@@ -161,7 +161,6 @@ impl Client {
         Self { tls: None }
     }
 
-    #[cfg(all(test, feature = "clash-api"))]
     pub fn with_tls(connector: SslConnector) -> Self {
         Self {
             tls: Some(connector),

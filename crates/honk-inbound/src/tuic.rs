@@ -238,7 +238,7 @@ pub async fn spawn(
     }
     let creds = Arc::new(creds);
 
-    let crypto = crate::tls::build_quic_server_config(&cfg, "tuic", &[b"h3"])?;
+    let crypto = crate::tls::build_quic_server_config(&cfg, "tuic", &[b"h3", b"tuic"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));

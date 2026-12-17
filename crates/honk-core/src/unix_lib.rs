@@ -1824,7 +1824,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 proxy_registry: control_plane.proxy_registry(),
                 runtime_registry: control_plane.runtime_registry(),
             };
-            let ep_mgr = honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+            #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
+            let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
             #[cfg(feature = "tailscale")]
             if let Some(ts_mgr) = &tailscale_manager {
                 for ts in &cfg_snapshot.tailscales {

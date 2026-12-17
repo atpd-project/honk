@@ -43,7 +43,6 @@ mod vless;
 mod vmess;
 
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};

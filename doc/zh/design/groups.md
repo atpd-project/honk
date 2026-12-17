@@ -50,7 +50,7 @@ UDP 在常规策略排序和 Score 比较前检查组合后的路径。普通节
 
 同一已捕获 owner 的并发 close 共用实际完成结果。退役失败也由所有等待者继承；不会仅因为已经处于 Closing 或 Failed 就报告 `Gone`。不存在或已被替换的 owner 仍是 `Gone`。自动中断回调只发起退役，需要确认的调用者等待该 owner 的 completion。
 
-组配置和运行时选择是分开的。受限的原生 JSON Patch 按解析器记录的来源位置，经既有协调器写入 `.dae`，完整校验后才执行真正的 reload。已接受的配置 revision 和磁盘文件的 SHA-256 分别校验，激活前还会再查一次 revision。配置里的 `icon` 只以校验通过的 HTTP(S) URL 或 data URI 展示；至少 8 字节长的 listener secret 值会被遮蔽。honk 不推测图标，也不下载图标。自动策略的固定成员只存在于当前 GroupManager 中，配置一激活就失效。节点和 provider 的创建、删除走另一套主文件源事务；修改已有条目仍用源 PUT，见[API 参考](../reference/api.md#主文件条目与-geodata-管理)。
+组配置和运行时选择是分开的。受限的原生 JSON Patch 按解析器记录的来源位置，经既有协调器写入 JSON，完整校验后才执行真正的 reload。已接受的配置 revision 和磁盘文件的 SHA-256 分别校验，激活前还会再查一次 revision。配置里的 `icon` 只以校验通过的 HTTP(S) URL 或 data URI 展示；至少 8 字节长的 listener secret 值会被遮蔽。honk 不推测图标，也不下载图标。自动策略的固定成员只存在于当前 GroupManager 中，配置一激活就失效。节点和 provider 的创建、删除走另一套主文件源事务；修改已有条目仍用源 PUT，见[API 参考](../reference/api.md#主文件条目与-geodata-管理)。
 
 ### Score 评分与生命周期
 

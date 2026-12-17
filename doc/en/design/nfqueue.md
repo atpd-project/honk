@@ -6,9 +6,15 @@ The NFQUEUE path holds ambiguous LAN-forwarded UDP originals until userspace ret
 
 The path is enabled by default through `global.nfqueue_enable`. Set it to `false` to disable it:
 
-```dae
-global {
-    nfqueue_enable: false
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "nfqueue_enable": false
+    }
+  ]
 }
 ```
 

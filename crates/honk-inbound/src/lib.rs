@@ -25,6 +25,7 @@ mod splice;
 mod ss;
 #[cfg(feature = "server-inbounds")]
 mod ss2022;
+pub mod ss_managed;
 #[cfg(feature = "server-inbounds")]
 mod tls;
 mod tproxy;

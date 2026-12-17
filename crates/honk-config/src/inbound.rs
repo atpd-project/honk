@@ -531,6 +531,7 @@ pub struct InboundConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub method: Option<String>,
+    pub managed: bool,
     pub uuid: Option<String>,
     pub flow: Option<String>,
     pub udp: bool,
@@ -754,6 +755,7 @@ impl Default for InboundConfig {
             username: None,
             password: None,
             method: None,
+            managed: false,
             uuid: None,
             flow: None,
             udp: default_udp(),
@@ -948,6 +950,8 @@ define_inbound_wire! {
     struct SsInboundWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        managed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1350,6 +1354,7 @@ impl Serialize for InboundConfig {
                 listen: Some(self.listen.clone()),
                 listen_port: None,
                 method: self.method.clone(),
+                managed: self.managed,
                 password: self.password.clone(),
                 users: self.users.clone(),
                 udp: self.udp,
@@ -1509,6 +1514,7 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.kind = InboundType::SS;
                 cfg.listen = resolve_listen(w.listen, w.listen_port)?;
                 cfg.method = w.method;
+                cfg.managed = w.managed;
                 cfg.password = w.password;
                 cfg.users = w.users;
                 cfg.udp = w.udp;
@@ -1814,7 +1820,8 @@ impl InboundConfig {
                         ));
                     }
                 }
-                if self.password.as_deref().is_none_or(|p| p.trim().is_empty())
+                if !self.managed
+                    && self.password.as_deref().is_none_or(|p| p.trim().is_empty())
                     && self.users.is_empty()
                 {
                     return Err(format!(

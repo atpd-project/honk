@@ -242,6 +242,11 @@ pub async fn spawn(
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(10)));
+    transport.initial_rtt(Duration::from_millis(20));
+    transport.initial_mtu(1252);
+    let mut mtud = quinn::MtuDiscoveryConfig::default();
+    mtud.upper_bound(1452);
+    transport.mtu_discovery_config(Some(mtud));
     transport.stream_receive_window((6 * 1024 * 1024u32).into());
     transport.receive_window((12 * 1024 * 1024u32).into());
     transport.send_window(12 * 1024 * 1024);
@@ -249,18 +254,9 @@ pub async fn spawn(
     transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
-
-    if cfg
-        .congestion_control
-        .as_deref()
-        .is_some_and(|cc| cc.eq_ignore_ascii_case("bbr"))
-    {
-        transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
-    } else {
-        let mut cubic = quinn::congestion::CubicConfig::default();
-        cubic.initial_window(256 * 1024);
-        transport.congestion_controller_factory(Arc::new(cubic));
-    }
+    transport.congestion_controller_factory(honk_outbound::quic::congestion_factory(
+        cfg.congestion_control.as_deref(),
+    ));
 
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
     server_cfg.transport_config(Arc::new(transport));
@@ -288,7 +284,9 @@ pub async fn spawn(
 
     let name = cfg.name.clone();
     Ok(tokio::spawn(async move {
+        debug!(inbound = %name, %listen, "tuic QUIC endpoint listening");
         while let Some(incoming) = endpoint.accept().await {
+            debug!(inbound = %name, remote = %incoming.remote_address(), "tuic QUIC incoming");
             let router = Arc::clone(&router);
             let creds = Arc::clone(&creds);
             let name = name.clone();
@@ -630,5 +628,128 @@ mod tests {
         let b = parse_uuid_bytes("550e8400e29b41d4a716446655440000").unwrap();
         assert_eq!(a, b);
         assert!(parse_uuid_bytes("not-a-uuid").is_err());
+    }
+
+    struct EchoRouter;
+
+    #[async_trait::async_trait]
+    impl InboundRouter for EchoRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+            let (client, mut server) = tokio::io::duplex(8192);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = server.read(&mut buf).await {
+                    if n == 0 || server.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(Box::new(client))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+    }
+
+    #[tokio::test]
+    async fn tuic_spawn_and_outbound_client_echo_roundtrip() {
+        use boring::asn1::Asn1Time;
+        use boring::ec::{EcGroup, EcKey};
+        use boring::hash::MessageDigest;
+        use boring::nid::Nid;
+        use boring::pkey::PKey;
+        use boring::x509::{X509Builder, X509NameBuilder};
+        use honk_outbound::proxy::TcpOutbound as _;
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = EcKey::generate(&group).unwrap();
+        let pkey = PKey::from_ec_key(ec).unwrap();
+        let mut name_b = X509NameBuilder::new().unwrap();
+        name_b.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name_b.build();
+        let mut cert_b = X509Builder::new().unwrap();
+        cert_b.set_version(2).unwrap();
+        cert_b.set_subject_name(&name).unwrap();
+        cert_b.set_issuer_name(&name).unwrap();
+        cert_b.set_pubkey(&pkey).unwrap();
+        let nb = Asn1Time::days_from_now(0).unwrap();
+        let na = Asn1Time::days_from_now(30).unwrap();
+        cert_b.set_not_before(&nb).unwrap();
+        cert_b.set_not_after(&na).unwrap();
+        cert_b.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert_pem = String::from_utf8(cert_b.build().to_pem().unwrap()).unwrap();
+        let key_pem = String::from_utf8(pkey.private_key_to_pem_pkcs8().unwrap()).unwrap();
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listen = probe.local_addr().unwrap();
+        drop(probe);
+
+        let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
+        let mut cfg = InboundConfig::default();
+        cfg.name = "tuic-test".into();
+        cfg.kind = honk_config::inbound::InboundType::Tuic;
+        cfg.listen = listen.to_string();
+        cfg.uuid = Some(uuid_str.into());
+        cfg.password = Some("secret-pw".into());
+        cfg.congestion_control = Some("bbr".into());
+        cfg.tls.enabled = true;
+        cfg.tls.certificate = vec![cert_pem];
+        cfg.tls.key = vec![key_pem];
+
+        let task = spawn(cfg, listen, Arc::new(EchoRouter))
+            .await
+            .expect("spawn tuic");
+
+        let mut node = honk_config::node::Node {
+            name: "tuic-cli".into(),
+            address: listen.to_string(),
+            host: "127.0.0.1".into(),
+            port: listen.port(),
+            outbound: honk_config::node::OutboundConfig::Tuic(honk_config::node::TuicConfig {
+                uuid: Some(uuid_str.into()),
+                password: Some("secret-pw".into()),
+                congestion: Some("bbr".into()),
+                alpn: Some("h3".into()),
+                quic: honk_config::node::QuicOptions {
+                    tls: honk_config::node::TlsOptions {
+                        enabled: true,
+                        sni: Some("localhost".into()),
+                        skip_cert_verify: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        node.id = node.derive_id();
+
+        let handler = honk_outbound::proxy::tuic::TuicHandler::new();
+        let mut ps = handler
+            .dial(
+                &node,
+                "127.0.0.1:8080".parse().unwrap(),
+                None,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("tuic dial");
+        ps.stream.write_all(b"hello-tuic").await.unwrap();
+        ps.stream.flush().await.unwrap();
+        let mut buf = [0u8; 10];
+        ps.stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello-tuic");
+        drop(ps);
+        task.abort();
     }
 }

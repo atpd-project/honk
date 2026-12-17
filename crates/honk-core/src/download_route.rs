@@ -213,6 +213,7 @@ impl Outbounds<'_> {
             .and_then(|addresses| addresses.into_iter().next());
         let dst_ip = resolved_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let domain = host_ip.is_none().then(|| host.to_string());
+        let has_inbound_ctx = inbound_ctx.is_some();
         let (src_ip, src_port, protocol, inbound, inbound_type, auth_user) = match inbound_ctx {
             Some(ctx) => (
                 ctx.src_addr.ip(),
@@ -316,7 +317,7 @@ impl Outbounds<'_> {
                         anyhow::bail!("{purpose}: detour outbound '{outbound}' not found");
                     }
                     None => {
-                        let is_endpoint = inbound_ctx.is_some()
+                        let is_endpoint = has_inbound_ctx
                             && (config.endpoints.iter().any(|e| e.name == outbound)
                                 || config.tailscales.iter().any(|t| t.name == outbound));
                         if !is_endpoint {

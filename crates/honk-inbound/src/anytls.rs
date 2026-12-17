@@ -361,7 +361,7 @@ async fn handle_logical_stream(
     }
 
     match router.open_tcp(&meta, &target).await {
-        Ok(mut outbound) => {
+        Ok(outbound) => {
             let _ = writer_tx
                 .send(OutboundFrame {
                     cmd: CMD_SYNACK,

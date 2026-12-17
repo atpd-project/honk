@@ -337,13 +337,13 @@ impl ConnectionTracker {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn enable_native(&self) {
+    pub fn enable_native(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(NATIVE_CONSUMER, Ordering::AcqRel);
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn disable_native(&self) {
+    pub fn disable_native(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
         if previous & !NATIVE_CONSUMER == 0 {
@@ -358,7 +358,7 @@ impl ConnectionTracker {
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
     #[cfg(feature = "native-api")]
-    pub(crate) fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
+    pub fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
             let tracked = entry.value();
             visitor(&tracked.entry, tracked.uid);

@@ -427,7 +427,7 @@ mod tests {
         (0..count)
             .map(|_| {
                 let fake = Arc::new(Fake::default());
-                replies.queue.adopt(local(), fake.clone());
+                replies.queue.adopt(local(), Arc::clone(&fake) as _);
                 fake
             })
             .collect()
@@ -518,7 +518,7 @@ mod tests {
 
     fn adopt_queued(replies: &ReplySources, sources: &[Arc<Queued>]) {
         for source in sources {
-            replies.queue.adopt(local(), source.clone());
+            replies.queue.adopt(local(), Arc::clone(source) as _);
         }
     }
 
@@ -771,7 +771,12 @@ mod tests {
         let mut table = UdpTable::new(1_000_000, Arc::clone(&second_pool), first.queue(), 256);
         let fake = Arc::new(Fake::default());
         fake.waits.store(true, Ordering::SeqCst);
-        assert!(table.reply_for(local()).adopt(fake.clone()).is_ok());
+        assert!(
+            table
+                .reply_for(local())
+                .adopt(Arc::clone(&fake) as _)
+                .is_ok()
+        );
         second.drain();
         assert_eq!(fake.polls.load(Ordering::SeqCst), 0);
         first.drain();
@@ -779,7 +784,7 @@ mod tests {
         drop(first);
         let refused = table
             .reply_for("10.0.0.3:5000".parse().unwrap())
-            .adopt(fake.clone());
+            .adopt(fake as _);
         assert!(refused.is_err(), "a stopped driver adopts nothing");
     }
 
@@ -817,7 +822,7 @@ mod tests {
             received: AtomicUsize::new(0),
         });
         let (mut replies, _pool) = sources(16);
-        replies.queue.adopt(local(), source.clone());
+        replies.queue.adopt(local(), Arc::clone(&source) as _);
 
         while tokio::task::coop::has_budget_remaining() {
             tokio::task::coop::consume_budget().await;

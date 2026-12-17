@@ -49,13 +49,7 @@ pub(crate) mod logging {
             }
         };
     }
-    macro_rules! warn_throttled {
-        ($($arg:tt)*) => {
-            tracing::warn!($($arg)*);
-        };
-    }
     pub(crate) use warn_on_entry;
-    pub(crate) use warn_throttled;
 }
 pub mod marked_http;
 pub mod rule_set_remote;

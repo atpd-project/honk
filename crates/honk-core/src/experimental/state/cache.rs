@@ -954,7 +954,6 @@ impl honk_adapter::DnsCacheStore for CacheDb {
 }
 
 impl CacheDb {
-    #[cfg(any(feature = "native-api", test))]
     pub(crate) fn delete_dns_entries(&self, keys: &[String]) -> Result<(), CacheDbError> {
         self.request(|ack| Write::DeleteDns(keys.to_vec(), ack))
     }

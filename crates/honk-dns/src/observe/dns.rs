@@ -103,6 +103,6 @@ pub struct DnsOperation(Weak<DnsRecorder>);
 
 impl DnsOperation {
     pub fn scope<F: Future>(&self, operation: F) -> impl Future<Output = F::Output> {
-        super::flows::dns::scope_api(self.0.clone(), operation)
+        super::flows::dns::scope_api(Weak::clone(&self.0), operation)
     }
 }

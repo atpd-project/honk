@@ -1,3 +1,4 @@
+use super::completion::ActivationFailureExt as _;
 use super::*;
 use crate::gateway::management::{Completion, Mutation};
 

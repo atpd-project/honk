@@ -285,7 +285,7 @@ mod tests {
         tasks.spawn(std::future::pending());
         tasks.spawn_detached(std::future::pending());
         tasks.spawn_to_end({
-            let ended = ended.clone();
+            let ended = Arc::clone(&ended);
             async move {
                 let _ = finished.await;
                 ended.store(true, Ordering::SeqCst);
@@ -306,7 +306,7 @@ mod tests {
     async fn spawn_to_end_runs_from_drop_outside_runtime_on_owner_handle() {
         let (tasks, tracker, _stop) = tasks();
         let ran = Arc::new(AtomicBool::new(false));
-        let ran_bg = ran.clone();
+        let ran_bg = Arc::clone(&ran);
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 tasks.spawn_to_end(async move {
@@ -324,7 +324,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         let polls = Arc::new(AtomicUsize::new(0));
-        let p = polls.clone();
+        let p = Arc::clone(&polls);
         let out = until_cancelled(
             &cancel,
             std::future::poll_fn(move |_| {
@@ -410,7 +410,7 @@ mod tests {
                     End::Panics => || panic!("the task panics"),
                     _ => || Poll::Pending,
                 };
-                let work = keeping(NoteAtDrop(tracker.clone(), seen.clone()), polled);
+                let work = keeping(NoteAtDrop(tracker.clone(), Arc::clone(&seen)), polled);
                 let (abort, joined) = start(&tasks, entry, work);
                 if !matches!(end, End::AbortedUnpolled) {
                     tokio::task::yield_now().await;
@@ -440,7 +440,7 @@ mod tests {
                 let wait = std::time::Duration::from_secs(10);
                 let blocker = tokio::task::spawn_blocking(move || released.recv_timeout(wait));
                 let seen = Arc::new(AtomicUsize::new(usize::MAX));
-                let note = NoteAtDrop(tracker.clone(), seen.clone());
+                let note = NoteAtDrop(tracker.clone(), Arc::clone(&seen));
                 let queued = tasks.spawn_blocking(move || drop(note));
                 if abort {
                     queued.abort();
@@ -459,7 +459,7 @@ mod tests {
         let (tasks, tracker, stop) = tasks();
         let polls = Arc::new(AtomicUsize::new(0));
         let counted = || {
-            let polls = polls.clone();
+            let polls = Arc::clone(&polls);
             std::future::poll_fn(move |_| {
                 polls.fetch_add(1, Ordering::SeqCst);
                 std::task::Poll::Ready(())
@@ -478,7 +478,7 @@ mod tests {
     async fn until_cancelled_looks_at_the_cancel_before_it_resumes_the_future() {
         let cancel = CancellationToken::new();
         let polls = Arc::new(AtomicUsize::new(0));
-        let counted = polls.clone();
+        let counted = Arc::clone(&polls);
         let second_poll_answers =
             std::future::poll_fn(move |_| match counted.fetch_add(1, Ordering::SeqCst) {
                 0 => Poll::Pending,

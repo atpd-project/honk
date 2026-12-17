@@ -3,7 +3,15 @@ use crate::gateway::operations::OperationResult;
 use crate::gateway::store::Committed;
 use honk_core::configuration::{ActivationCompletion, ActivationFailure, ActivationRequest};
 
-impl ActivationFailure {
+pub(super) trait ActivationFailureExt: Sized {
+    fn reason(self) -> (&'static str, &'static str);
+    fn committed(self) -> Option<bool>;
+    fn active_generation_id(self, instance: &str) -> Option<String>;
+    fn management_error(self, written: bool, instance: &str) -> ApiError;
+    fn details(self, written: Option<bool>, instance: &str) -> Value;
+}
+
+impl ActivationFailureExt for ActivationFailure {
     fn reason(self) -> (&'static str, &'static str) {
         match self {
             Self::EngineUnavailable => ("engine_unavailable", "Reload engine is unavailable"),
@@ -42,7 +50,7 @@ impl ActivationFailure {
         }
     }
 
-    pub(super) fn management_error(self, written: bool, instance: &str) -> ApiError {
+    fn management_error(self, written: bool, instance: &str) -> ApiError {
         management::activation_error(
             self.reason().0,
             Some(written),

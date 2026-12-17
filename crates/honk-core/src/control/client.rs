@@ -78,7 +78,7 @@ impl ControlClient {
             .await
             .map_err(|_| anyhow::anyhow!("control command owner is unavailable"))
     }
-    pub(crate) fn new(sender: mpsc::Sender<super::ControlCommand>) -> Self {
+    pub fn new(sender: mpsc::Sender<super::ControlCommand>) -> Self {
         Self { sender }
     }
 

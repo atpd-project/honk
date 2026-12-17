@@ -1,3 +1,4 @@
+use super::completion::ActivationFailureExt as _;
 use super::validation::unchanged;
 use super::*;
 use crate::gateway::config_write::{SourceFile, StagedFile};

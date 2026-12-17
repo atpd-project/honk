@@ -84,11 +84,11 @@ async fn reconcile_kernel_trace(state: &NativeState, failing: &mut bool) {
             }
         }
         Err(error) => {
-            honk_core::logging::warn_on_entry!(
-                !std::mem::replace(failing, true),
-                %error,
-                "kernel trace admission retains its previous state"
-            );
+            if !std::mem::replace(failing, true) {
+                tracing::warn!(%error, "kernel trace admission retains its previous state");
+            } else {
+                tracing::debug!(%error, "kernel trace admission retains its previous state");
+            }
         }
     }
 }
@@ -454,10 +454,11 @@ async fn supervise(
                 let (stream, peer) = match accepted {
                     Ok(accepted) => accepted,
                     Err(error) => {
-                        honk_core::logging::warn_on_entry!(
-                            !std::mem::replace(&mut accept_failing, true),
-                            message = "native HTTP listener failed"
-                        );
+                        if !std::mem::replace(&mut accept_failing, true) {
+                            tracing::warn!(message = "native HTTP listener failed");
+                        } else {
+                            tracing::debug!(message = "native HTTP listener failed");
+                        }
                         // Resource exhaustion persists across retries; back off instead of spinning.
                         if matches!(
                             error.raw_os_error(),

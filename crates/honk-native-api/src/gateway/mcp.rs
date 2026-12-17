@@ -134,7 +134,7 @@ async fn handle_rpc(state: &Arc<NativeState>, req_id: &RequestId, req: &Value) -
                     "capabilities": { "tools": {} },
                     "serverInfo": {
                         "name": "honk",
-                        "version": env!("HONK_VERSION"),
+                        "version": honk_core::VERSION,
                     }
                 }),
             )

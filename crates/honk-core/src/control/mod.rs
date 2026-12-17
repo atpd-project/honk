@@ -291,12 +291,12 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn degradations_handle(&self) -> Arc<crate::degradations::Degradations> {
+    pub fn degradations_handle(&self) -> Arc<crate::degradations::Degradations> {
         Arc::clone(&self.degradations)
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.datapath_healthy)
     }
 
@@ -441,7 +441,7 @@ impl ControlPlane {
         self.dns_controller.dns_service()
     }
 
-    pub(crate) fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
+    pub fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
         self.command_tx.clone()
     }
 
@@ -551,7 +551,7 @@ impl ControlPlane {
 }
 
 impl ControlPlane {
-    pub(crate) fn compile_routing_plan(
+    pub fn compile_routing_plan(
         config: &Config,
         router: &Router,
     ) -> anyhow::Result<routing_matcher::RoutingPushPlan> {

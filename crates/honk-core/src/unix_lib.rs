@@ -528,6 +528,8 @@ pub(crate) async fn run_with_apis(
             Some(&cli.data_dir),
         )
     });
+    #[cfg(feature = "native-api")]
+    let mut db_startup_meta: Option<(Arc<state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
         #[cfg(feature = "native-api")]
         let mut config = if cli.store == ConfigStore::Db {
@@ -540,6 +542,7 @@ pub(crate) async fn run_with_apis(
                 std::fs::canonicalize(&cli.config).or_else(|_| std::path::absolute(&cli.config))?;
             let startup = bridge.open_db(&entry, &cli.data_dir, &mut diagnostics)?;
             native_sources = Some(startup.sources);
+            db_startup_meta = Some((startup.state, startup.entry));
             startup.config
         } else {
             let (config, sources) = load_operator_config_captured(&cli.config, &mut diagnostics)?;
@@ -723,7 +726,9 @@ pub(crate) async fn run_with_apis(
         Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     ) = (None, None);
     #[cfg(feature = "native-api")]
-    let db_store_state = database.as_ref().map(|database| database.store.state());
+    let db_store_state = db_startup_meta
+        .as_ref()
+        .map(|(state, _)| Arc::clone(state));
     #[cfg(not(feature = "native-api"))]
     let db_store_state: Option<Arc<state::StateDb>> = None;
     let state_db_task = if db_store_state.is_none() {
@@ -740,9 +745,9 @@ pub(crate) async fn run_with_apis(
         let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
         #[cfg(feature = "native-api")]
-        let config_dir = database
+        let config_dir = db_startup_meta
             .as_ref()
-            .map_or(config_dir, |database| database.store.entry().parent());
+            .map_or(config_dir, |(_, entry)| entry.parent());
         state::import::LegacyCache::locate(path, cache_id, config_dir)
     };
     if let Some(path) = log_file_path.as_ref() {
@@ -821,8 +826,8 @@ pub(crate) async fn run_with_apis(
     }
 
     #[cfg(feature = "native-api")]
-    if let Some(database) = database.as_mut() {
-        database.record()?;
+    if let Some(bridge) = native_api_bridge.as_deref() {
+        bridge.record_db()?;
     }
     let deferred_subscriptions = cfg!(target_os = "android") && !mock_mode;
     let strict_state_db =

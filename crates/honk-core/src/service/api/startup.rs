@@ -214,9 +214,18 @@ impl crate::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         let result = crate::native_bridge::NativeDbStartup {
             config: startup.config.clone(),
             sources: startup.sources.clone(),
+            state: startup.store.state(),
+            entry: startup.store.entry().to_path_buf(),
         };
         *self.database.lock() = Some(startup);
         Ok(result)
+    }
+
+    fn record_db(&self) -> anyhow::Result<()> {
+        if let Some(database) = self.database.lock().as_mut() {
+            database.record()?;
+        }
+        Ok(())
     }
 
     fn export_db(&self, data_dir: &Path, with_secrets: bool) -> anyhow::Result<String> {
@@ -298,7 +307,7 @@ impl crate::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         };
         drop(guard);
         crate::native_bridge::NativeSighupHandle::new(move || match &service {
-            Some(service) => service.request_sighup(),
+            Some(service) => service.request_sighup().map_err(|_| ()),
             None => Err(()),
         })
     }

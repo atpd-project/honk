@@ -61,6 +61,8 @@ impl EngineLevel {
 pub struct NativeDbStartup {
     pub config: Config,
     pub sources: SourceUpdate,
+    pub state: Arc<crate::state::StateDb>,
+    pub entry: std::path::PathBuf,
 }
 
 /// Opaque SIGHUP forwarding handle returned by [`NativeApiBridge::start_configuration`].
@@ -92,6 +94,9 @@ pub trait NativeApiBridge: Send + Sync {
         data_dir: &Path,
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> anyhow::Result<NativeDbStartup>;
+
+    /// Persist any pending startup revision record opened by [`Self::open_db`].
+    fn record_db(&self) -> anyhow::Result<()>;
 
     /// Export the active configuration revision from the Native API SQLite store.
     fn export_db(&self, data_dir: &Path, with_secrets: bool) -> anyhow::Result<String>;

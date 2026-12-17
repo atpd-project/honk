@@ -680,6 +680,7 @@ def build_singbox_client_config(
     sb_protocols,
     pub_b64: str,
     server_base_port: int,
+    cert_path: str,
     include_naive: bool = True,
 ) -> dict:
     outbounds = [
@@ -835,7 +836,7 @@ def build_singbox_client_config(
                 "tls": {
                     "enabled": True,
                     "server_name": "localhost",
-                    "insecure": True,
+                    "certificate_path": cert_path,
                 },
             }
         )
@@ -865,6 +866,7 @@ def run_singbox_client_against(
     workdir: str,
     selected_protocols: set[str] | None,
     pub_b64: str,
+    cert_path: str,
     server_base_port: int,
     client_port_base: int,
     server_pid: int,
@@ -896,7 +898,7 @@ def run_singbox_client_against(
         sb_protocols = [item for item in sb_protocols if item[0] in selected_protocols]
 
     sb_client_cfg = build_singbox_client_config(
-        sb_protocols, pub_b64, server_base_port, include_naive=include_naive
+        sb_protocols, pub_b64, server_base_port, cert_path, include_naive=include_naive
     )
     sb_client_cfg_path = os.path.join(workdir, f"singbox_client_{tag}.json")
     with open(sb_client_cfg_path, "w") as f:
@@ -1154,6 +1156,7 @@ def run_singbox_control_group(
             workdir,
             selected_protocols,
             pub_b64,
+            cert_path,
             server_base_port=22000,
             client_port_base=23000,
             server_pid=sb_proc.pid,
@@ -1740,6 +1743,7 @@ def main():
                     workdir,
                     selected_protocols,
                     pub_b64,
+                    cert_path,
                     server_base_port=20000,
                     client_port_base=26000,
                     server_pid=server_proc.pid,

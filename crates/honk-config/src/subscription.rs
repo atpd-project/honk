@@ -9,6 +9,9 @@ use crate::types::SubscriptionType;
 pub struct Subscription {
     #[serde(default = "uuid::Uuid::new_v4")]
     pub id: uuid::Uuid,
+    #[serde(rename = "type", default = "default_provider_type")]
+    pub kind: String,
+    #[serde(rename = "tag", alias = "name")]
     pub name: String,
     pub url: String,
     #[serde(default)]
@@ -56,6 +59,10 @@ impl PartialEq for DeclaringSource {
 }
 impl Eq for DeclaringSource {}
 
+fn default_provider_type() -> String {
+    "remote".to_owned()
+}
+
 fn default_update_interval() -> u64 {
     86400 // 24 hours
 }
@@ -64,6 +71,7 @@ impl Default for Subscription {
     fn default() -> Self {
         Self {
             id: uuid::Uuid::new_v4(),
+            kind: default_provider_type(),
             name: String::new(),
             url: String::new(),
             sub_type: SubscriptionType::default(),

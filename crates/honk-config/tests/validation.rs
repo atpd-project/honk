@@ -14,11 +14,11 @@ mod empty_subgroups {
         .to_string();
         let config =
             Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
-        assert_eq!(config.assets.route, "proxy");
-        assert!(config.assets.geodata.cron.is_some());
+        assert_eq!(config.experimental.assets.route, "proxy");
+        assert!(config.experimental.assets.geodata.cron.is_some());
         let restored: Config =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.assets, config.assets);
+        assert_eq!(restored.experimental.assets, config.experimental.assets);
         assert!(serde_json::from_str::<Config>(r#"{"assets": {"routes": "direct"}}"#).is_err());
     }
 

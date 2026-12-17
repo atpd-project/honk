@@ -464,7 +464,7 @@ fn providers_use_sing_box_names_and_assets_live_under_experimental() {
       "experimental": { "assets": { "route": "direct" } }
     }"#;
     let parsed = Config::check_sing_box_strict(raw).expect("native providers/assets must pass");
-    assert_eq!(parsed.assets.route, "direct");
+    assert_eq!(parsed.experimental.assets.route, "direct");
     let serialized = serde_json::to_value(&parsed).expect("serialize");
     let provider = &serialized["providers"][0];
     assert_eq!(provider["tag"], "sub-main");
@@ -475,7 +475,7 @@ fn providers_use_sing_box_names_and_assets_live_under_experimental() {
 
     let reparsed = Config::check_sing_box_strict(&serialized.to_string())
         .expect("serialized providers/assets must pass strict round-trip");
-    assert_eq!(reparsed.assets, parsed.assets);
+    assert_eq!(reparsed.experimental.assets, parsed.experimental.assets);
     assert_eq!(reparsed.subscriptions.len(), 1);
     assert_eq!(reparsed.subscriptions[0].name, "sub-main");
 

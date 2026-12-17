@@ -60,12 +60,9 @@ pub struct Config {
     pub groups: Vec<Group>,
     pub subscriptions: Vec<Subscription>,
     pub experimental: ExperimentalConfig,
-    pub assets: crate::assets::AssetsConfig,
-    pub tailscales: Vec<TailscaleConfig>,
     pub inbounds: Vec<crate::inbound::InboundConfig>,
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
     pub http_clients: Vec<HttpClientConfig>,
-    pub mcp: Option<crate::experimental::McpServiceConfig>,
     pub services: Vec<crate::experimental::SystemServiceConfig>,
     pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
 }
@@ -116,44 +113,6 @@ enum WireOutboundItem<'a> {
     Group(&'a Group),
 }
 
-#[derive(Serialize)]
-struct WireTailscaleEndpoint<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(flatten)]
-    tailscale: &'a TailscaleConfig,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireEndpointItem<'a> {
-    Endpoint(&'a crate::endpoint::EndpointConfig),
-    Tailscale(WireTailscaleEndpoint<'a>),
-}
-
-#[derive(Serialize)]
-struct WireMcpService<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(flatten)]
-    mcp: &'a crate::experimental::McpServiceConfig,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireServiceItem<'a> {
-    System(&'a crate::experimental::SystemServiceConfig),
-    Mcp(WireMcpService<'a>),
-}
-
-#[derive(Serialize)]
-struct WireExperimental<'a> {
-    #[serde(flatten)]
-    inner: &'a ExperimentalConfig,
-    #[serde(skip_serializing_if = "crate::assets::AssetsConfig::is_default")]
-    assets: &'a crate::assets::AssetsConfig,
-}
-
 impl Serialize for Config {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -164,16 +123,16 @@ impl Serialize for Config {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             outbounds: Vec<WireOutboundItem<'a>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            endpoints: Vec<WireEndpointItem<'a>>,
+            endpoints: &'a Vec<crate::endpoint::EndpointConfig>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            providers: Vec<serde_json::Value>,
+            providers: &'a Vec<Subscription>,
             route: &'a RoutingConfig,
             dns: &'a DnsConfig,
-            experimental: WireExperimental<'a>,
+            experimental: &'a ExperimentalConfig,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             http_clients: &'a Vec<HttpClientConfig>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            services: Vec<WireServiceItem<'a>>,
+            services: &'a Vec<crate::experimental::SystemServiceConfig>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
         }
@@ -211,36 +170,6 @@ impl Serialize for Config {
         let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
         outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
         outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
-        let mut endpoints = Vec::with_capacity(self.endpoints.len() + self.tailscales.len());
-        endpoints.extend(self.endpoints.iter().map(WireEndpointItem::Endpoint));
-        endpoints.extend(self.tailscales.iter().map(|ts| {
-            WireEndpointItem::Tailscale(WireTailscaleEndpoint {
-                kind: "tailscale",
-                tailscale: ts,
-            })
-        }));
-        let mut services =
-            Vec::with_capacity(self.services.len() + usize::from(self.mcp.is_some()));
-        if let Some(mcp) = &self.mcp {
-            services.push(WireServiceItem::Mcp(WireMcpService { kind: "mcp", mcp }));
-        }
-        services.extend(self.services.iter().map(WireServiceItem::System));
-        // `providers[]` uses sing-box names: `tag` and a `type`.
-        let providers = self
-            .subscriptions
-            .iter()
-            .map(|sub| {
-                let mut value =
-                    serde_json::to_value(sub).map_err(<S::Error as serde::ser::Error>::custom)?;
-                if let Some(map) = value.as_object_mut() {
-                    if let Some(name) = map.remove("name") {
-                        map.insert("tag".into(), name);
-                    }
-                    map.entry("type").or_insert_with(|| "remote".into());
-                }
-                Ok(value)
-            })
-            .collect::<Result<Vec<_>, S::Error>>()?;
         let log_disabled = self.global.log_level.eq_ignore_ascii_case("off");
         WireConfig {
             log: WireLog {
@@ -260,16 +189,13 @@ impl Serialize for Config {
             },
             inbounds,
             outbounds,
-            endpoints,
-            providers,
+            endpoints: &self.endpoints,
+            providers: &self.subscriptions,
             route: &self.routing,
             dns: &self.dns,
-            experimental: WireExperimental {
-                inner: &self.experimental,
-                assets: &self.assets,
-            },
+            experimental: &self.experimental,
             http_clients: &self.http_clients,
-            services,
+            services: &self.services,
             certificate_providers: &self.certificate_providers,
         }
         .serialize(serializer)
@@ -1042,12 +968,68 @@ impl Config {
     /// The built-in `block` node name.
     pub const BUILTIN_BLOCK_NODE: &'static str = "block";
 
+    /// Configured MCP service entry inside `services[]`, if present.
+    pub fn mcp(&self) -> Option<&crate::experimental::McpServiceConfig> {
+        self.services.iter().find_map(|svc| match svc {
+            crate::experimental::SystemServiceConfig::Mcp(mcp) => Some(mcp),
+            _ => None,
+        })
+    }
+
+    /// Mutable reference to the configured MCP service entry inside `services[]`, if present.
+    pub fn mcp_mut(&mut self) -> Option<&mut crate::experimental::McpServiceConfig> {
+        self.services.iter_mut().find_map(|svc| match svc {
+            crate::experimental::SystemServiceConfig::Mcp(mcp) => Some(mcp),
+            _ => None,
+        })
+    }
+
+    /// Set or clear the MCP service entry inside `services[]`.
+    pub fn set_mcp(&mut self, mcp: Option<crate::experimental::McpServiceConfig>) {
+        self.services
+            .retain(|svc| !matches!(svc, crate::experimental::SystemServiceConfig::Mcp(_)));
+        if let Some(mcp) = mcp {
+            self.services
+                .push(crate::experimental::SystemServiceConfig::Mcp(mcp));
+        }
+    }
+
+    /// Iterate over all configured Tailscale endpoints inside `endpoints[]`.
+    pub fn tailscales(&self) -> impl Iterator<Item = &TailscaleConfig> {
+        self.endpoints
+            .iter()
+            .filter_map(|ep| ep.tailscale.as_deref())
+    }
+
+    /// Mutably iterate over all configured Tailscale endpoints inside `endpoints[]`.
+    pub fn tailscales_mut(&mut self) -> impl Iterator<Item = &mut TailscaleConfig> {
+        self.endpoints
+            .iter_mut()
+            .filter_map(|ep| ep.tailscale.as_deref_mut())
+    }
+
+    /// Whether at least one Tailscale endpoint is configured.
+    pub fn has_tailscales(&self) -> bool {
+        self.tailscales().next().is_some()
+    }
+
+    /// Append a Tailscale endpoint configuration into `endpoints[]`.
+    pub fn push_tailscale(&mut self, ts: TailscaleConfig) {
+        self.endpoints
+            .push(crate::endpoint::EndpointConfig::from_tailscale(ts));
+    }
+
     /// Inject the built-in `direct`/`block` nodes and any synthesized `tailscale`
     /// instance outbounds unless already present. Idempotent.
     pub fn ensure_builtin_nodes(&mut self) {
         for builtin in std::iter::once(Self::builtin_direct_node())
             .chain(std::iter::once(Self::builtin_block_node()))
-            .chain(self.tailscales.iter().map(Self::builtin_tailscale_node))
+            .chain(
+                self.endpoints
+                    .iter()
+                    .filter_map(|ep| ep.tailscale.as_deref())
+                    .map(Self::builtin_tailscale_node),
+            )
         {
             if !self.nodes.iter().any(|n| n.name == builtin.name) {
                 self.nodes.push(builtin);
@@ -1063,7 +1045,7 @@ impl Config {
             Self::BUILTIN_DIRECT_NODE => Self::builtin_direct_node(),
             Self::BUILTIN_BLOCK_NODE => Self::builtin_block_node(),
             _ => {
-                let ts = self.tailscales.iter().find(|ts| ts.name == name)?;
+                let ts = self.tailscales().find(|ts| ts.name == name)?;
                 Self::builtin_tailscale_node(ts)
             }
         };
@@ -1261,10 +1243,10 @@ impl Config {
                 group.tolerance = self.global.check_tolerance_ms;
             }
         }
-        for ts in &mut self.tailscales {
+        for ts in self.tailscales_mut() {
             ts.id = ts.derived_id();
         }
-        let tailscales = &self.tailscales;
+        let endpoints = &self.endpoints;
         let preserve_aliases = self.groups.iter().any(|group| !group.nodes.is_empty())
             && self
                 .nodes
@@ -1278,7 +1260,10 @@ impl Config {
                 }
                 crate::node::OutboundConfig::Chain(_) => true,
                 crate::node::OutboundConfig::Tailscale => {
-                    let ts = tailscales.iter().find(|ts| ts.name == node.name)?;
+                    let ts = endpoints
+                        .iter()
+                        .filter_map(|ep| ep.tailscale.as_deref())
+                        .find(|ts| ts.name == node.name)?;
                     node.id = ts.id;
                     false
                 }
@@ -1506,8 +1491,7 @@ impl Config {
         for (index, node) in self.nodes.iter().enumerate() {
             if matches!(node.protocol(), crate::types::NodeProtocol::Tailscale) {
                 let matches_declared = self
-                    .tailscales
-                    .iter()
+                    .tailscales()
                     .any(|ts| ts.name == node.name && ts.id == node.id);
                 if !matches_declared {
                     return Err(config_validation_error(
@@ -1537,7 +1521,7 @@ impl Config {
                 ));
             }
         }
-        for (index, ts) in self.tailscales.iter().enumerate() {
+        for (index, ts) in self.tailscales().enumerate() {
             if ts.id.is_nil() {
                 return Err(config_validation_error(
                     source,
@@ -1685,7 +1669,7 @@ impl Config {
 
     fn validate_references_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         const MAX_USER_GROUPS: usize = 0xFC - 2;
-        if !self.valid_download_detour(&self.assets.route) {
+        if !self.valid_download_detour(&self.experimental.assets.route) {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("assets").field("route"),
@@ -1761,7 +1745,7 @@ impl Config {
         let check_outbound = |target: &str, index: Option<usize>| {
             if matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.groups.iter().any(|group| group.name == target)
-                || self.tailscales.iter().any(|ts| ts.name == target)
+                || self.tailscales().any(|ts| ts.name == target)
             {
                 return Ok(());
             }
@@ -1832,7 +1816,7 @@ impl Config {
             }
         }
         let mut seen_tailscales = std::collections::HashSet::new();
-        for (index, ts) in self.tailscales.iter().enumerate() {
+        for (index, ts) in self.tailscales().enumerate() {
             if let Err((field, message)) = ts.validate() {
                 return Err(config_validation_error(
                     source,
@@ -1883,7 +1867,7 @@ impl Config {
         }
         for (index, upstream) in self.dns.upstream.iter().enumerate() {
             if upstream.protocol == DnsProtocol::Tailscale
-                && !self.tailscales.iter().any(|ts| ts.name == upstream.address)
+                && !self.tailscales().any(|ts| ts.name == upstream.address)
             {
                 return Err(config_validation_error(
                     source,
@@ -2091,17 +2075,6 @@ impl Config {
                 }
             }
         }
-        if let Some(mcp) = &self.mcp {
-            mcp.validate_detailed(source)?;
-            if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled {
-                return Err(config_validation_error(
-                    source,
-                    SettingPath::new("services").field("mcp").field("listen"),
-                    "invalid-config-value",
-                    "MCP service without listen requires services[type=api] / native_api to be enabled",
-                ));
-            }
-        }
         let mut seen_services = std::collections::HashSet::new();
         for (index, svc) in self.services.iter().enumerate() {
             let tag = svc.tag().trim();
@@ -2122,6 +2095,18 @@ impl Config {
                 ));
             }
             match svc {
+                crate::experimental::SystemServiceConfig::Mcp(mcp) => {
+                    mcp.validate_detailed(source)?;
+                    if mcp.enabled && mcp.listen.is_empty() && !self.experimental.native_api.enabled
+                    {
+                        return Err(config_validation_error(
+                            source,
+                            SettingPath::new("services").field("mcp").field("listen"),
+                            "invalid-config-value",
+                            "MCP service without listen requires services[type=api] / native_api to be enabled",
+                        ));
+                    }
+                }
                 crate::experimental::SystemServiceConfig::SsmApi { listen, .. } => {
                     if listen.parse::<std::net::SocketAddr>().is_err() {
                         return Err(config_validation_error(
@@ -2341,7 +2326,7 @@ impl Config {
             matches!(target, Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE)
                 || self.nodes.iter().any(|node| node.name == target)
                 || group_names.contains(target)
-                || self.tailscales.iter().any(|ts| ts.name == target)
+                || self.tailscales().any(|ts| ts.name == target)
         };
         let error = |setting, code, message, ordinal| {
             let mut error = DetailedConfigError::new(
@@ -3445,7 +3430,7 @@ mod builtin_nodes_tests {
             }"#,
         )
         .unwrap();
-        let mcp = mcp_ok.mcp.as_ref().expect("mcp parsed");
+        let mcp = mcp_ok.mcp().expect("mcp parsed");
         assert!(mcp.enabled);
         assert!(mcp.read_only);
         assert!(mcp.deny_public);

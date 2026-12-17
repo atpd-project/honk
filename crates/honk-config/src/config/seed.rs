@@ -121,7 +121,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut default_interface: Option<String> = None;
         let mut ebpf_global: Option<crate::config::GlobalConfig> = None;
         let mut service_native_api: Option<crate::experimental::NativeApiConfig> = None;
-        let mut service_mcp: Option<crate::experimental::McpServiceConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
         let mut experimental_assets = false;
@@ -199,9 +198,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.groups = groups;
                 }
                 Field::Endpoints => {
-                    let (endpoints, tailscales) = map.next_value_seed(EndpointsSeed)?;
-                    config.endpoints = endpoints;
-                    config.tailscales = tailscales;
+                    config.endpoints = map.next_value()?;
                 }
                 Field::Providers => {
                     let providers = map.next_value_seed(ProvidersSeed)?;
@@ -216,15 +213,12 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Dns => config.dns = map.next_value()?,
                 Field::Services => {
-                    let (api, mcp, sys_services) = map.next_value_seed(ServicesSeed {
+                    let (api, sys_services) = map.next_value_seed(ServicesSeed {
                         diagnostics: self.diagnostics,
                         source: self.source.clone(),
                     })?;
                     if api.is_some() {
                         service_native_api = api;
-                    }
-                    if mcp.is_some() {
-                        service_mcp = mcp;
                     }
                     config.services.extend(sys_services);
                 }
@@ -238,21 +232,22 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                             "assets is set both at top level and in experimental.assets",
                         ));
                     }
-                    config.assets = map.next_value()?;
+                    config.experimental.assets = map.next_value()?;
                 }
                 Field::Experimental => {
-                    let mut input: ExperimentalInput = map.next_value()?;
-                    let assets = std::mem::take(&mut input.assets);
-                    if !assets.is_default() {
+                    let input: ExperimentalInput = map.next_value()?;
+                    let mut experimental = input.into_config(self.diagnostics, &self.source);
+                    if !experimental.assets.is_default() {
                         if seen & (1u32 << (Field::Assets as u8)) != 0 {
                             return Err(A::Error::custom(
                                 "assets is set both at top level and in experimental.assets",
                             ));
                         }
                         experimental_assets = true;
-                        config.assets = assets;
+                    } else if seen & (1u32 << (Field::Assets as u8)) != 0 {
+                        experimental.assets = std::mem::take(&mut config.experimental.assets);
                     }
-                    config.experimental = input.into_config(self.diagnostics, &self.source);
+                    config.experimental = experimental;
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -288,9 +283,6 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 config.experimental.native_api = api;
             }
         }
-        if let Some(mcp) = service_mcp {
-            config.mcp = Some(mcp);
-        }
         apply_log_and_route_hints(
             &mut config,
             log_input,
@@ -312,7 +304,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 source: self.source.clone(),
             })?
             .unwrap_or_default();
-        let (endpoints, tailscales) = seq.next_element_seed(EndpointsSeed)?.unwrap_or_default();
+        let endpoints = seq.next_element()?.unwrap_or_default();
         let routing: crate::routing::RoutingConfig = seq.next_element()?.unwrap_or_default();
         record_dropped_action_only_rules(&routing, self.diagnostics, &self.source);
         let auto_detect_interface = routing.auto_detect_interface;
@@ -320,14 +312,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let dns = seq.next_element()?.unwrap_or_default();
         let subscriptions = seq.next_element()?.unwrap_or_default();
         let assets: crate::assets::AssetsConfig = seq.next_element()?.unwrap_or_default();
-        let mut input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
-        let experimental_assets = std::mem::take(&mut input.assets);
-        let assets = if experimental_assets.is_default() {
-            assets
-        } else {
-            experimental_assets
-        };
-        let experimental = input.into_config(self.diagnostics, &self.source);
+        let input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
+        let mut experimental = input.into_config(self.diagnostics, &self.source);
+        if experimental.assets.is_default() {
+            experimental.assets = assets;
+        }
         record_experimental_warnings(&experimental, self.diagnostics, &self.source);
         let mut config = Config {
             global,
@@ -337,12 +326,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             groups,
             subscriptions,
             experimental,
-            assets,
-            tailscales,
             inbounds,
             endpoints,
             http_clients: Vec::new(),
-            mcp: None,
             services: Vec::new(),
             certificate_providers: Vec::new(),
         };
@@ -492,6 +478,7 @@ impl ExperimentalInput {
             clash_api: self.clash_api,
             cache_file: self.cache_file,
             native_api: self.native_api.config,
+            assets: self.assets,
         }
     }
 }
@@ -601,49 +588,6 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             })
             .collect();
         Ok((nodes, groups))
-    }
-}
-
-struct EndpointsSeed;
-
-impl<'de> DeserializeSeed<'de> for EndpointsSeed {
-    type Value = (
-        Vec<crate::endpoint::EndpointConfig>,
-        Vec<crate::tailscale::TailscaleConfig>,
-    );
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for EndpointsSeed {
-    type Value = (
-        Vec<crate::endpoint::EndpointConfig>,
-        Vec<crate::tailscale::TailscaleConfig>,
-    );
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("an endpoints sequence")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut endpoints = Vec::new();
-        let mut tailscales = Vec::new();
-        while let Some(item) = seq.next_element::<serde_json::Value>()? {
-            let kind = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_ascii_lowercase())
-                .ok_or_else(|| A::Error::custom("endpoint type is missing or not a string"))?;
-            if kind == "tailscale" {
-                let ts = crate::tailscale::TailscaleConfig::deserialize(item)
-                    .map_err(|e| A::Error::custom(format!("invalid tailscale endpoint: {e}")))?;
-                tailscales.push(ts);
-            } else {
-                let ep = crate::endpoint::EndpointConfig::deserialize(item)
-                    .map_err(|e| A::Error::custom(format!("invalid endpoint: {e}")))?;
-                endpoints.push(ep);
-            }
-        }
-        Ok((endpoints, tailscales))
     }
 }
 
@@ -834,16 +778,11 @@ impl<'de> Visitor<'de> for ProvidersSeed {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut out = Vec::new();
         while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
-            if let Some(obj) = item.as_object_mut() {
-                if !obj.contains_key("name")
-                    && let Some(tag) = obj.remove("tag")
-                {
-                    obj.insert("name".into(), tag);
-                }
-                if let Some(serde_json::Value::String(raw_dur)) = obj.get("update_interval") {
-                    let secs = parse_duration_secs(raw_dur);
-                    obj.insert("update_interval".into(), serde_json::json!(secs));
-                }
+            if let Some(obj) = item.as_object_mut()
+                && let Some(serde_json::Value::String(raw_dur)) = obj.get("update_interval")
+            {
+                let secs = parse_duration_secs(raw_dur);
+                obj.insert("update_interval".into(), serde_json::json!(secs));
             }
             let sub = crate::subscription::Subscription::deserialize(item)
                 .map_err(|e| A::Error::custom(format!("invalid provider: {e}")))?;
@@ -894,7 +833,6 @@ struct ServicesSeed<'a> {
 
 type ParsedServices = (
     Option<crate::experimental::NativeApiConfig>,
-    Option<crate::experimental::McpServiceConfig>,
     Vec<crate::experimental::SystemServiceConfig>,
 );
 
@@ -912,7 +850,6 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut native_api = None;
-        let mut mcp_service = None;
         let mut system_services = Vec::new();
         let mut index = 0usize;
         while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
@@ -947,7 +884,14 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                     if !explicit_enabled {
                         mcp.enabled = true;
                     }
-                    mcp_service = Some(mcp);
+                    if let Some(existing) = system_services.iter_mut().find_map(|svc| match svc {
+                        crate::experimental::SystemServiceConfig::Mcp(existing) => Some(existing),
+                        _ => None,
+                    }) {
+                        *existing = mcp;
+                    } else {
+                        system_services.push(crate::experimental::SystemServiceConfig::Mcp(mcp));
+                    }
                 }
                 Some("oomkiller" | "oom_killer" | "ssmapi" | "ssm_api" | "derp" | "resolved") => {
                     if let Some(obj) = item.as_object_mut() {
@@ -978,7 +922,7 @@ impl<'de> Visitor<'de> for ServicesSeed<'_> {
                 }
             }
         }
-        Ok((native_api, mcp_service, system_services))
+        Ok((native_api, system_services))
     }
 }
 

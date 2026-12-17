@@ -118,7 +118,7 @@ impl Worker {
                 {
                     return Err(management::unsupported());
                 }
-                remove_subscription_source(main, subscription, &active.assets)
+                remove_subscription_source(main, subscription, &active.experimental.assets)
                     .map_err(|_| management::unsupported())?
                     .ok_or_else(management::unsupported)?
             }

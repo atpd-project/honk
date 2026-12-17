@@ -42,7 +42,7 @@ pub struct UserspaceNativeApiComponent {
 impl UserspaceNativeApiComponent {
     pub fn from_config(cfg: &Config, userspace: Arc<UserspaceRouter>) -> Option<Self> {
         let native = &cfg.experimental.native_api;
-        let mcp = cfg.mcp.as_ref().filter(|m| m.enabled);
+        let mcp = cfg.mcp().filter(|m| m.enabled);
         if !native.enabled && mcp.is_none() {
             return None;
         }

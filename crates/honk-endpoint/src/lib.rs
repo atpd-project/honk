@@ -354,6 +354,7 @@ mod tests {
             path: None,
             username: None,
             password: None,
+            tailscale: None,
         };
         let server = EndpointServer::start(&[cfg], Arc::new(DummyRouter))
             .await

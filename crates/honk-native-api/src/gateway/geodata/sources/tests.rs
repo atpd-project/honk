@@ -728,7 +728,7 @@ fn the_assets_block_seeds_the_stored_sources_at_startup() {
     let sources = Sources::open(
         db(directory.path()),
         &config.experimental.native_api,
-        &config.assets.geodata,
+        &config.experimental.assets.geodata,
     )
     .unwrap();
     let seeded = sources.effective();
@@ -760,7 +760,7 @@ fn the_assets_block_seeds_the_stored_sources_at_startup() {
     let sources = Sources::open(
         db(directory.path()),
         &config.experimental.native_api,
-        &config.assets.geodata,
+        &config.experimental.assets.geodata,
     )
     .unwrap();
     assert_eq!(

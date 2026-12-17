@@ -58,6 +58,7 @@ impl BoxRuntime {
         }
         for svc in &cfg.services {
             match svc {
+                honk_config::experimental::SystemServiceConfig::Mcp(_) => {}
                 honk_config::experimental::SystemServiceConfig::OomKiller {
                     tag,
                     memory_limit,
@@ -379,7 +380,7 @@ impl Lifecycle for TailscaleComponent {
     }
 
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if stage == StartStage::Start && !self.config.tailscales.is_empty() {
+        if stage == StartStage::Start && self.config.has_tailscales() {
             let mgr = crate::tailscale::TailscaleManager::start_all(
                 &self.config,
                 self.state_db.clone(),

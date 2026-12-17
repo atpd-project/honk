@@ -318,9 +318,8 @@ impl Outbounds<'_> {
                         anyhow::bail!("{purpose}: detour outbound '{outbound}' not found");
                     }
                     None => {
-                        let is_endpoint = has_inbound_ctx
-                            && (config.endpoints.iter().any(|e| e.name == outbound)
-                                || config.tailscales.iter().any(|t| t.name == outbound));
+                        let is_endpoint =
+                            has_inbound_ctx && config.endpoints.iter().any(|e| e.name == outbound);
                         if !is_endpoint {
                             warn!("Outbound '{}' not found, falling back to direct", outbound);
                         }

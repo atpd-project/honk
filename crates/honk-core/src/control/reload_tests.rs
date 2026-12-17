@@ -194,7 +194,7 @@ fn geodata_schedule_and_checksum_keys_require_restart() {
         ("checksum", serde_json::json!(false)),
     ] {
         let mut replacement = current.clone();
-        replacement.assets.geodata =
+        replacement.experimental.assets.geodata =
             serde_json::from_value(serde_json::json!({ field: value })).unwrap();
         assert_eq!(
             restart_required_changes(&current, &replacement),

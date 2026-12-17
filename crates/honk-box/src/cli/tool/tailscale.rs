@@ -186,8 +186,8 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
     let persisted = inspect_tailscale_state(data_dir)
         .with_context(|| format!("failed to inspect state in {}", data_dir.display()))?;
 
-    let mut instances = Vec::with_capacity(cfg.tailscales.len());
-    for ts in &cfg.tailscales {
+    let mut instances = Vec::new();
+    for ts in cfg.tailscales() {
         let state_entry = persisted.iter().find(|item| item.name == ts.name).cloned();
         instances.push(OfflineInstanceReport {
             name: ts.name.clone(),

@@ -478,7 +478,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
     let mut providers = state
         .observation
         .providers
-        .capability(&state.config.read().await.assets);
+        .capability(&state.config.read().await.experimental.assets);
     providers["can_manage"] = json!(config.can_manage());
     providers["create_unfetched"] = json!(true);
     let geodata = super::geodata::capability(state).await;

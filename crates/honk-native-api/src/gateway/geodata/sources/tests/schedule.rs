@@ -232,7 +232,7 @@ async fn native_startup_rejects_an_unavailable_schedule_instead_of_dropping_the_
     let mut config = honk_config::Config::default();
     config.global.nfqueue_enable = false;
     config.global.data_dir = directory.path().to_str().unwrap().into();
-    config.assets.geodata = schedule_file(Some(true), Some(GAP_CRON));
+    config.experimental.assets.geodata = schedule_file(Some(true), Some(GAP_CRON));
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();

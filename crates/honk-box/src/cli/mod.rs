@@ -323,7 +323,6 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || config.nodes.iter().any(|n| n.name == trimmed)
             || config.groups.iter().any(|g| g.name == trimmed)
             || config.endpoints.iter().any(|e| e.name == trimmed)
-            || config.tailscales.iter().any(|t| t.name == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
         if !is_valid_outbound(rule.outbound.as_str()) {

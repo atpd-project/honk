@@ -84,6 +84,7 @@ pub struct EndpointConfig {
     pub path: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub tailscale: Option<Box<crate::tailscale::TailscaleConfig>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -153,10 +154,6 @@ define_endpoint_wire! {
     }
 }
 
-define_endpoint_wire! {
-    struct TailscaleEndpointWire {}
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum EndpointWire {
@@ -165,7 +162,15 @@ enum EndpointWire {
     #[serde(rename = "masque", alias = "connect-ip")]
     Masque(MasqueEndpointWire),
     #[serde(rename = "tailscale", alias = "ts")]
-    Tailscale(TailscaleEndpointWire),
+    Tailscale(Box<crate::tailscale::TailscaleConfig>),
+}
+
+#[derive(Serialize)]
+struct NativeTailscaleEndpoint<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    tailscale: &'a crate::tailscale::TailscaleConfig,
 }
 
 fn deser_address_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -241,14 +246,24 @@ impl Serialize for EndpointConfig {
                     password: self.password.clone(),
                 })
             }
-            EndpointType::Tailscale => EndpointWire::Tailscale(TailscaleEndpointWire {
-                tag: self.name.clone(),
-                listen: (!self.listen.is_empty()).then(|| self.listen.clone()),
-                listen_port: None,
-                address: self.local_address.clone(),
-                mtu: self.mtu,
-                advertise_routes: self.advertise_routes.clone(),
-            }),
+            EndpointType::Tailscale => {
+                if let Some(ts) = self.tailscale.as_deref() {
+                    return NativeTailscaleEndpoint {
+                        kind: "tailscale",
+                        tailscale: ts,
+                    }
+                    .serialize(serializer);
+                }
+                let fallback = crate::tailscale::TailscaleConfig {
+                    name: self.name.clone(),
+                    ..Default::default()
+                };
+                return NativeTailscaleEndpoint {
+                    kind: "tailscale",
+                    tailscale: &fallback,
+                }
+                .serialize(serializer);
+            }
         };
         wire.serialize(serializer)
     }
@@ -271,6 +286,7 @@ impl<'de> Deserialize<'de> for EndpointConfig {
                 path: None,
                 username: None,
                 password: None,
+                tailscale: None,
             }),
             EndpointWire::Masque(w) => {
                 let (tls_cert, tls_key) = match w.tls {
@@ -291,27 +307,10 @@ impl<'de> Deserialize<'de> for EndpointConfig {
                     path: w.path,
                     username: w.username,
                     password: w.password,
+                    tailscale: None,
                 })
             }
-            EndpointWire::Tailscale(w) => Ok(Self {
-                name: w.tag,
-                kind: EndpointType::Tailscale,
-                listen: if w.listen.is_none() && w.listen_port.is_none() {
-                    String::new()
-                } else {
-                    resolve_listen(w.listen, w.listen_port)?
-                },
-                local_address: w.address,
-                private_key: None,
-                peers: Vec::new(),
-                mtu: w.mtu,
-                advertise_routes: w.advertise_routes,
-                tls_cert: None,
-                tls_key: None,
-                path: None,
-                username: None,
-                password: None,
-            }),
+            EndpointWire::Tailscale(ts) => Ok(Self::from_tailscale(*ts)),
         }
     }
 }
@@ -335,11 +334,31 @@ impl fmt::Debug for EndpointConfig {
             .field("path", &self.path)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("tailscale", &self.tailscale)
             .finish()
     }
 }
 
 impl EndpointConfig {
+    pub fn from_tailscale(ts: crate::tailscale::TailscaleConfig) -> Self {
+        Self {
+            name: ts.name.clone(),
+            kind: EndpointType::Tailscale,
+            listen: String::new(),
+            local_address: Vec::new(),
+            private_key: None,
+            peers: Vec::new(),
+            mtu: None,
+            advertise_routes: Vec::new(),
+            tls_cert: None,
+            tls_key: None,
+            path: None,
+            username: None,
+            password: None,
+            tailscale: Some(Box::new(ts)),
+        }
+    }
+
     pub fn listen_addr(&self) -> Result<SocketAddr, String> {
         self.listen
             .trim()
@@ -354,6 +373,12 @@ impl EndpointConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("endpoint name must not be empty".to_owned());
+        }
+        if self.kind == EndpointType::Tailscale {
+            if !self.listen.is_empty() {
+                self.listen_addr()?;
+            }
+            return Ok(());
         }
         self.listen_addr()?;
         if let Some(mtu) = self.mtu

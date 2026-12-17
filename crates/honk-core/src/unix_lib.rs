@@ -1145,7 +1145,7 @@ pub async fn run_with_apis(
     let tailscale_manager = {
         let config_handle = control_plane.config_handle();
         let cfg = config_handle.read().await;
-        if cfg.tailscales.is_empty() {
+        if !cfg.has_tailscales() {
             None
         } else {
             let alive = control_plane.alive_set();
@@ -1185,15 +1185,19 @@ pub async fn run_with_apis(
                 let has_tailscale_endpoints = {
                     #[cfg(feature = "tailscale")]
                     {
-                        tailscale_manager.is_some() && !cfg_snapshot.tailscales.is_empty()
+                        tailscale_manager.is_some() && cfg_snapshot.has_tailscales()
                     }
                     #[cfg(not(feature = "tailscale"))]
                     {
                         false
                     }
                 };
+                let has_non_ts_endpoints = cfg_snapshot
+                    .endpoints
+                    .iter()
+                    .any(|e| e.kind != honk_config::endpoint::EndpointType::Tailscale);
                 !cfg_snapshot.inbounds.is_empty()
-                    || !cfg_snapshot.endpoints.is_empty()
+                    || has_non_ts_endpoints
                     || has_tailscale_endpoints
             }
             #[cfg(not(feature = "server"))]
@@ -1228,31 +1232,23 @@ pub async fn run_with_apis(
                     proxy_registry: control_plane.proxy_registry(),
                     runtime_registry: control_plane.runtime_registry(),
                 };
+                let non_ts_endpoints: Vec<_> = cfg_snapshot
+                    .endpoints
+                    .iter()
+                    .filter(|e| e.kind != honk_config::endpoint::EndpointType::Tailscale)
+                    .cloned()
+                    .collect();
                 #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
                 let mut ep_mgr =
-                    honk_endpoint::EndpointManager::from_configs(&cfg_snapshot.endpoints)?;
+                    honk_endpoint::EndpointManager::from_configs(&non_ts_endpoints)?;
                 #[cfg(feature = "tailscale")]
                 if let Some(ts_mgr) = &tailscale_manager {
-                    for ts in &cfg_snapshot.tailscales {
+                    for ts in cfg_snapshot.tailscales() {
                         if let Some(handle) = ts_mgr.get(&ts.name)
                             && ep_mgr.get(&ts.name).is_none()
                         {
                             let ep = honk_endpoint::TailscaleEndpoint::new(
-                                honk_config::endpoint::EndpointConfig {
-                                    name: ts.name.clone(),
-                                    kind: honk_config::endpoint::EndpointType::Tailscale,
-                                    listen: String::new(),
-                                    local_address: Vec::new(),
-                                    private_key: None,
-                                    peers: Vec::new(),
-                                    mtu: None,
-                                    advertise_routes: Vec::new(),
-                                    tls_cert: None,
-                                    tls_key: None,
-                                    path: None,
-                                    username: None,
-                                    password: None,
-                                },
+                                honk_config::endpoint::EndpointConfig::from_tailscale(ts.clone()),
                             );
                             ep.attach_handle(handle);
                             let _ = ep_mgr.register(Arc::new(ep));

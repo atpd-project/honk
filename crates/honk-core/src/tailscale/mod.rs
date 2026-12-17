@@ -718,16 +718,16 @@ impl TailscaleManager {
         notify_liveness: LivenessCallback,
         transport_factory: TransportFactory,
     ) -> anyhow::Result<Arc<Self>> {
-        let mut instances = HashMap::with_capacity(config.tailscales.len());
-        let mut watchers = Vec::with_capacity(config.tailscales.len());
+        let tailscales: Vec<_> = config.tailscales().collect();
+        let mut instances = HashMap::with_capacity(tailscales.len());
+        let mut watchers = Vec::with_capacity(tailscales.len());
 
         // Load every identity before starting any engine, so a failure leaves none running.
-        let identities = config
-            .tailscales
+        let identities = tailscales
             .iter()
             .map(|ts| load_or_create_identity(ts, state.as_deref()))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        for (ts, identity) in config.tailscales.iter().zip(identities) {
+        for (ts, identity) in tailscales.into_iter().zip(identities) {
             let hostname = ts
                 .hostname
                 .clone()

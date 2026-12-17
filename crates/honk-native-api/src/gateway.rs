@@ -168,8 +168,8 @@ impl NativeState {
             let config = config.read().await;
             (
                 config.experimental.native_api.clone(),
-                config.mcp.clone(),
-                config.assets.geodata.clone(),
+                config.mcp().cloned(),
+                config.experimental.assets.geodata.clone(),
                 config.experimental.clash_api.secret.clone(),
                 std::path::PathBuf::from(&config.global.data_dir),
             )
@@ -1406,28 +1406,27 @@ mod tests {
         cfg.global.nfqueue_enable = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.allow_anonymous_loopback = true;
-        cfg.tailscales
-            .push(honk_config::tailscale::TailscaleConfig {
-                name: "ts0".into(),
-                control_url: "http://127.0.0.1:9".into(),
-                auth_key: None,
-                ephemeral: true,
-                hostname: Some("honk-api-test".into()),
-                accept_routes: false,
-                exit_node: Some("old-exit".into()),
-                advertise_exit_node: false,
-                advertise_routes: Vec::new(),
-                advertise_tags: vec!["tag:api".into()],
-                detour: None,
-                id: honk_config::tailscale::TailscaleConfig::derive_id(
-                    "ts0",
-                    "http://127.0.0.1:9",
-                    Some("honk-api-test"),
-                    true,
-                    None,
-                ),
-                ..Default::default()
-            });
+        cfg.push_tailscale(honk_config::tailscale::TailscaleConfig {
+            name: "ts0".into(),
+            control_url: "http://127.0.0.1:9".into(),
+            auth_key: None,
+            ephemeral: true,
+            hostname: Some("honk-api-test".into()),
+            accept_routes: false,
+            exit_node: Some("old-exit".into()),
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: vec!["tag:api".into()],
+            detour: None,
+            id: honk_config::tailscale::TailscaleConfig::derive_id(
+                "ts0",
+                "http://127.0.0.1:9",
+                Some("honk-api-test"),
+                true,
+                None,
+            ),
+            ..Default::default()
+        });
         cfg.ensure_builtin_nodes();
         let manager = honk_core::tailscale::TailscaleManager::start_all_with_transport(
             &cfg,

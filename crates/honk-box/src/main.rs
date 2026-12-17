@@ -180,7 +180,7 @@ mod userspace_entry {
             )));
         }
         #[cfg(feature = "tailscale")]
-        if !cfg.tailscales.is_empty() {
+        if cfg.has_tailscales() {
             box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
                 cfg.clone(),
                 userspace.state_db(),

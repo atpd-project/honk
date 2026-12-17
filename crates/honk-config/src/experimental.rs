@@ -277,6 +277,8 @@ impl McpServiceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SystemServiceConfig {
+    /// Independent opt-in MCP Streamable HTTP service (`mcp`).
+    Mcp(McpServiceConfig),
     /// Memory watermark watchdog (`oomkiller`).
     OomKiller {
         #[serde(default = "default_oomkiller_tag")]
@@ -326,6 +328,7 @@ pub enum SystemServiceConfig {
 impl SystemServiceConfig {
     pub fn tag(&self) -> &str {
         match self {
+            Self::Mcp(cfg) => &cfg.tag,
             Self::OomKiller { tag, .. }
             | Self::SsmApi { tag, .. }
             | Self::Derp { tag, .. }
@@ -664,6 +667,12 @@ pub struct ExperimentalConfig {
     pub cache_file: CacheFileConfig,
     #[serde(default)]
     pub native_api: NativeApiConfig,
+    /// honk download defaults; the native home of the legacy top-level `assets`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::assets::AssetsConfig::is_default"
+    )]
+    pub assets: crate::assets::AssetsConfig,
 }
 
 /// Whether `ip` is a Tailscale-assigned address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).

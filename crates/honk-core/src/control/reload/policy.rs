@@ -185,7 +185,7 @@ pub fn restart_required_changes(
     if old_global.vpn_server_bypass != new_global.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));
     }
-    if current.mcp != candidate.mcp {
+    if current.mcp() != candidate.mcp() {
         changed.push(field!("services.mcp"));
     }
 
@@ -216,7 +216,7 @@ pub fn restart_required_changes(
     if current.experimental.native_api != candidate.experimental.native_api {
         changed.push(field!("experimental.native_api"));
     }
-    if current.assets.geodata != candidate.assets.geodata {
+    if current.experimental.assets.geodata != candidate.experimental.assets.geodata {
         changed.push(field!("assets.geodata"));
     }
     if serde_json::to_value(&current.experimental.cache_file).ok()
@@ -224,7 +224,7 @@ pub fn restart_required_changes(
     {
         changed.push(field!("experimental.cache_file"));
     }
-    if current.tailscales != candidate.tailscales {
+    if current.tailscales().ne(candidate.tailscales()) {
         changed.push(field!("tailscale"));
     }
     changed
@@ -316,23 +316,21 @@ mod syslog_tests {
     #[test]
     fn reload_requires_restart_when_tailscale_changes_and_allows_routing_only_reload() {
         let mut current = Config::default();
-        current
-            .tailscales
-            .push(honk_config::tailscale::TailscaleConfig {
-                name: "ts-home".into(),
-                control_url: "https://controlplane.tailscale.com".into(),
-                auth_key: Some("tskey-1".into()),
-                hostname: Some("honk-router".into()),
-                ephemeral: false,
-                detour: Some("direct".into()),
-                accept_routes: true,
-                exit_node: None,
-                advertise_exit_node: false,
-                advertise_routes: Vec::new(),
-                advertise_tags: Vec::new(),
-                id: uuid::Uuid::nil(),
-                ..Default::default()
-            });
+        current.push_tailscale(honk_config::tailscale::TailscaleConfig {
+            name: "ts-home".into(),
+            control_url: "https://controlplane.tailscale.com".into(),
+            auth_key: Some("tskey-1".into()),
+            hostname: Some("honk-router".into()),
+            ephemeral: false,
+            detour: Some("direct".into()),
+            accept_routes: true,
+            exit_node: None,
+            advertise_exit_node: false,
+            advertise_routes: Vec::new(),
+            advertise_tags: Vec::new(),
+            id: uuid::Uuid::nil(),
+            ..Default::default()
+        });
 
         let mut routing_only = current.clone();
         routing_only.routing.default_outbound = "block".into();
@@ -349,7 +347,7 @@ mod syslog_tests {
         );
 
         let mut changed_ts = current.clone();
-        changed_ts.tailscales[0].hostname = Some("renamed-router".into());
+        changed_ts.tailscales_mut().next().unwrap().hostname = Some("renamed-router".into());
         let changed = restart_required_changes(
             &current,
             &changed_ts,

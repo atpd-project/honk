@@ -29,6 +29,8 @@ use crate::connection_tracker::ConnectionTracker;
 use crate::dns::DnsResolver;
 use crate::dns::fakeip::FakeIpStore;
 use crate::mode::{ModeState, SharedModeState};
+use crate::state::StateDb;
+use crate::state::cache::CacheDb;
 use crate::stats::StatsManager;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
@@ -205,6 +207,7 @@ pub struct UserspaceRouter {
     outbound_override: Option<String>,
     process_lookup: Option<ProcessLookupFn>,
     registry: Arc<ProxyRegistry>,
+    state_db: Option<Arc<StateDb>>,
     fakeip: Option<Arc<FakeIpStore>>,
     mode: SharedModeState,
     tracker: Arc<ConnectionTracker>,
@@ -220,11 +223,29 @@ impl UserspaceRouter {
         let endpoints = Arc::new(EndpointManager::from_configs(&cfg.endpoints)?);
         let alive = Arc::new(AliveDialerSet::new());
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
+        let state_db = (!cfg.global.data_dir.trim().is_empty()).then_some(cfg.global.data_dir.as_str()).and_then(|dir| {
+            match StateDb::open(std::path::Path::new(dir)) {
+                Ok(db) => Some(Arc::new(db)),
+                Err(err) => {
+                    tracing::warn!(dir, error = %err, "failed to open cross-platform StateDb; running with in-memory state");
+                    None
+                }
+            }
+        });
+        let cache_db = state_db
+            .as_ref()
+            .and_then(|db| match CacheDb::open(Arc::clone(db)) {
+                Ok(cache) => Some(Arc::new(cache)),
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to open cross-platform CacheDb");
+                    None
+                }
+            });
         let fakeip = cfg
             .dns
             .fakeip
             .as_ref()
-            .map(|fakeip_cfg| FakeIpStore::open(fakeip_cfg.clone(), None));
+            .map(|fakeip_cfg| FakeIpStore::open(fakeip_cfg.clone(), cache_db));
         let initial_state = Arc::new(UserspaceState::build(cfg, &alive, &fakeip)?);
         let default_mode = cfg.experimental.clash_api.default_mode.as_str();
         let default_global = cfg.routing.default_outbound.as_str();
@@ -239,6 +260,7 @@ impl UserspaceRouter {
             outbound_override: outbound_override.map(str::to_owned),
             process_lookup,
             registry,
+            state_db,
             fakeip,
             mode,
             tracker: Arc::new(ConnectionTracker::new()),
@@ -306,6 +328,10 @@ impl UserspaceRouter {
 
     pub fn fakeip_store(&self) -> Option<Arc<FakeIpStore>> {
         self.fakeip.clone()
+    }
+
+    pub fn state_db(&self) -> Option<Arc<StateDb>> {
+        self.state_db.clone()
     }
 
     pub fn mode_state(&self) -> &SharedModeState {

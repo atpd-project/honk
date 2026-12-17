@@ -124,6 +124,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut service_mcp: Option<crate::experimental::McpServiceConfig> = None;
         let mut explicit_log_level = false;
         let mut explicit_log_file = false;
+        let mut experimental_assets = false;
         while let Some(raw_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
             if raw_key.starts_with('_') {
                 map.next_value::<serde::de::IgnoredAny>()?;
@@ -231,9 +232,26 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     let subs: Vec<crate::subscription::Subscription> = map.next_value()?;
                     config.subscriptions.extend(subs);
                 }
-                Field::Assets => config.assets = map.next_value()?,
+                Field::Assets => {
+                    if experimental_assets {
+                        return Err(A::Error::custom(
+                            "assets is set both at top level and in experimental.assets",
+                        ));
+                    }
+                    config.assets = map.next_value()?;
+                }
                 Field::Experimental => {
-                    let input: ExperimentalInput = map.next_value()?;
+                    let mut input: ExperimentalInput = map.next_value()?;
+                    let assets = std::mem::take(&mut input.assets);
+                    if !assets.is_default() {
+                        if seen & (1u32 << (Field::Assets as u8)) != 0 {
+                            return Err(A::Error::custom(
+                                "assets is set both at top level and in experimental.assets",
+                            ));
+                        }
+                        experimental_assets = true;
+                        config.assets = assets;
+                    }
                     config.experimental = input.into_config(self.diagnostics, &self.source);
                     record_experimental_warnings(
                         &config.experimental,
@@ -301,8 +319,14 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let default_interface = routing.default_interface.clone();
         let dns = seq.next_element()?.unwrap_or_default();
         let subscriptions = seq.next_element()?.unwrap_or_default();
-        let assets = seq.next_element()?.unwrap_or_default();
-        let input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
+        let assets: crate::assets::AssetsConfig = seq.next_element()?.unwrap_or_default();
+        let mut input: ExperimentalInput = seq.next_element()?.unwrap_or_default();
+        let experimental_assets = std::mem::take(&mut input.assets);
+        let assets = if experimental_assets.is_default() {
+            assets
+        } else {
+            experimental_assets
+        };
         let experimental = input.into_config(self.diagnostics, &self.source);
         record_experimental_warnings(&experimental, self.diagnostics, &self.source);
         let mut config = Config {
@@ -438,6 +462,8 @@ struct ExperimentalInput {
     clash_api: crate::experimental::ClashApiConfig,
     cache_file: crate::experimental::CacheFileConfig,
     native_api: NativeApiInput,
+    /// honk download defaults; the native home of the legacy top-level `assets`.
+    assets: crate::assets::AssetsConfig,
 }
 
 impl ExperimentalInput {

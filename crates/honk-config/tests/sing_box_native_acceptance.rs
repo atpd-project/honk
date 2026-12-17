@@ -454,3 +454,36 @@ fn untagged_shadowsocks_network_tcp_disables_udp() {
     assert!(!config.inbounds[0].name.is_empty());
     assert!(!config.inbounds[0].udp);
 }
+
+#[test]
+fn providers_use_sing_box_names_and_assets_live_under_experimental() {
+    let raw = r#"{
+      "providers": [
+        { "tag": "sub-main", "type": "remote", "url": "https://example.com/sub.txt" }
+      ],
+      "experimental": { "assets": { "route": "direct" } }
+    }"#;
+    let parsed = Config::check_sing_box_strict(raw).expect("native providers/assets must pass");
+    assert_eq!(parsed.assets.route, "direct");
+    let serialized = serde_json::to_value(&parsed).expect("serialize");
+    let provider = &serialized["providers"][0];
+    assert_eq!(provider["tag"], "sub-main");
+    assert_eq!(provider["type"], "remote");
+    assert!(provider.get("name").is_none());
+    assert!(serialized.get("assets").is_none());
+    assert_eq!(serialized["experimental"]["assets"]["route"], "direct");
+
+    let reparsed = Config::check_sing_box_strict(&serialized.to_string())
+        .expect("serialized providers/assets must pass strict round-trip");
+    assert_eq!(reparsed.assets, parsed.assets);
+    assert_eq!(reparsed.subscriptions.len(), 1);
+    assert_eq!(reparsed.subscriptions[0].name, "sub-main");
+
+    assert!(
+        Config::from_json_str(
+            r#"{"assets":{"route":"direct"},"experimental":{"assets":{"route":"direct"}}}"#
+        )
+        .is_err(),
+        "assets set in both places must be rejected"
+    );
+}

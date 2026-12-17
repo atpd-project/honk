@@ -1,8 +1,10 @@
 mod diagnostics;
 mod overlong;
 mod seed;
+mod strict;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
+pub use strict::unknown_sing_box_keys;
 
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, finish_attempt,
@@ -144,6 +146,14 @@ enum WireServiceItem<'a> {
     Mcp(WireMcpService<'a>),
 }
 
+#[derive(Serialize)]
+struct WireExperimental<'a> {
+    #[serde(flatten)]
+    inner: &'a ExperimentalConfig,
+    #[serde(skip_serializing_if = "crate::assets::AssetsConfig::is_default")]
+    assets: &'a crate::assets::AssetsConfig,
+}
+
 impl Serialize for Config {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -156,12 +166,10 @@ impl Serialize for Config {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             endpoints: Vec<WireEndpointItem<'a>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            providers: &'a Vec<Subscription>,
+            providers: Vec<serde_json::Value>,
             route: &'a RoutingConfig,
             dns: &'a DnsConfig,
-            #[serde(skip_serializing_if = "crate::assets::AssetsConfig::is_default")]
-            assets: &'a crate::assets::AssetsConfig,
-            experimental: &'a ExperimentalConfig,
+            experimental: WireExperimental<'a>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             http_clients: &'a Vec<HttpClientConfig>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -217,6 +225,22 @@ impl Serialize for Config {
             services.push(WireServiceItem::Mcp(WireMcpService { kind: "mcp", mcp }));
         }
         services.extend(self.services.iter().map(WireServiceItem::System));
+        // `providers[]` uses sing-box names: `tag` and a `type`.
+        let providers = self
+            .subscriptions
+            .iter()
+            .map(|sub| {
+                let mut value =
+                    serde_json::to_value(sub).map_err(<S::Error as serde::ser::Error>::custom)?;
+                if let Some(map) = value.as_object_mut() {
+                    if let Some(name) = map.remove("name") {
+                        map.insert("tag".into(), name);
+                    }
+                    map.entry("type").or_insert_with(|| "remote".into());
+                }
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>, S::Error>>()?;
         let log_disabled = self.global.log_level.eq_ignore_ascii_case("off");
         WireConfig {
             log: WireLog {
@@ -237,11 +261,13 @@ impl Serialize for Config {
             inbounds,
             outbounds,
             endpoints,
-            providers: &self.subscriptions,
+            providers,
             route: &self.routing,
             dns: &self.dns,
-            assets: &self.assets,
-            experimental: &self.experimental,
+            experimental: WireExperimental {
+                inner: &self.experimental,
+                assets: &self.assets,
+            },
             http_clients: &self.http_clients,
             services,
             certificate_providers: &self.certificate_providers,
@@ -2236,87 +2262,6 @@ impl Config {
     pub fn validate(&self) -> Result<(), crate::ConfigError> {
         self.validate_detailed()
             .map_err(DetailedConfigError::into_legacy)
-    }
-
-    /// Strict native `sing-box` JSON/JSONC parser and validator:
-    /// rejects legacy `dae` top-level sections (`global`, `subscriptions`, `assets`)
-    /// and unknown top-level fields fail-closed, then runs full semantic validation.
-    pub fn check_sing_box_strict(raw: &str) -> Result<Self, DetailedConfigError> {
-        const SING_BOX_TOP_LEVEL_FIELDS: &[&str] = &[
-            "$schema",
-            "log",
-            "dns",
-            "ntp",
-            "certificate",
-            "certificate_providers",
-            "http_clients",
-            "network_namespaces",
-            "endpoints",
-            "inbounds",
-            "outbounds",
-            "providers",
-            "route",
-            "services",
-            "experimental",
-            "include",
-        ];
-        let stripped = crate::jsonc::strip_jsonc(raw);
-        let source = DiagnosticSources::new(None).root();
-        let value: serde_json::Value = serde_json::from_str(&stripped).map_err(|_| {
-            DetailedConfigError::new(
-                ErrorCategory::Parse,
-                "invalid-json",
-                source.clone(),
-                SettingPath::new("config"),
-                "configuration is not valid JSON/JSONC",
-            )
-        })?;
-        if let Some(obj) = value.as_object() {
-            for key in obj.keys() {
-                if key.starts_with('_') {
-                    continue;
-                }
-                match key.as_str() {
-                    "global" => {
-                        return Err(config_validation_error(
-                            &source,
-                            SettingPath::new("global"),
-                            "removed-dae-section",
-                            "top-level 'global' is legacy dae format; move eBPF settings into inbounds[type=\"ebpf\"]",
-                        ));
-                    }
-                    "subscriptions" => {
-                        return Err(config_validation_error(
-                            &source,
-                            SettingPath::new("subscriptions"),
-                            "removed-dae-section",
-                            "top-level 'subscriptions' is legacy dae format; use 'providers'",
-                        ));
-                    }
-                    "assets" => {
-                        return Err(config_validation_error(
-                            &source,
-                            SettingPath::new("assets"),
-                            "removed-dae-section",
-                            "top-level 'assets' is legacy dae format; move download settings into experimental or providers",
-                        ));
-                    }
-                    other if !SING_BOX_TOP_LEVEL_FIELDS.contains(&other) => {
-                        return Err(config_validation_error(
-                            &source,
-                            SettingPath::new("config"),
-                            "unknown-config-field",
-                            "unknown top-level configuration field",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut diagnostics = Vec::new();
-        let config = Self::from_json_str_with_detailed_diagnostics(&stripped, &mut diagnostics)?;
-        config.validate_detailed()?;
-        Ok(config)
     }
 
     /// Validate operator configuration while retaining typed diagnostics.

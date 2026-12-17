@@ -295,20 +295,23 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
 fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
     let text = serde_json::to_string(&merged)?;
-    // Strict sing-box top-level validation: fail closed on legacy dae
-    // sections (`global`/`subscriptions`/`assets`) and unknown top-level keys.
-    if let Err(err) = Config::check_sing_box_strict(&text) {
-        return Err(anyhow::anyhow!("{}", err.into_legacy()));
-    }
-    // `check` runs before tracing is initialized, so parse diagnostics
-    // (ignored settings, legacy keys) are printed here instead of logged.
+    // Single strict pass: fail closed on legacy dae sections and unknown keys,
+    // then parse and validate once. `check` runs before tracing is initialized,
+    // so non-terminal parse diagnostics are printed here instead of logged.
     let mut diagnostics = Vec::new();
-    let parsed = Config::from_json_str_with_detailed_diagnostics(&text, &mut diagnostics);
+    let parsed = Config::check_sing_box_strict_with_diagnostics(&text, &mut diagnostics);
     for line in format_check_diagnostics(&diagnostics) {
         eprintln!("{line}");
     }
-    let config = parsed.map_err(|e| anyhow::anyhow!("{}", e.into_legacy()))?;
-    config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let config = parsed.map_err(|e| {
+        // The operator's own keys are safe to echo in the local CLI.
+        let unknown = honk_config::config::unknown_sing_box_keys(&merged);
+        if unknown.is_empty() {
+            anyhow::anyhow!("{}", e.into_legacy())
+        } else {
+            anyhow::anyhow!("{} (keys: {})", e.into_legacy(), unknown.join(", "))
+        }
+    })?;
 
     // Dry-run outbound reference check (sing-box `check` parity).
     let is_valid_outbound = |name: &str| {

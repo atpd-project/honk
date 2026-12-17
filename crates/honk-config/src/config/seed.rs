@@ -274,13 +274,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     "ebpf inbound entry is ignored because a top-level global section is present",
                 ));
             }
+            apply_legacy_global_log(&mut config.log, &legacy);
             if legacy.global != crate::config::GlobalConfig::default() {
                 config.inbounds.insert(
                     0,
                     crate::inbound::InboundConfig::from_ebpf("ebpf-in".to_owned(), legacy.global),
                 );
             }
-            apply_legacy_global_log(&mut config.log, &legacy);
         }
         if let Some(api) = service_native_api {
             if config.experimental.native_api.enabled {
@@ -332,13 +332,13 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         record_experimental_warnings(&experimental, self.diagnostics, &self.source);
         let mut log = crate::config::LogConfig::default();
         if let Some(legacy) = legacy_global {
+            apply_legacy_global_log(&mut log, &legacy);
             if legacy.global != crate::config::GlobalConfig::default() {
                 inbounds.insert(
                     0,
                     crate::inbound::InboundConfig::from_ebpf("ebpf-in".to_owned(), legacy.global),
                 );
             }
-            apply_legacy_global_log(&mut log, &legacy);
         }
         let mut config = Config {
             log,

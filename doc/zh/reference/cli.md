@@ -364,7 +364,7 @@ honk 依次检查 `DAE_LOCATION_ASSET`、`global.data_dir`、旧根目录 `/var/
 
 | 子命令 | 含义 |
 | --- | --- |
-| `check` | 合并 `-c`/`-C` JSON 来源、校验，并干运行路由与运行时组装。 |
+| `check` | 合并 `-c`/`-C` JSON 来源、校验，并干运行路由与运行时组装。被忽略或不支持的设置会在解析时以警告打印到 stderr；只有警告时退出状态仍为 0。 |
 | `format [-w]` | 美化打印 JSON 配置片段（`-w` 就地写回）。 |
 | `merge [PATH]` | 把 JSON 片段深度合并到 PATH 或 stdout。 |
 | `version` | 打印版本、环境和构建标签。 |
@@ -555,7 +555,7 @@ honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 | 键 | 默认值 / 环境变量 | 行为 |
 | --- | --- | --- |
-| `--api URL` | `http://127.0.0.1:9527`（`HONK_NATIVE_API`） | Native API 监听器的基础 HTTP URL。 |
+| `--api URL` | `http://127.0.0.1:9080`（`HONK_NATIVE_API`） | Native API 监听器的基础 HTTP URL。 |
 | `--secret TOKEN` | `HONK_NATIVE_API_SECRET` | 通过 `Authorization: Bearer <TOKEN>` 传递的 Bearer 凭据。 |
 | `--config PATH` | 省略 | `status` 的只读离线模式：解析 `<PATH>`（`advertise_tags`、`exit_node`、`control_url`）并读取 `<data_dir>/state/honk.db` 中的公钥（`machine_public`、`node_public`、`disco_public`），不调用 API 也不输出 `auth_key` 或私钥标量。 |
 | `--clear` | `false` | 在 `set-exit-node` 中清除 `exit_node`（`{"exit_node": null}`）。 |

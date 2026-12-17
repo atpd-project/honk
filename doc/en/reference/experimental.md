@@ -70,6 +70,8 @@ The global key wins in this example, so NFQUEUE stays off:
 
 The `native_api` section requires the opt-in `native-api` Cargo feature. Build with `--features native-api` or `--features native-ui`, or use a full release or a release whose name contains `-native-api`. It does not require `clash-api`. The listener is off by default, and enabling it in a build without the feature fails startup.
 
+A sing-box style `services` entry also enables this listener: `{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning.
+
 These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
 
 Unknown fields, wrongly-typed values, malformed booleans and empty security-list members are errors.
@@ -79,7 +81,7 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Start the independent native listener. |
-| `listen` | `"127.0.0.1:9527"` | Numeric IP plus port 1–65535; no hostname and no `:port` shorthand. |
+| `listen` | `"127.0.0.1:9080"` | Numeric IP plus port 1–65535; no hostname and no `:port` shorthand. |
 | `secret` | `""` | Static bearer token, independent of the Clash credential. See [`native_api.secret`](#native_apisecret). |
 | `password_auth` | `false` | Administrator password login in place of a token. See [`native_api.password_auth`](#native_apipassword_auth). |
 | `allow_anonymous_loopback` | `false` | Credential-free requests on a loopback listener. See [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback). |
@@ -99,7 +101,7 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "secret": "operator-supplied-random-token",
       "allow_anonymous_loopback": false,
       "ui": "/usr/share/doona"
@@ -128,7 +130,7 @@ Use an unpredictable token of at least 16 bytes. In token mode, an enabled non-l
 {
   "experimental": {
     "native_api": {
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "allow_anonymous_loopback": true
     }
   }

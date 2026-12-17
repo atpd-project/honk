@@ -380,7 +380,7 @@ doona 通过原生 API 提供。下例使用内嵌界面的 `full` 发布版本�
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded"
@@ -389,7 +389,7 @@ doona 通过原生 API 提供。下例使用内嵌界面的 `full` 发布版本�
 }
 ```
 
-启动后打开 `http://127.0.0.1:9527/ui/`。
+启动后打开 `http://127.0.0.1:9080/ui/`。
 
 - `enabled` 启用原生 API listener；`listen` 指定监听地址和端口。
 - `password_auth` 启用密码登录。按 doona 手册的[首次登录](https://daeuniverse.org/doona/first-sign-in)创建管理员账号；账号保存在 `data_dir` 下的 `state/honk.db` 里，不在配置文件中。
@@ -403,7 +403,7 @@ doona lite 是更轻量的预览版，构建要求、访问地址和登录步骤
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded-lite"

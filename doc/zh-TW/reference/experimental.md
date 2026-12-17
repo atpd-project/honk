@@ -70,6 +70,8 @@
 
 原生 API 需要明確啟用的 `native-api` Cargo feature。用 `--features native-api` 或 `--features native-ui` 建置，或直接用 full 釋出版本、名稱裡帶 `-native-api` 的釋出版本。它不依賴 `clash-api`。listener 預設關閉；沒編譯該 feature 卻在設定裡啟用時，啟動會報錯。
 
+sing-box 風格的 `services` 條目也可以啟用這個監聽器：`{ "type": "api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。
+
 欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
 
 未知欄位、型別錯誤的值、無效布林值，以及白名單裡的空成員，都會報錯。
@@ -79,7 +81,7 @@
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
 | `enabled` | `false` | 啟動獨立的原生 listener。 |
-| `listen` | `"127.0.0.1:9527"` | 數字 IP 加 1–65535 連接埠；不接受主機名稱，也不接受 `:port` 簡寫。 |
+| `listen` | `"127.0.0.1:9080"` | 數字 IP 加 1–65535 連接埠；不接受主機名稱，也不接受 `:port` 簡寫。 |
 | `secret` | `""` | 獨立於 Clash 認證資訊的靜態 Bearer token。見 [`native_api.secret`](#native_apisecret)。 |
 | `password_auth` | `false` | 用管理員密碼登入代替 token。見 [`native_api.password_auth`](#native_apipassword_auth)。 |
 | `allow_anonymous_loopback` | `false` | loopback listener 上不帶認證資訊的請求。見 [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback)。 |
@@ -99,7 +101,7 @@
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "secret": "operator-supplied-random-token",
       "allow_anonymous_loopback": false,
       "ui": "/usr/share/doona"
@@ -128,7 +130,7 @@ token 至少 16 位元組，並且不可預測。token 模式下，已啟用的 
 {
   "experimental": {
     "native_api": {
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "allow_anonymous_loopback": true
     }
   }

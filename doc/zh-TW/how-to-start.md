@@ -380,7 +380,7 @@ doona 透過原生 API 提供。下例使用內嵌介面的 `full` 發行版本�
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded"
@@ -389,7 +389,7 @@ doona 透過原生 API 提供。下例使用內嵌介面的 `full` 發行版本�
 }
 ```
 
-啟動後開啟 `http://127.0.0.1:9527/ui/`。
+啟動後開啟 `http://127.0.0.1:9080/ui/`。
 
 - `enabled` 啟用原生 API listener；`listen` 指定監聽位址和連接埠。
 - `password_auth` 啟用密碼登入。依 doona 手冊的[首次登入](https://daeuniverse.org/doona/first-sign-in)建立管理員帳號；帳號儲存在 `data_dir` 下的 `state/honk.db` 裡，不在設定檔中。
@@ -403,7 +403,7 @@ doona lite 是更輕量的預覽版，建置要求、存取位址和登入步驟
   "experimental": {
     "native_api": {
       "enabled": true,
-      "listen": "127.0.0.1:9527",
+      "listen": "127.0.0.1:9080",
       "password_auth": true,
       "config_write": true,
       "ui": "embedded-lite"

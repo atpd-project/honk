@@ -440,7 +440,12 @@ mod tests {
                 "experimental": {
                     "native_api": { "enabled": true, "listen": "127.0.0.1:0" }
                 },
-                "mcp": { "enabled": true, "read_only": true }
+                "services": [{
+                    "type": "mcp",
+                    "tag": "mcp-ro",
+                    "path": "/mcp",
+                    "read_only": true
+                }]
             }"#,
         )
         .expect("parse config");

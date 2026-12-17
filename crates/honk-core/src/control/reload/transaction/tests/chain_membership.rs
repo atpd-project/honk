@@ -533,7 +533,7 @@ async fn public_provider_refresh_dials_rebound_explicit_member() -> anyhow::Resu
         ],
         ..Default::default()
     };
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let cp = control_plane(config);
     assert_eq!(selected_tcp_v4(&cp, "pool"), old_id);
     assert_eq!(selected_tcp_v4(&cp, "alternative"), entry_id);

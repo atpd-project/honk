@@ -208,7 +208,7 @@ async fn check_routed_tcp_health() {
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),
@@ -524,9 +524,9 @@ async fn check_routed_udp_health() {
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
-    config.global.nfqueue_enable = false;
-    config.global.udp_check_dns = Some(vec![dns_addr.to_string()]);
+    config.global_mut().dial_mode = "ip".into();
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),

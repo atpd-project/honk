@@ -49,8 +49,8 @@ fn watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases() {
         } = lab;
         let ebpf: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(backend)));
         let mut config = honk_config::Config::default();
-        config.global.lan_interface = vec![LAN.to_string()];
-        config.global.wan_interface = vec!["auto".to_string()];
+        config.global_mut().lan_interface = vec![LAN.to_string()];
+        config.global_mut().wan_interface = vec!["auto".to_string()];
         let (commands, _commands_rx) = mpsc::channel(4);
         let mut watch = Watch::new(
             ebpf.clone(),

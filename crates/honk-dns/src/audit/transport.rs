@@ -245,20 +245,18 @@ pub struct DnsAuditWorker {
 }
 
 impl DnsAuditWorker {
-    pub fn start(
-        global: &honk_config::config::GlobalConfig,
-    ) -> anyhow::Result<(DnsAudit, Option<Self>)> {
-        if !global.syslog_dns_enabled {
+    pub fn start(config: &honk_config::Config) -> anyhow::Result<(DnsAudit, Option<Self>)> {
+        if !config.log.syslog_dns_enabled {
             return Ok((DnsAudit::default(), None));
         }
-        let target = global.syslog_addr.parse()?;
+        let target = config.log.syslog_addr.parse()?;
         let (audit, worker) = Self::with_connector(
             TcpConnector {
                 target,
-                mark: global.effective_so_mark(),
+                mark: config.global().effective_so_mark(),
             },
-            Identity::from_config(global),
-            global.syslog_cee_enabled,
+            Identity::from_config(&config.log),
+            config.log.syslog_cee_enabled,
         );
         Ok((audit, Some(worker)))
     }

@@ -75,7 +75,7 @@ impl NativeObservation {
             Arc::downgrade(&flows),
         ));
         let probes = Arc::new(super::probes::ProbeService::new(Arc::clone(&operations)));
-        let level = super::settings::Level::configured(&config.global.log_level);
+        let level = super::settings::Level::configured(config.log.effective_level());
         let logs = Arc::new(super::logs::LogStore::new(
             instance_id.clone(),
             config.experimental.native_api.record_logs,

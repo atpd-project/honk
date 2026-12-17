@@ -78,7 +78,7 @@ fn an_open_db_keeps_the_entry_of_its_active_revision() {
     assert_eq!(store.entry(), fixture.entry);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
     assert_eq!(loaded.config.experimental.native_api.secret, "native-token");
-    assert_eq!(loaded.config.global.log_level, "info");
+    assert_eq!(loaded.config.log.effective_level(), "info");
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
     assert_eq!(head(&connection), Ok(Some(56)));
     drop(connection);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
-    assert_eq!(loaded.config.global.tproxy_port, 20054);
+    assert_eq!(loaded.config.global().tproxy_port, 20054);
 }
 
 #[test]

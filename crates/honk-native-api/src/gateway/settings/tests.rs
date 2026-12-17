@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn invalid_cross_recorder_patch_is_atomic_and_activation_restores_config() {
     let mut config = Config::default();
-    config.global.log_level = "WARN".into();
+    config.log.level = "WARN".into();
     let owner = NativeObservation::new(&config);
     let id = RequestId("settings-test".into());
     let first:Patch=serde_json::from_value(json!({"log":{"level":"debug","buffered_records":64},"flows":{"max_flows":64,"retention_seconds":1}})).unwrap();
@@ -100,7 +100,7 @@ fn a_runtime_level_reaches_console_and_file_until_activation() {
         return;
     }
     let mut config = Config::default();
-    config.global.log_level = "warn".into();
+    config.log.level = "warn".into();
     let owner = NativeObservation::new(&config);
     let mut engine = super::super::logs::EngineLevel::default();
     let mut sinks = Vec::new();

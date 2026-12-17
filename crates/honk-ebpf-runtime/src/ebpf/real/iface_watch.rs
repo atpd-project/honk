@@ -440,8 +440,8 @@ impl<C: Send + 'static> Watch<C> {
         let (lan, wan) = {
             let config = self.config.read().await;
             (
-                config.global.lan_interface.clone(),
-                config.global.wan_interface.clone(),
+                config.global().lan_interface.clone(),
+                config.global().wan_interface.clone(),
             )
         };
 

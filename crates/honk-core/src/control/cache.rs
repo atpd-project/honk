@@ -220,7 +220,7 @@ impl ControlPlane {
                         Live::of(&config),
                         TickOwners {
                             store_dns: config.experimental.cache_file.stores_dns(),
-                            store_subscribe: config.global.store_subscribe,
+                            store_subscribe: config.global().store_subscribe,
                         },
                         config
                             .nodes
@@ -486,7 +486,7 @@ mod tests {
     async fn shutdown_waits_for_a_blocked_maintenance_write() {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        config.global.store_subscribe = true;
+        config.global_mut().store_subscribe = true;
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(StateDb::open(directory.path()).unwrap());
         let connection = state.strict();

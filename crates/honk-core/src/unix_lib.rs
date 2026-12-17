@@ -158,7 +158,7 @@ pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
-    if !config.global.nfqueue_enable {
+    if !config.global().nfqueue_enable {
         return false;
     }
 
@@ -185,7 +185,7 @@ fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
             %reason,
             "NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled"
         );
-        config.global.nfqueue_enable = false;
+        config.global_mut().nfqueue_enable = false;
         return true;
     }
     false
@@ -386,15 +386,15 @@ async fn prepare_control_plane_inputs(
                 config.nodes.clone(),
                 config.groups.clone(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    &config.global().bootstrap_resolver,
                 ),
                 config.dns.strategy,
             )?
             .with_socket_budget(dns_socket_budget.clone())
             .with_client_subnet(dns_client_subnet)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.global().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.global().connect_timeout_ms),
             ),
         );
         for u in &config.dns.upstream {
@@ -419,8 +419,8 @@ async fn prepare_control_plane_inputs(
             .with_socket_budget(dns_socket_budget)
             .with_configured_upstreams(&config.dns)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.global().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.global().connect_timeout_ms),
             )
             .with_strategy(config.dns.strategy)
             .with_cache_enabled(config.dns.cache.enabled)
@@ -565,12 +565,12 @@ pub async fn run_with_apis(
             "native-api feature is required"
         );
         #[cfg(not(feature = "dns-syslog"))]
-        audit::validate_config(&config.global)?;
+        audit::validate_config(&config.log)?;
         platform::validate_android_datapath_config(
             &config,
             cfg!(target_os = "android") && !mock_mode,
         )?;
-        let requested_data_dir = PathBuf::from(&config.global.data_dir);
+        let requested_data_dir = PathBuf::from(&config.global().data_dir);
         let (runtime_data_dir, data_dir_creation_error) =
             prepare_runtime_data_dir(&requested_data_dir)?;
         #[cfg(feature = "native-api")]
@@ -600,12 +600,9 @@ pub async fn run_with_apis(
         // in the config (Direct/Block protocols → DirectHandler/BlockHandler).
         config.ensure_builtin_nodes();
 
-        // Effective log level: --debug flag > RUST_LOG env > config log_level >
+        // Effective log level: --debug flag > RUST_LOG env > config log.level >
         // "info".
-        let config_level = match config.global.log_level.trim() {
-            "" => "info",
-            other => other,
-        };
+        let config_level = config.log.effective_level();
         let default_level = if cli.debug { "debug" } else { config_level };
         let env_filter =
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -783,7 +780,7 @@ pub async fn run_with_apis(
         );
     }
 
-    honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+    honk_outbound::util::init_bypass_mark(config.global().effective_so_mark())?;
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_outbound::util::set_wan_device(detect_default_interface().as_deref());
 
@@ -812,7 +809,7 @@ pub async fn run_with_apis(
 
     #[cfg(all(feature = "ebpf", target_os = "android"))]
     if let Some(object) = bpf_object_bytes.as_deref() {
-        ebpf::real::android_preflight(object, config.global.effective_so_mark())
+        ebpf::real::android_preflight(object, config.global().effective_so_mark())
             .map_err(|error| error.context("Android eBPF phase-0 preflight"))?;
         info!("Android eBPF phase-0 preflight passed without network mutations");
     }
@@ -823,10 +820,10 @@ pub async fn run_with_apis(
     // because their hostnames do not resolve, and the hostnames do not
     // resolve because no node is reachable yet.
     honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
-        &config.global.bootstrap_resolver,
+        &config.global().bootstrap_resolver,
     ));
-    if !config.global.bootstrap_resolver.is_empty() {
-        info!("Bootstrap resolver: {}", config.global.bootstrap_resolver);
+    if !config.global().bootstrap_resolver.is_empty() {
+        info!("Bootstrap resolver: {}", config.global().bootstrap_resolver);
     }
 
     #[cfg(feature = "native-api")]
@@ -880,7 +877,7 @@ pub async fn run_with_apis(
     let nfqueue_unavailable = prepare_nfqueue_startup(&mut config, mock_mode);
     #[cfg(feature = "ebpf")]
     let nfqueue_prebind =
-        (!mock_mode && !platform::is_android_host() && config.global.nfqueue_enable)
+        (!mock_mode && !platform::is_android_host() && config.global().nfqueue_enable)
             .then(|| {
                 std::thread::Builder::new()
                     .name("honk-nfq-prep".into())
@@ -892,11 +889,11 @@ pub async fn run_with_apis(
     let native_enabled = config.experimental.native_api.enabled;
     #[cfg(feature = "ebpf")]
     let (startup_tproxy_port, startup_lan_interface, startup_wan_interface) = (
-        config.global.tproxy_port,
-        config.global.lan_interface.clone(),
-        config.global.wan_interface.clone(),
+        config.global().tproxy_port,
+        config.global().lan_interface.clone(),
+        config.global().wan_interface.clone(),
     );
-    let startup_tproxy_mark = config.global.tproxy_mark;
+    let startup_tproxy_mark = config.global().tproxy_mark;
     #[cfg(all(feature = "ebpf", not(target_os = "android")))]
     if let Some(tx) = daens_cfg_tx {
         let _ = tx.send((startup_tproxy_mark, startup_tproxy_port));
@@ -1196,7 +1193,11 @@ pub async fn run_with_apis(
                     .endpoints
                     .iter()
                     .any(|e| e.kind != honk_config::endpoint::EndpointType::Tailscale);
-                !cfg_snapshot.inbounds.is_empty()
+                let has_userspace_inbounds = cfg_snapshot
+                    .inbounds
+                    .iter()
+                    .any(|i| i.kind != honk_config::inbound::InboundType::Ebpf);
+                has_userspace_inbounds
                     || has_non_ts_endpoints
                     || has_tailscale_endpoints
             }
@@ -1262,9 +1263,15 @@ pub async fn run_with_apis(
                         .with_endpoints(Arc::clone(&ep_mgr))
                         .with_connection_tracker(control_plane.connection_tracker()),
                 );
-                if !cfg_snapshot.inbounds.is_empty() {
+                let userspace_inbounds: Vec<_> = cfg_snapshot
+                    .inbounds
+                    .iter()
+                    .filter(|i| i.kind != honk_config::inbound::InboundType::Ebpf)
+                    .cloned()
+                    .collect();
+                if !userspace_inbounds.is_empty() {
                     rt.register_component(Arc::new(box_runtime::InboundComponent::new(
-                        cfg_snapshot.inbounds.clone(),
+                        userspace_inbounds,
                         Arc::clone(&router),
                     )));
                 }

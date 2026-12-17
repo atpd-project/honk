@@ -200,7 +200,7 @@ fn config_for_upstream(address: std::net::SocketAddr, protocol: DnsProtocol) -> 
 }
 
 fn control_plane(mut config: Config, forwarder: Arc<DnsForwarder>) -> ControlPlane {
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     ControlPlane::new(
         config.clone(),
         Box::new(MockEbpfBackend::new()),

@@ -354,7 +354,7 @@ impl Outbounds<'_> {
                         }),
                     target: node,
                     generation: self.runtime_registry.read().clone(),
-                    connect_timeout: Duration::from_millis(config.global.connect_timeout_ms),
+                    connect_timeout: Duration::from_millis(config.global().connect_timeout_ms),
                 }),
                 feedback,
             },

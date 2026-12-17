@@ -72,8 +72,8 @@ impl TestApp {
         let listener = TcpListener::bind(bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.global_mut().nfqueue_enable = false;
+        config.global_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.listen = addr.to_string();
         config.experimental.native_api.secret = SECRET.into();

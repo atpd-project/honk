@@ -409,7 +409,7 @@ async fn events_describe_only_accepted_transitions_in_order() {
     use crate::gateway::{NativeState, events, types::RequestId};
 
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();

@@ -50,10 +50,74 @@ pub struct HttpClientConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
+/// Operational logging and DNS syslog audit configuration (`log` section).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub disabled: bool,
+    #[serde(
+        default = "default_log_level",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub level: String,
+    /// Optional append-only operational log file. Relative paths resolve below
+    /// [`GlobalConfig::data_dir`]; empty keeps file logging disabled.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    #[serde(
+        default = "crate::types::default_true",
+        skip_serializing_if = "is_true_bool"
+    )]
+    pub timestamp: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syslog_addr: String,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub syslog_dns_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub syslog_cee_enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syslog_hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syslog_app_name: Option<String>,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            disabled: false,
+            level: default_log_level(),
+            output: String::new(),
+            timestamp: true,
+            syslog_addr: String::new(),
+            syslog_dns_enabled: false,
+            syslog_cee_enabled: false,
+            syslog_hostname: String::new(),
+            syslog_app_name: None,
+        }
+    }
+}
+
+impl LogConfig {
+    /// Effective log level, respecting `disabled: true` and `"off"`.
+    pub fn effective_level(&self) -> &str {
+        if self.disabled || self.level.eq_ignore_ascii_case("off") {
+            return "off";
+        }
+        let trimmed = self.level.trim();
+        if trimmed.is_empty() { "info" } else { trimmed }
+    }
+
+    /// Effective RFC 5424 APP-NAME for DNS syslog audit (`"honk"` when unset).
+    pub fn effective_syslog_app_name(&self) -> &str {
+        self.syslog_app_name.as_deref().unwrap_or("honk")
+    }
+}
+
 /// Main honk configuration.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Config {
-    pub global: GlobalConfig,
+    pub log: LogConfig,
     pub dns: DnsConfig,
     pub routing: RoutingConfig,
     pub nodes: Vec<Node>,
@@ -71,39 +135,8 @@ fn is_false_bool(v: &bool) -> bool {
     !*v
 }
 
-#[derive(Serialize)]
-struct WireLog<'a> {
-    #[serde(skip_serializing_if = "is_false_bool")]
-    disabled: bool,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    level: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    output: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    syslog_addr: &'a str,
-    #[serde(skip_serializing_if = "is_false_bool")]
-    syslog_dns_enabled: bool,
-    #[serde(skip_serializing_if = "is_false_bool")]
-    syslog_cee_enabled: bool,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    syslog_hostname: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    syslog_app_name: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct WireEbpfInbound<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(flatten)]
-    global: &'a GlobalConfig,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireInboundItem<'a> {
-    Ebpf(WireEbpfInbound<'a>),
-    Inbound(&'a crate::inbound::InboundConfig),
+fn is_true_bool(v: &bool) -> bool {
+    *v
 }
 
 #[derive(Serialize)]
@@ -117,9 +150,9 @@ impl Serialize for Config {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct WireConfig<'a> {
-            log: WireLog<'a>,
+            log: &'a LogConfig,
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            inbounds: Vec<WireInboundItem<'a>>,
+            inbounds: &'a Vec<crate::inbound::InboundConfig>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             outbounds: Vec<WireOutboundItem<'a>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -136,58 +169,12 @@ impl Serialize for Config {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
         }
-        let default_global = GlobalConfig::default();
-        // Log and route-hint fields live in `log`/`route`; only genuine
-        // gateway settings justify an `inbounds[type="ebpf"]` entry.
-        let mut gateway = self.global.clone();
-        gateway.log_level = default_global.log_level.clone();
-        gateway.log_file = default_global.log_file.clone();
-        gateway.syslog_addr = default_global.syslog_addr.clone();
-        gateway.syslog_dns_enabled = default_global.syslog_dns_enabled;
-        gateway.syslog_cee_enabled = default_global.syslog_cee_enabled;
-        gateway.syslog_hostname = default_global.syslog_hostname.clone();
-        gateway.syslog_app_name = default_global.syslog_app_name.clone();
-        let hinted_wan = if let Some(iface) = self.routing.default_interface.as_deref() {
-            Some(iface.trim())
-        } else {
-            self.routing.auto_detect_interface.then_some("auto")
-        };
-        if let Some(hint) = hinted_wan
-            && gateway.wan_interface.len() == 1
-            && gateway.wan_interface[0] == hint
-        {
-            gateway.wan_interface = default_global.wan_interface.clone();
-        }
-        let emit_ebpf = gateway != default_global;
-        let mut inbounds = Vec::with_capacity(self.inbounds.len() + usize::from(emit_ebpf));
-        if emit_ebpf {
-            inbounds.push(WireInboundItem::Ebpf(WireEbpfInbound {
-                kind: "ebpf",
-                global: &gateway,
-            }));
-        }
-        inbounds.extend(self.inbounds.iter().map(WireInboundItem::Inbound));
         let mut outbounds = Vec::with_capacity(self.nodes.len() + self.groups.len());
         outbounds.extend(self.nodes.iter().map(WireOutboundItem::Node));
         outbounds.extend(self.groups.iter().map(WireOutboundItem::Group));
-        let log_disabled = self.global.log_level.eq_ignore_ascii_case("off");
         WireConfig {
-            log: WireLog {
-                disabled: log_disabled,
-                level: if log_disabled {
-                    ""
-                } else {
-                    &self.global.log_level
-                },
-                output: &self.global.log_file,
-                syslog_addr: &self.global.syslog_addr,
-                syslog_dns_enabled: self.global.syslog_dns_enabled,
-                syslog_cee_enabled: self.global.syslog_cee_enabled,
-                syslog_hostname: &self.global.syslog_hostname,
-                syslog_app_name: (self.global.syslog_app_name != default_global.syslog_app_name)
-                    .then_some(self.global.syslog_app_name.as_str()),
-            },
-            inbounds,
+            log: &self.log,
+            inbounds: &self.inbounds,
             outbounds,
             endpoints: &self.endpoints,
             providers: &self.subscriptions,
@@ -215,18 +202,6 @@ pub struct GlobalConfig {
     pub pprof_port: u16,
     #[serde(default)]
     pub so_mark_from_dae: u32,
-    #[serde(default = "default_log_level")]
-    pub log_level: String,
-    /// Optional append-only operational log file. Relative paths resolve below
-    /// [`GlobalConfig::data_dir`]; empty keeps file logging disabled.
-    #[serde(default)]
-    pub log_file: String,
-    #[serde(default)]
-    pub syslog_addr: String,
-    #[serde(default)]
-    pub syslog_dns_enabled: bool,
-    #[serde(default)]
-    pub syslog_cee_enabled: bool,
     /// Reject removed formatting controls in structured configuration.
     #[doc(hidden)]
     #[serde(
@@ -242,10 +217,6 @@ pub struct GlobalConfig {
         deserialize_with = "removed_dns_syslog_format"
     )]
     pub syslog_dns_json: (),
-    #[serde(default)]
-    pub syslog_hostname: String,
-    #[serde(default = "default_syslog_app_name")]
-    pub syslog_app_name: String,
     #[serde(default)]
     pub disable_waiting_network: bool,
     /// Give accepted connections up to five seconds to finish on ordinary shutdown.
@@ -728,9 +699,6 @@ fn default_tproxy_mark() -> u32 {
 /// compiled in, so userspace cannot honor any other value. honk-core pins
 /// this against `honk_ebpf_common::TPROXY_MARK` with a unit test.
 pub const DEFAULT_TPROXY_MARK: u32 = 0x0800_0000;
-fn default_syslog_app_name() -> String {
-    "honk".into()
-}
 
 fn removed_dns_syslog_format<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -829,15 +797,8 @@ impl Default for GlobalConfig {
             tproxy_port_protect: true,
             pprof_port: 0,
             so_mark_from_dae: 0,
-            log_level: default_log_level(),
-            log_file: String::new(),
-            syslog_addr: String::new(),
-            syslog_dns_enabled: false,
-            syslog_cee_enabled: false,
             syslog_dns_template: (),
             syslog_dns_json: (),
-            syslog_hostname: String::new(),
-            syslog_app_name: default_syslog_app_name(),
             disable_waiting_network: false,
             shutdown_wait_connections: false,
             lan_interface: vec![],
@@ -968,6 +929,52 @@ impl Config {
     /// The built-in `block` node name.
     pub const BUILTIN_BLOCK_NODE: &'static str = "block";
 
+    /// Gateway eBPF configuration from the first `inbounds[type="ebpf"]` entry,
+    /// or the default [`GlobalConfig`] when no eBPF inbound is configured.
+    pub fn global(&self) -> &GlobalConfig {
+        static DEFAULT_GLOBAL: std::sync::LazyLock<GlobalConfig> =
+            std::sync::LazyLock::new(GlobalConfig::default);
+        self.inbounds
+            .iter()
+            .find_map(|ib| {
+                (ib.kind == crate::inbound::InboundType::Ebpf)
+                    .then(|| ib.ebpf.as_deref())
+                    .flatten()
+            })
+            .unwrap_or(&DEFAULT_GLOBAL)
+    }
+
+    /// Mutable gateway eBPF configuration, lazily creating an `inbounds[type="ebpf"]`
+    /// entry if none is present.
+    pub fn global_mut(&mut self) -> &mut GlobalConfig {
+        if let Some(pos) = self
+            .inbounds
+            .iter()
+            .position(|ib| ib.kind == crate::inbound::InboundType::Ebpf)
+        {
+            return self.inbounds[pos]
+                .ebpf
+                .get_or_insert_with(|| Box::new(GlobalConfig::default()));
+        }
+        self.inbounds.push(crate::inbound::InboundConfig::from_ebpf(
+            "ebpf-in".to_owned(),
+            GlobalConfig::default(),
+        ));
+        self.inbounds
+            .last_mut()
+            .expect("just pushed ebpf inbound")
+            .ebpf
+            .as_deref_mut()
+            .expect("ebpf inbound carries GlobalConfig")
+    }
+
+    /// Whether `inbounds[]` contains an explicit `type: "ebpf"` gateway entry.
+    pub fn has_ebpf_inbound(&self) -> bool {
+        self.inbounds
+            .iter()
+            .any(|ib| ib.kind == crate::inbound::InboundType::Ebpf)
+    }
+
     /// Configured MCP service entry inside `services[]`, if present.
     pub fn mcp(&self) -> Option<&crate::experimental::McpServiceConfig> {
         self.services.iter().find_map(|svc| match svc {
@@ -1097,10 +1104,11 @@ impl Config {
     /// use `default_interface`, the caller's resolution.
     pub fn local_direct_cidrs(&self, default_interface: Option<&str>) -> Vec<String> {
         let mut cidrs = Vec::new();
-        for iface in &self.global.lan_interface {
+        let global = self.global();
+        for iface in &global.lan_interface {
             cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
-        for iface in &self.global.wan_interface {
+        for iface in &global.wan_interface {
             cidrs.extend(interface_host_cidrs(iface, default_interface));
         }
         cidrs.sort();
@@ -1238,9 +1246,10 @@ impl Config {
 
     /// Keep structured chain IDs as membership aliases until their hops bind.
     fn derive_physical_node_ids(&mut self, source: &SourceRef) -> Result<(), DetailedConfigError> {
+        let check_tolerance_ms = self.global().check_tolerance_ms;
         for group in &mut self.groups {
             if group.policy == crate::group::GroupPolicy::URLTest && !group.own.tolerance {
-                group.tolerance = self.global.check_tolerance_ms;
+                group.tolerance = check_tolerance_ms;
             }
         }
         for ts in self.tailscales_mut() {
@@ -1317,9 +1326,10 @@ impl Config {
     fn validate_globals_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         self.experimental.native_api.validate_detailed(source)?;
         self.validate_clash_modes_detailed(source)?;
-        if self.global.syslog_dns_enabled
+        let global = self.global();
+        if self.log.syslog_dns_enabled
             && !self
-                .global
+                .log
                 .syslog_addr
                 .parse::<std::net::SocketAddr>()
                 .is_ok_and(|address| {
@@ -1340,13 +1350,13 @@ impl Config {
 
         for (value, limit, field, auto) in [
             (
-                self.global.syslog_hostname.as_str(),
+                self.log.syslog_hostname.as_str(),
                 255,
                 "syslog_hostname",
                 true,
             ),
             (
-                self.global.syslog_app_name.as_str(),
+                self.log.effective_syslog_app_name(),
                 48,
                 "syslog_app_name",
                 false,
@@ -1364,12 +1374,12 @@ impl Config {
         }
 
         if let Err(mut error) =
-            crate::check::validate_dns_check_targets(self.global.effective_udp_check_dns())
+            crate::check::validate_dns_check_targets(global.effective_udp_check_dns())
         {
             error.diagnostic.source = source.clone();
             return Err(error);
         }
-        if self.global.dial_mode.parse::<DialMode>().is_err() {
+        if global.dial_mode.parse::<DialMode>().is_err() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("dial_mode"),
@@ -1377,9 +1387,7 @@ impl Config {
                 "dial_mode must be ip, domain, domain+, or domain++",
             ));
         }
-        if self.global.data_dir.is_empty()
-            || !std::path::Path::new(&self.global.data_dir).is_absolute()
-        {
+        if global.data_dir.is_empty() || !std::path::Path::new(&global.data_dir).is_absolute() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("data_dir"),
@@ -1406,7 +1414,7 @@ impl Config {
         self.dns.validate_upstream_options_detailed(source)?;
         self.dns.validate_upstream_references_detailed(source)?;
         self.dns.validate_node_host_rules_detailed(source)?;
-        if self.global.check_interval_secs == 0 {
+        if global.check_interval_secs == 0 {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("check_interval"),
@@ -1414,7 +1422,7 @@ impl Config {
                 "check_interval must be a positive duration",
             ));
         }
-        if let Err(msg) = crate::node::parse_tls_fragment_length(&self.global.tls_fragment_length) {
+        if let Err(msg) = crate::node::parse_tls_fragment_length(&global.tls_fragment_length) {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("tls_fragment_length"),
@@ -1422,8 +1430,7 @@ impl Config {
                 msg,
             ));
         }
-        if let Err(msg) =
-            crate::node::parse_tls_fragment_interval_ms(&self.global.tls_fragment_interval)
+        if let Err(msg) = crate::node::parse_tls_fragment_interval_ms(&global.tls_fragment_interval)
         {
             return Err(config_validation_error(
                 source,
@@ -1432,7 +1439,7 @@ impl Config {
                 msg,
             ));
         }
-        if self.global.tproxy_mark != default_tproxy_mark() {
+        if global.tproxy_mark != default_tproxy_mark() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("tproxy_mark"),
@@ -1442,7 +1449,7 @@ impl Config {
         }
         let reserved = crate::routing::DATAPATH_RESERVED_MARK_MASK;
         // Transparent listeners carry the global mark; daens routes the TPROXY bit to local delivery.
-        if self.global.so_mark_from_dae & (reserved | DEFAULT_TPROXY_MARK) != 0 {
+        if global.so_mark_from_dae & (reserved | DEFAULT_TPROXY_MARK) != 0 {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field("so_mark_from_dae"),
@@ -1472,7 +1479,7 @@ impl Config {
             ));
         }
 
-        if let Err((field, message)) = self.global.vpn_server_bypass() {
+        if let Err((field, message)) = global.vpn_server_bypass() {
             return Err(config_validation_error(
                 source,
                 SettingPath::new("global").field(field),
@@ -2872,7 +2879,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_zero_check_interval() {
         let mut config = Config::default();
-        config.global.check_interval_secs = 0;
+        config.global_mut().check_interval_secs = 0;
         let error = config.validate().unwrap_err();
         assert!(
             error.to_string().contains("global.check_interval"),
@@ -2883,7 +2890,7 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_rejects_unknown_dial_mode() {
         let mut config = Config::default();
-        config.global.dial_mode = "domain???".into();
+        config.global_mut().dial_mode = "domain???".into();
         let error = config.validate().unwrap_err();
         assert!(error.to_string().contains("global.dial_mode"));
     }
@@ -2891,18 +2898,18 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_tls_fragment_globals() {
         let mut ok = Config::default();
-        ok.global.tls_fragment = true;
-        ok.global.tls_fragment_length = "50-100".into();
-        ok.global.tls_fragment_interval = "10ms-20ms".into();
+        ok.global_mut().tls_fragment = true;
+        ok.global_mut().tls_fragment_length = "50-100".into();
+        ok.global_mut().tls_fragment_interval = "10ms-20ms".into();
         ok.validate().unwrap();
 
         let mut bad_len = Config::default();
-        bad_len.global.tls_fragment_length = "100-50".into();
+        bad_len.global_mut().tls_fragment_length = "100-50".into();
         let err = bad_len.validate().unwrap_err();
         assert!(err.to_string().contains("global.tls_fragment_length"));
 
         let mut bad_interval = Config::default();
-        bad_interval.global.tls_fragment_interval = "bogus".into();
+        bad_interval.global_mut().tls_fragment_interval = "bogus".into();
         let err = bad_interval.validate().unwrap_err();
         assert!(err.to_string().contains("global.tls_fragment_interval"));
     }
@@ -2953,11 +2960,11 @@ mod builtin_nodes_tests {
     #[test]
     fn test_validate_requires_absolute_data_dir() {
         let mut config = Config::default();
-        assert_eq!(config.global.data_dir, crate::paths::DEFAULT_DATA_DIR);
+        assert_eq!(config.global().data_dir, crate::paths::DEFAULT_DATA_DIR);
         config.validate().unwrap();
 
         for invalid in ["", "relative/data"] {
-            config.global.data_dir = invalid.into();
+            config.global_mut().data_dir = invalid.into();
             let error = config.validate().unwrap_err();
             assert!(error.to_string().contains("global.data_dir"));
         }
@@ -2994,14 +3001,14 @@ mod builtin_nodes_tests {
             DEFAULT_TPROXY_MARK,
             DEFAULT_TPROXY_MARK | 0x100,
         ] {
-            config.global.so_mark_from_dae = global;
+            config.global_mut().so_mark_from_dae = global;
             let error = config.validate_detailed().unwrap_err();
             assert_eq!(
                 error.diagnostic.setting.to_string(),
                 "global.so_mark_from_dae"
             );
         }
-        config.global.so_mark_from_dae = 0x37ff_ffff;
+        config.global_mut().so_mark_from_dae = 0x37ff_ffff;
         assert!(config.validate().is_ok());
     }
 
@@ -3232,8 +3239,8 @@ mod builtin_nodes_tests {
     #[test]
     fn test_vpn_bypass_validation() {
         let mut config = Config::default();
-        config.global.wan_interface = vec!["eth0".into()];
-        config.global.vpn_server_bypass = VpnServerBypassConfig {
+        config.global_mut().wan_interface = vec!["eth0".into()];
+        config.global_mut().vpn_server_bypass = VpnServerBypassConfig {
             enabled: true,
             network: vec!["udp".into(), "tcp".into()],
             ip_cidr: vec!["198.51.100.1".into(), "2001:db8::/32".into()],
@@ -3262,7 +3269,7 @@ mod builtin_nodes_tests {
             }"#,
         )
         .expect("vpn_server_bypass parses");
-        assert!(parsed.global.vpn_server_bypass.enabled);
+        assert!(parsed.global().vpn_server_bypass.enabled);
         assert!(parsed.validate_detailed().is_ok());
 
         // Removed flat keys must be strictly rejected
@@ -3281,69 +3288,69 @@ mod builtin_nodes_tests {
 
         // Disabled gate returns Ok(None) even with fields present
         let mut disabled = config.clone();
-        disabled.global.vpn_server_bypass.enabled = false;
-        assert!(disabled.global.vpn_server_bypass().unwrap().is_none());
+        disabled.global_mut().vpn_server_bypass.enabled = false;
+        assert!(disabled.global().vpn_server_bypass().unwrap().is_none());
 
         // Default route rejected
         let mut bad_ip = config.clone();
-        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["0.0.0.0/0".into()];
+        bad_ip.global_mut().vpn_server_bypass.ip_cidr = vec!["0.0.0.0/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
-        bad_ip.global.vpn_server_bypass.ip_cidr = vec!["::/0".into()];
+        bad_ip.global_mut().vpn_server_bypass.ip_cidr = vec!["::/0".into()];
         assert!(bad_ip.validate_detailed().is_err());
 
         // Invalid IP rejected
         let mut bad_ip2 = config.clone();
-        bad_ip2.global.vpn_server_bypass.ip_cidr = vec!["not_an_ip".into()];
+        bad_ip2.global_mut().vpn_server_bypass.ip_cidr = vec!["not_an_ip".into()];
         assert!(bad_ip2.validate_detailed().is_err());
 
         // Port 53 rejected
         let mut bad_port = config.clone();
-        bad_port.global.vpn_server_bypass.port = vec![53];
-        bad_port.global.vpn_server_bypass.port_range.clear();
+        bad_port.global_mut().vpn_server_bypass.port = vec![53];
+        bad_port.global_mut().vpn_server_bypass.port_range.clear();
         assert!(bad_port.validate_detailed().is_err());
-        bad_port.global.vpn_server_bypass.port.clear();
-        bad_port.global.vpn_server_bypass.port_range = vec!["50:60".into()];
+        bad_port.global_mut().vpn_server_bypass.port.clear();
+        bad_port.global_mut().vpn_server_bypass.port_range = vec!["50:60".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Port 0 rejected
-        bad_port.global.vpn_server_bypass.port = vec![0];
-        bad_port.global.vpn_server_bypass.port_range.clear();
+        bad_port.global_mut().vpn_server_bypass.port = vec![0];
+        bad_port.global_mut().vpn_server_bypass.port_range.clear();
         assert!(bad_port.validate_detailed().is_err());
 
         // Port range start > end rejected
-        bad_port.global.vpn_server_bypass.port.clear();
-        bad_port.global.vpn_server_bypass.port_range = vec!["100:50".into()];
+        bad_port.global_mut().vpn_server_bypass.port.clear();
+        bad_port.global_mut().vpn_server_bypass.port_range = vec!["100:50".into()];
         assert!(bad_port.validate_detailed().is_err());
 
         // Missing wan_interface rejected
         let mut bad_wan = config.clone();
-        bad_wan.global.wan_interface.clear();
+        bad_wan.global_mut().wan_interface.clear();
         assert!(bad_wan.validate_detailed().is_err());
 
         // Missing port & port_range rejected
         let mut no_port = config.clone();
-        no_port.global.vpn_server_bypass.port.clear();
-        no_port.global.vpn_server_bypass.port_range.clear();
+        no_port.global_mut().vpn_server_bypass.port.clear();
+        no_port.global_mut().vpn_server_bypass.port_range.clear();
         assert!(no_port.validate_detailed().is_err());
 
         // Invalid network rejected
         let mut bad_proto = config.clone();
-        bad_proto.global.vpn_server_bypass.network = vec!["icmp".into()];
+        bad_proto.global_mut().vpn_server_bypass.network = vec!["icmp".into()];
         assert!(bad_proto.validate_detailed().is_err());
 
         // Over 4096 entries rejected
         let mut big = config.clone();
-        big.global.vpn_server_bypass.network.clear(); // default: both tcp and udp = 2
-        big.global.vpn_server_bypass.port.clear();
-        big.global.vpn_server_bypass.port_range = vec!["1:2049".into()]; // 2049 * 2 = 4098 > 4096
+        big.global_mut().vpn_server_bypass.network.clear(); // default: both tcp and udp = 2
+        big.global_mut().vpn_server_bypass.port.clear();
+        big.global_mut().vpn_server_bypass.port_range = vec!["1:2049".into()]; // 2049 * 2 = 4098 > 4096
         assert!(big.validate_detailed().is_err());
 
         let mut many_ips = config.clone();
-        many_ips.global.vpn_server_bypass.ip_cidr = (0..4097u32)
+        many_ips.global_mut().vpn_server_bypass.ip_cidr = (0..4097u32)
             .map(|i| std::net::Ipv4Addr::from(0x0a00_0000 + i).to_string())
             .collect();
         assert!(many_ips.validate_detailed().is_err());
-        many_ips.global.vpn_server_bypass.ip_cidr.pop();
+        many_ips.global_mut().vpn_server_bypass.ip_cidr.pop();
         assert!(many_ips.validate_detailed().is_ok());
     }
 
@@ -3351,17 +3358,17 @@ mod builtin_nodes_tests {
     fn nfqueue_defaults_follow_the_platform_and_preserve_explicit_intent() {
         let default_cfg = Config::from_json_str("{}").expect("empty config parses");
         assert_eq!(
-            default_cfg.global.nfqueue_enable,
+            default_cfg.global().nfqueue_enable,
             !cfg!(target_os = "android")
         );
 
         let explicit_on = Config::from_json_str(r#"{"global":{"nfqueue_enable":true}}"#)
             .expect("explicit true parses");
-        assert!(explicit_on.global.nfqueue_enable);
+        assert!(explicit_on.global().nfqueue_enable);
 
         let explicit_off = Config::from_json_str(r#"{"global":{"nfqueue_enable":false}}"#)
             .expect("explicit false parses");
-        assert!(!explicit_off.global.nfqueue_enable);
+        assert!(!explicit_off.global().nfqueue_enable);
 
         assert!(
             Config::from_json_str(r#"{"experimental":{"udp_nfqueue":{"enabled":true}}}"#).is_err(),

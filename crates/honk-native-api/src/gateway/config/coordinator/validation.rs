@@ -175,7 +175,7 @@ impl CandidateCheck {
                 || validated.config.experimental.clash_api.secret
                     != active.experimental.clash_api.secret
                 || (matches!(self.store, SourceStore::Db(_))
-                    && validated.config.global.data_dir != active.global.data_dir))
+                    && validated.config.global().data_dir != active.global().data_dir))
                 .then_some(WriteRefusal::ListenerSettingsChanged)
         });
         if let Some(reason) = refusal {

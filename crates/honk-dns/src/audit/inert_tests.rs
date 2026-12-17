@@ -15,10 +15,8 @@ fn disabled_feature_uses_zero_sized_inert_hooks() {
 
 #[test]
 fn enabling_without_feature_is_rejected_before_sender_start() {
-    let config = honk_config::config::GlobalConfig {
-        syslog_dns_enabled: true,
-        ..Default::default()
-    };
+    let mut config = honk_config::Config::default();
+    config.log.syslog_dns_enabled = true;
     let error = match DnsAuditWorker::start(&config) {
         Err(error) => error,
         Ok(_) => panic!("uncompiled DNS audit must reject enablement"),

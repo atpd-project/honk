@@ -349,9 +349,9 @@ fn large_config(hosts_path: String) -> Config {
         .collect();
 
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.preconnect_node_count = 0;
-    config.global.udp_warm_node_count = 0;
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().preconnect_node_count = 0;
+    config.global_mut().udp_warm_node_count = 0;
     config.nodes = nodes;
     config.groups = groups;
     config.routing.rules = routing_rules;

@@ -88,8 +88,8 @@ fn start_with_read(
         ))
         .expect("a configured interface never fails startup");
     let mut config = honk_config::Config::default();
-    config.global.lan_interface = names(lan);
-    config.global.wan_interface = names(wan);
+    config.global_mut().lan_interface = names(lan);
+    config.global_mut().wan_interface = names(wan);
     Started {
         ebpf: Arc::new(RwLock::new(Box::new(backend))),
         config: Arc::new(RwLock::new(Arc::new(config))),

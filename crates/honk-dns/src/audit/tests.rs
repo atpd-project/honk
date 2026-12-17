@@ -334,12 +334,12 @@ fn derived_search_arrays_deduplicate_without_removing_answers() {
 
 #[test]
 fn configured_identity_is_only_in_rfc_header() {
-    let global = honk_config::config::GlobalConfig {
+    let log = honk_config::config::LogConfig {
         syslog_hostname: "gateway.example".into(),
-        syslog_app_name: "dns-audit".into(),
+        syslog_app_name: Some("dns-audit".into()),
         ..Default::default()
     };
-    let identity = Identity::from_config(&global);
+    let identity = Identity::from_config(&log);
     let input = entry(crate::response::build_dns_refused(&query()));
     let value = encode(&input, "instance:1").unwrap();
     assert!(value.get("hostname").is_none());

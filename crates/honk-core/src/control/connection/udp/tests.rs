@@ -396,7 +396,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let mut cp = control_plane(config.clone());
     let mode = Arc::new(parking_lot::RwLock::new(crate::mode::ModeState::new(
         "Rule", "",
@@ -564,7 +564,7 @@ fn udp_slot_config() -> (Config, uuid::Uuid) {
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     (config, chain_id)
 }
 

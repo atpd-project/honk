@@ -312,8 +312,8 @@ fn split_config(
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
     config.nodes.extend([front, land, via]);
-    config.global.tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
-    config.global.tcp_check_http_method = "GET".into();
+    config.global_mut().tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
+    config.global_mut().tcp_check_http_method = "GET".into();
     (config, front_id, via_id)
 }
 
@@ -498,9 +498,9 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
         let leaf = Node::from_share_link(&format!("socks5://plain.chain.test:{}#plain", plain.local_addr().unwrap().port())).unwrap();
         let id = leaf.id;
         config.nodes.push(leaf);
-        config.global.bootstrap_resolver = admitted.local_addr().unwrap().to_string();
-        config.global.tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
-        config.global.udp_warm_node_count = 0;
+        config.global_mut().bootstrap_resolver = admitted.local_addr().unwrap().to_string();
+        config.global_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
+        config.global_mut().udp_warm_node_count = 0;
         config.dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;
         let (state, control) = state_with_control(config).await;
         let new_resolver = successor.local_addr().unwrap().to_string();
@@ -513,7 +513,7 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
             plans.push(capture(&state, serde_json::from_value(input).unwrap()).await.unwrap());
         }
         let mut replacement = state.config.read().await.as_ref().clone();
-        replacement.global.bootstrap_resolver = new_resolver;
+        replacement.global_mut().bootstrap_resolver = new_resolver;
         assert!(control.reload_runtime_config(replacement, Default::default()).await);
 
         let serve = async {
@@ -662,9 +662,9 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         DOWNLOAD,
         download.local_addr().unwrap().port(),
     );
-    config.global.tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
-    config.global.bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
-    config.global.udp_warm_node_count = 0;
+    config.global_mut().tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
+    config.global_mut().bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
+    config.global_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let dns = Config::from_json_str(
         &serde_json::json!({
@@ -787,8 +787,8 @@ async fn check_url_alias_request_rejection_has_no_bootstrap_or_dial() {
         "127.0.0.1",
         download.local_addr().unwrap().port(),
     );
-    config.global.bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
-    config.global.udp_warm_node_count = 0;
+    config.global_mut().bootstrap_resolver = bootstrap.local_addr().unwrap().to_string();
+    config.global_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request.fallback = honk_config::dns::DnsRequestAction::Reject;

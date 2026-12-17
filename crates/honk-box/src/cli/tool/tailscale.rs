@@ -182,7 +182,7 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
         .with_context(|| format!("failed to read config {}", config_path.display()))?;
     let cfg = Config::from_json_str(&raw)
         .with_context(|| format!("failed to parse config {}", config_path.display()))?;
-    let data_dir = Path::new(&cfg.global.data_dir);
+    let data_dir = Path::new(&cfg.global().data_dir);
     let persisted = inspect_tailscale_state(data_dir)
         .with_context(|| format!("failed to inspect state in {}", data_dir.display()))?;
 
@@ -210,7 +210,7 @@ fn build_offline_report(config_path: &Path) -> anyhow::Result<OfflineReport> {
 
     Ok(OfflineReport {
         config: config_path.display().to_string(),
-        data_dir: cfg.global.data_dir,
+        data_dir: cfg.global().data_dir.clone(),
         instances,
     })
 }

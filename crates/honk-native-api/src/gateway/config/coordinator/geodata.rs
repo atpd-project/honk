@@ -156,7 +156,7 @@ impl Worker {
         let mut downloads = Vec::with_capacity(plan.assets.len());
         let mut fetched = Vec::with_capacity(plan.assets.len());
         let egress = geodata::Egress {
-            bootstrap: &active.global.bootstrap_resolver,
+            bootstrap: &active.global().bootstrap_resolver,
             route: &plan.route,
             outbounds: Outbounds {
                 router: &plan.traffic_router,

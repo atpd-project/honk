@@ -94,8 +94,8 @@ mod check_targets {
                 expected.as_ref()
             );
             assert_eq!(
-                Config::from_json_str(&saved.to_string()).unwrap().global,
-                config.global
+                Config::from_json_str(&saved.to_string()).unwrap().global(),
+                config.global()
             );
         }
         let empty = Config::from_json_str(r#"{"global":{"udp_check_dns":[]}}"#).unwrap();
@@ -119,7 +119,7 @@ mod check_targets {
             "resolver.test:",
         ] {
             let mut config = Config::default();
-            config.global.udp_check_dns = Some(vec![value.into()]);
+            config.global_mut().udp_check_dns = Some(vec![value.into()]);
             assert!(config.validate().is_err(), "{value}");
             let error = config.validate_detailed().unwrap_err();
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
@@ -792,7 +792,7 @@ mod routing_marks {
             ] {
                 let value = |owner: &str| if setting == owner { reserved } else { 0 };
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
-                config.global.so_mark_from_dae = value("global.so_mark_from_dae");
+                config.global_mut().so_mark_from_dae = value("global.so_mark_from_dae");
                 config.routing.default_mark = value("routing.fallback");
                 let body = serde_json::to_string(&config).unwrap();
                 let path = dir.path().join("config.json");
@@ -813,8 +813,8 @@ mod routing_marks {
                 &mut Vec::new(),
             )
             .unwrap();
-            assert_eq!(config.global.so_mark_from_dae, raw);
-            assert_eq!(config.global.effective_so_mark(), effective);
+            assert_eq!(config.global().so_mark_from_dae, raw);
+            assert_eq!(config.global().effective_so_mark(), effective);
         }
     }
 }

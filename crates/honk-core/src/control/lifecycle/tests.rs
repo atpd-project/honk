@@ -12,7 +12,7 @@ impl ControlPlane {
     ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let udp_recovery = config
-            .global
+            .global()
             .udp_check_dns
             .as_ref()
             .is_some_and(|targets| !targets.is_empty());
@@ -74,19 +74,19 @@ impl Fixture {
         }];
         config.nodes.push(node);
         config.routing.default_outbound = "target".into();
-        config.global.tproxy_port = free_port();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.global_mut().tproxy_port = free_port();
+        config.global_mut().nfqueue_enable = false;
+        config.global_mut().store_subscribe = false;
         config.experimental.cache_file.enabled = Some(false);
-        config.global.dial_mode = "ip".into();
-        config.global.connect_timeout_ms = 30_000;
-        config.global.preconnect_node_count = 0;
-        config.global.udp_warm_node_count = 0;
-        config.global.check_interval_secs = 3600;
-        config.global.bootstrap_resolver = "127.0.0.1:9".into();
-        config.global.tcp_check_url.clear();
-        config.global.udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
-        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global.tproxy_port));
+        config.global_mut().dial_mode = "ip".into();
+        config.global_mut().connect_timeout_ms = 30_000;
+        config.global_mut().preconnect_node_count = 0;
+        config.global_mut().udp_warm_node_count = 0;
+        config.global_mut().check_interval_secs = 3600;
+        config.global_mut().bootstrap_resolver = "127.0.0.1:9".into();
+        config.global_mut().tcp_check_url.clear();
+        config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
+        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global().tproxy_port));
         let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
         config.dns.bind = format!("tcp://{dns}");
         config.dns.upstream[0].address = "127.0.0.1:9".into();
@@ -98,11 +98,11 @@ impl Fixture {
         let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&config.dns);
         let sources = crate::routing::GeoSourceSet::load_captured(
             &traffic_geo.union(&dns_geo),
-            std::path::Path::new(&config.global.data_dir),
+            std::path::Path::new(&config.global().data_dir),
             // Pin test inputs, not a developer's ambient DAE_LOCATION_ASSET directory.
             |path| {
                 std::fs::read(
-                    std::path::Path::new(&config.global.data_dir).join(path.file_name().unwrap()),
+                    std::path::Path::new(&config.global().data_dir).join(path.file_name().unwrap()),
                 )
                 .map(Arc::from)
             },
@@ -122,7 +122,7 @@ impl Fixture {
                 config.nodes.clone(),
                 config.groups.clone(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    &config.global().bootstrap_resolver,
                 ),
                 config.dns.strategy,
             )?,
@@ -150,7 +150,7 @@ impl Fixture {
             .experimental
             .cache_file
             .stores_selections()
-            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.global.data_dir)))
+            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.global().data_dir)))
             .transpose()?
             .map(Arc::new);
         let mut plane = ControlPlane::new_with_upstream_pool(
@@ -299,7 +299,7 @@ async fn complete_socks(stream: &mut TcpStream) {
 #[ignore = "requires transparent-listener permissions; run in the isolated lifecycle gate"]
 async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> anyhow::Result<()> {
     let mut fixture = Fixture::start_with(|config, _| {
-        config.global.shutdown_wait_connections = true;
+        config.global_mut().shutdown_wait_connections = true;
     })
     .await?;
     let mut client = fixture.connect_tcp().await?;

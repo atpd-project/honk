@@ -28,7 +28,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                     ..Default::default()
                 }];
                 config.routing.default_outbound = "score".into();
-                config.global.dial_mode = "ip".into();
+                config.global_mut().dial_mode = "ip".into();
                 let router = Router::from_config(&config.routing)?;
                 let plane = ControlPlane::new(
                     config,

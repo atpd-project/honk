@@ -171,7 +171,7 @@ impl NativeState {
                 config.mcp().cloned(),
                 config.experimental.assets.geodata.clone(),
                 config.experimental.clash_api.secret.clone(),
-                std::path::PathBuf::from(&config.global.data_dir),
+                std::path::PathBuf::from(&config.global().data_dir),
             )
         };
         for (api, secret) in [
@@ -1034,7 +1034,7 @@ mod tests {
 
     pub(super) async fn state() -> Arc<NativeState> {
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
+        config.global_mut().nfqueue_enable = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
@@ -1403,7 +1403,7 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
+        cfg.global_mut().nfqueue_enable = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.allow_anonymous_loopback = true;
         cfg.push_tailscale(honk_config::tailscale::TailscaleConfig {
@@ -1550,8 +1550,8 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
-        cfg.global.store_subscribe = false;
+        cfg.global_mut().nfqueue_enable = false;
+        cfg.global_mut().store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.allow_anonymous_loopback = true;
         cfg.ensure_builtin_nodes();
@@ -1708,8 +1708,8 @@ mod tests {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
-        cfg.global.nfqueue_enable = false;
-        cfg.global.store_subscribe = false;
+        cfg.global_mut().nfqueue_enable = false;
+        cfg.global_mut().store_subscribe = false;
         cfg.experimental.native_api.enabled = true;
         cfg.experimental.native_api.listen = "0.0.0.0:9080".into();
         cfg.experimental.native_api.allow_anonymous = true;

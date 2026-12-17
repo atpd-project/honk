@@ -54,7 +54,7 @@ async fn reload(cp: &ControlPlane, config: Config, diagnostics: Vec<DetailedDiag
 
 fn provider_config() -> (Config, DiagnosticBuckets) {
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let mut buckets = DiagnosticBuckets {
         static_diagnostics: warning("static", 1),
         ..Default::default()
@@ -128,7 +128,7 @@ async fn c14_startup_snapshot_follows_body_and_collection_admission() {
             .unwrap();
     });
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.subscriptions.push(provider);
     let mut supervisor = SubscriptionSupervisor::prepare(&mut config, None, warning("static", 1))
         .await
@@ -179,7 +179,7 @@ async fn c14_public_reload_replaces_full_candidate_provenance() {
     let (config, buckets) = provider_config();
     let cp = fixture(config.clone(), buckets).await;
     let mut candidate = config;
-    candidate.global.check_tolerance_ms += 1;
+    candidate.global_mut().check_tolerance_ms += 1;
 
     assert!(
         cp.reload_runtime_config(
@@ -210,7 +210,7 @@ async fn c14_full_reload_preserves_provider_ownership_for_clean_refresh() {
     let provider = config.subscriptions[0].clone();
     let node = config.nodes[0].clone();
     let cp = fixture(config.clone(), DiagnosticBuckets::default()).await;
-    config.global.check_tolerance_ms += 1;
+    config.global_mut().check_tolerance_ms += 1;
 
     assert!(
         cp.reload_runtime_config(
@@ -287,7 +287,7 @@ async fn c14_sighup_retains_rebased_provider_provenance() {
     let cp = fixture(config.clone(), buckets).await;
     let mut candidate = config;
     candidate.nodes.clear();
-    candidate.global.check_tolerance_ms += 1;
+    candidate.global_mut().check_tolerance_ms += 1;
 
     assert!(reload(&cp, candidate, warning("replacement", 2)).await);
 
@@ -352,7 +352,7 @@ async fn c14_failed_reload_keeps_active_snapshot() {
     assert_eq!(before.diagnostics[0].code, "active");
     let original = cp.config.read().await.clone();
     let mut config = original.as_ref().clone();
-    config.global.log_level = "debug".into();
+    config.log.level = "debug".into();
     assert!(
         !cp.reload_runtime_config(
             config,
@@ -657,7 +657,7 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
             .diagnostics_handle()
             .read()
             .snapshot(&cfg.subscriptions);
-        (cfg.global.log_level.clone(), diag)
+        (cfg.log.effective_level().to_owned(), diag)
     });
     tokio::time::timeout(Duration::from_secs(2), reader_polled.notified())
         .await

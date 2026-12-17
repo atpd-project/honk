@@ -66,6 +66,9 @@ impl InboundServer {
             cfg.validate().map_err(anyhow::Error::msg)?;
             let cfg = cfg.clone();
             let router = Arc::clone(&router);
+            if matches!(cfg.kind, InboundType::Ebpf) {
+                continue;
+            }
             if matches!(cfg.kind, InboundType::Tun) {
                 tasks.push(tun::spawn(cfg, router).await?);
                 continue;
@@ -144,7 +147,7 @@ impl InboundServer {
                         cfg.kind.as_str()
                     );
                 }
-                InboundType::Tun => unreachable!("handled before listen_addr"),
+                InboundType::Tun | InboundType::Ebpf => unreachable!("handled before listen_addr"),
                 InboundType::Redirect => {
                     tasks.push(redirect::spawn(cfg, listen, router).await?);
                 }

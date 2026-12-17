@@ -311,18 +311,18 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
 #[test]
 fn nfqueue_requested_with_mock_backend_falls_back_to_disabled() {
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = true;
+    config.global_mut().nfqueue_enable = true;
     assert!(prepare_nfqueue_startup(&mut config, true));
-    assert!(!config.global.nfqueue_enable);
+    assert!(!config.global().nfqueue_enable);
 }
 
 #[cfg(not(feature = "ebpf"))]
 #[test]
 fn nfqueue_requested_without_ebpf_falls_back_to_disabled() {
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = true;
+    config.global_mut().nfqueue_enable = true;
     assert!(prepare_nfqueue_startup(&mut config, false));
-    assert!(!config.global.nfqueue_enable);
+    assert!(!config.global().nfqueue_enable);
 }
 
 #[test]

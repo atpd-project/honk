@@ -51,7 +51,7 @@ fn restart_required_changes(current: &Config, candidate: &Config) -> Vec<&'stati
         candidate,
         current_log_file.as_deref(),
         candidate_log_file.as_deref(),
-        current.global.effective_udp_check_dns(),
+        current.global().effective_udp_check_dns(),
     )
     .into_iter()
     .map(|field| field.path)
@@ -62,7 +62,7 @@ fn restart_required_changes(current: &Config, candidate: &Config) -> Vec<&'stati
 fn subscription_store_toggle_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
-    replacement.global.store_subscribe = !current.global.store_subscribe;
+    replacement.global_mut().store_subscribe = !current.global().store_subscribe;
 
     assert_eq!(
         restart_required_changes(&current, &replacement),
@@ -89,7 +89,7 @@ fn clash_mode_list_requires_restart_unless_only_builtins_differ() {
 fn udp_nfqueue_toggle_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
-    replacement.global.nfqueue_enable = !current.global.nfqueue_enable;
+    replacement.global_mut().nfqueue_enable = !current.global().nfqueue_enable;
 
     assert_eq!(
         restart_required_changes(&current, &replacement),
@@ -102,35 +102,38 @@ fn vpn_server_bypass_settings_stay_restart_required() {
     let current = Config::default();
 
     let mut enabled = current.clone();
-    enabled.global.vpn_server_bypass.enabled = true;
+    enabled.global_mut().vpn_server_bypass.enabled = true;
     assert_eq!(
         restart_required_changes(&current, &enabled),
         vec!["global.vpn_server_bypass"]
     );
 
     let mut ip = current.clone();
-    ip.global.vpn_server_bypass.ip_cidr = vec!["198.51.100.1".to_string()];
+    ip.global_mut().vpn_server_bypass.ip_cidr = vec!["198.51.100.1".to_string()];
     assert_eq!(
         restart_required_changes(&current, &ip),
         vec!["global.vpn_server_bypass"]
     );
 
     let mut port = current.clone();
-    port.global.vpn_server_bypass.port = vec![4500];
+    port.global_mut().vpn_server_bypass.port = vec![4500];
     assert_eq!(
         restart_required_changes(&current, &port),
         vec!["global.vpn_server_bypass"]
     );
 
     let mut proto = current.clone();
-    proto.global.vpn_server_bypass.network = vec!["udp".to_string()];
+    proto.global_mut().vpn_server_bypass.network = vec!["udp".to_string()];
     assert_eq!(
         restart_required_changes(&current, &proto),
         vec!["global.vpn_server_bypass"]
     );
 
     let mut iface_addr = current.clone();
-    iface_addr.global.vpn_server_bypass.vpn_interface_address = vec!["10.0.0.1/32".to_string()];
+    iface_addr
+        .global_mut()
+        .vpn_server_bypass
+        .vpn_interface_address = vec!["10.0.0.1/32".to_string()];
     assert_eq!(
         restart_required_changes(&current, &iface_addr),
         vec!["global.vpn_server_bypass"]
@@ -143,13 +146,13 @@ fn vpn_server_bypass_settings_stay_restart_required() {
 fn lan_and_wan_interface_changes_stay_restart_required() {
     let current = Config::default();
     let mut lan = current.clone();
-    lan.global.lan_interface = vec!["eth1".to_string()];
+    lan.global_mut().lan_interface = vec!["eth1".to_string()];
     assert_eq!(
         restart_required_changes(&current, &lan),
         vec!["global.lan_interface"]
     );
     let mut wan = current.clone();
-    wan.global.wan_interface = vec!["auto".to_string(), "eth2".to_string()];
+    wan.global_mut().wan_interface = vec!["auto".to_string(), "eth2".to_string()];
     assert_eq!(
         restart_required_changes(&current, &wan),
         vec!["global.wan_interface"]
@@ -260,7 +263,7 @@ fn enabling_dns_bind_requires_restart() {
 fn data_directory_change_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
-    replacement.global.data_dir = "/srv/honk".into();
+    replacement.global_mut().data_dir = "/srv/honk".into();
 
     assert_eq!(
         restart_required_changes(&current, &replacement),
@@ -292,7 +295,7 @@ fn external_ui_download_settings_require_restart() {
 fn log_file_change_requires_restart() {
     let current = Config::default();
     let mut replacement = current.clone();
-    replacement.global.log_file = "/var/log/honk/honk.log".into();
+    replacement.log.output = "/var/log/honk/honk.log".into();
 
     assert_eq!(
         restart_required_changes(&current, &replacement),
@@ -303,9 +306,9 @@ fn log_file_change_requires_restart() {
 #[test]
 fn nfqueue_disabled_at_startup_is_not_a_restart_only_change() {
     let mut current = Config::default();
-    current.global.nfqueue_enable = false;
+    current.global_mut().nfqueue_enable = false;
     let mut candidate = current.clone();
-    candidate.global.nfqueue_enable = true;
+    candidate.global_mut().nfqueue_enable = true;
     let log_files = super::LogFiles::default();
     let downgrades = super::StartupDowngrades::default();
     let changed = |current: &Config, candidate: &Config, downgrades| {
@@ -325,7 +328,7 @@ fn nfqueue_disabled_at_startup_is_not_a_restart_only_change() {
 
     downgrades.record_nfqueue_unavailable();
     assert!(changed(&current, &candidate, &downgrades).is_empty());
-    candidate.global.log_level = "debug".into();
+    candidate.log.level = "debug".into();
     assert_eq!(
         changed(&current, &candidate, &downgrades),
         ["global.log_level"]
@@ -336,11 +339,11 @@ fn nfqueue_disabled_at_startup_is_not_a_restart_only_change() {
 async fn reload_after_nfqueue_startup_downgrade_installs_it_disabled() {
     let cp = test_cp().await;
     Arc::make_mut(&mut *cp.config_handle().write().await)
-        .global
+        .global_mut()
         .nfqueue_enable = false;
     let mut candidate = cp.config_handle().read().await.as_ref().clone();
-    candidate.global.nfqueue_enable = true;
-    candidate.global.check_tolerance_ms += 1;
+    candidate.global_mut().nfqueue_enable = true;
+    candidate.global_mut().check_tolerance_ms += 1;
     assert!(
         !cp.reload_runtime_config(candidate.clone(), Default::default())
             .await
@@ -352,19 +355,19 @@ async fn reload_after_nfqueue_startup_downgrade_installs_it_disabled() {
             .await
     );
     let active = cp.config_handle().read().await.clone();
-    assert!(!active.global.nfqueue_enable);
+    assert!(!active.global().nfqueue_enable);
     assert_eq!(
-        active.global.check_tolerance_ms,
-        candidate.global.check_tolerance_ms
+        active.global().check_tolerance_ms,
+        candidate.global().check_tolerance_ms
     );
 }
 
 #[test]
 fn restart_fields_resolve_the_candidate_log_file_through_the_cli_override() {
     let mut current = Config::default();
-    current.global.log_file = "old.log".into();
+    current.log.output = "old.log".into();
     let mut replacement = current.clone();
-    replacement.global.log_file = "new.log".into();
+    replacement.log.output = "new.log".into();
     let plain = super::LogFiles {
         cli_override: None,
         effective: crate::resolved_log_file_path(&current, None),
@@ -390,9 +393,9 @@ fn restart_fields_resolve_the_candidate_log_file_through_the_cli_override() {
 #[test]
 fn cli_log_override_shadows_configured_log_file_change() {
     let mut current = Config::default();
-    current.global.log_file = "old.log".into();
+    current.log.output = "old.log".into();
     let mut replacement = current.clone();
-    replacement.global.log_file = "new.log".into();
+    replacement.log.output = "new.log".into();
     let cli_override = std::path::Path::new("cli.log");
     let current_log_file = crate::resolved_log_file_path(&current, Some(cli_override));
     let candidate_log_file = crate::resolved_log_file_path(&replacement, Some(cli_override));
@@ -403,7 +406,7 @@ fn cli_log_override_shadows_configured_log_file_change() {
             &replacement,
             current_log_file.as_deref(),
             candidate_log_file.as_deref(),
-            current.global.effective_udp_check_dns(),
+            current.global().effective_udp_check_dns(),
         )
         .is_empty()
     );
@@ -412,9 +415,9 @@ fn cli_log_override_shadows_configured_log_file_change() {
 #[test]
 fn equivalent_resolved_log_file_path_does_not_require_restart() {
     let mut current = Config::default();
-    current.global.log_file = "honk.log".into();
+    current.log.output = "honk.log".into();
     let mut replacement = current.clone();
-    replacement.global.log_file = honk_config::paths::data_dir()
+    replacement.log.output = honk_config::paths::data_dir()
         .join("honk.log")
         .to_string_lossy()
         .into_owned();
@@ -833,7 +836,7 @@ fn a_chain_group_sends_udp_to_the_final_only_when_the_exit_cannot_carry_it() {
 async fn explicit_udp_chain_uses_current_authority_without_a_group() {
     let mut config = chain_group_config(true, None);
     config.groups.clear();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let cp = control_plane(config);
     let config = cp.config.read().await.clone();
     let chain = config
@@ -888,7 +891,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
         ..Default::default()
     });
     initial.ensure_builtin_nodes();
-    initial.global.nfqueue_enable = false;
+    initial.global_mut().nfqueue_enable = false;
     initial.routing.default_outbound = "g".into();
     let mut cp = ControlPlane::new(
         initial.clone(),
@@ -932,8 +935,8 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     assert!(alive.admitted_udp_check_dns().is_none());
 
     let mut explicit = initial.clone();
-    let legacy_targets = initial.global.effective_udp_check_dns();
-    explicit.global.udp_check_dns = Some(legacy_targets.to_vec());
+    let legacy_targets = initial.global().effective_udp_check_dns();
+    explicit.global_mut().udp_check_dns = Some(legacy_targets.to_vec());
     *cp.config.write().await = Arc::new(explicit.clone());
     cp.reload_group_manager().await?;
     assert!(alive.admitted_udp_check_dns().is_none());
@@ -959,7 +962,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     assert_eq!(slots().await?, (true, false));
 
     let mut different_host = explicit.clone();
-    different_host.global.udp_check_dns = Some(vec!["192.0.2.7:53".into()]);
+    different_host.global_mut().udp_check_dns = Some(vec!["192.0.2.7:53".into()]);
     *cp.config.write().await = Arc::new(different_host.clone());
     assert_eq!(
         cp.apply_runtime_config(
@@ -1412,7 +1415,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     assert_eq!(accepted.2, before.2);
 
     let mut restart_required = config.clone();
-    restart_required.global.tproxy_port += 1;
+    restart_required.global_mut().tproxy_port += 1;
     assert_eq!(
         cp.apply_sighup_config(
             restart_required,
@@ -1846,7 +1849,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     *cp.mode_state.as_ref().unwrap().write() =
         crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into());
     let mut config = score_reload_config(1);
-    config.global.udp_warm_node_count = 1;
+    config.global_mut().udp_warm_node_count = 1;
     assert!(
         cp.apply_runtime_config(config, Default::default(), &DrainTracker::new())
             .await
@@ -1854,7 +1857,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     );
     let before_generation = cp.dns_controller.runtime_provider().current_generation();
     let mut config = score_reload_config(2);
-    config.global.udp_warm_node_count = 1;
+    config.global_mut().udp_warm_node_count = 1;
     config.nodes[0].name = "renamed-probe-node".into();
     let node_id = config.nodes[0].id;
     config.groups[0].policy = GroupPolicy::URLTest;
@@ -2194,7 +2197,7 @@ async fn reload_clamps_dials_to_startup_descriptor_reservation() {
     let cp = test_cp().await;
     let ceiling = cp.resource_budget.transient_dials;
     let mut config = cp.config_handle().read().await.as_ref().clone();
-    config.global.max_concurrent_dials = usize::MAX;
+    config.global_mut().max_concurrent_dials = usize::MAX;
 
     assert!(
         cp.apply_runtime_config(config, Default::default(), &DrainTracker::new())
@@ -2210,12 +2213,12 @@ async fn reload_clamps_dials_to_startup_descriptor_reservation() {
 #[tokio::test]
 async fn build_failure_leaves_live_config_untouched() {
     let cp = test_cp().await;
-    let before = cp.config_handle().read().await.global.check_tolerance_ms;
+    let before = cp.config_handle().read().await.global().check_tolerance_ms;
 
     // An upstream with an empty address fails DnsEndpoint::parse during
     // build_dns_forwarder — the reload must abort before commit.
     let mut bad = Config::default();
-    bad.global.check_tolerance_ms += 1;
+    bad.global_mut().check_tolerance_ms += 1;
     bad.dns.upstream = vec![honk_config::dns::DnsUpstream {
         name: "broken".into(),
         address: String::new(),
@@ -2232,7 +2235,7 @@ async fn build_failure_leaves_live_config_untouched() {
         ReloadOutcome::Rejected,
     );
 
-    let after = cp.config_handle().read().await.global.check_tolerance_ms;
+    let after = cp.config_handle().read().await.global().check_tolerance_ms;
     assert_eq!(before, after, "failed build must not swap the live config");
 }
 
@@ -2377,7 +2380,7 @@ async fn assert_reload_keeps_ready_endpoint(
     });
 
     let mut new_config = Config::default();
-    new_config.global.check_tolerance_ms += 1;
+    new_config.global_mut().check_tolerance_ms += 1;
     if change_routing {
         new_config.routing.default_outbound = "block".into();
     }
@@ -2429,8 +2432,8 @@ async fn assert_reload_keeps_ready_endpoint(
         EndpointReservation::Initializing(_)
     ));
     assert_eq!(
-        cp.config_handle().read().await.global.check_tolerance_ms,
-        Config::default().global.check_tolerance_ms + 1
+        cp.config_handle().read().await.global().check_tolerance_ms,
+        Config::default().global().check_tolerance_ms + 1
     );
     pool.remove(ready_client, dst);
     pool.remove(initializing_client, dst);
@@ -2451,9 +2454,9 @@ async fn reload_timeout_keeps_runtime_and_restores_admission() {
         _ => panic!("timeout fixture must hold a real initializer lease"),
     };
     let mut cancellation = lease.cancellation();
-    let before = cp.config_handle().read().await.global.check_tolerance_ms;
+    let before = cp.config_handle().read().await.global().check_tolerance_ms;
     let mut next = Config::default();
-    next.global.check_tolerance_ms += 1;
+    next.global_mut().check_tolerance_ms += 1;
     let drain = Arc::new(DrainTracker::new());
     let reloading_cp = Arc::clone(&cp);
     let reloading_drain = Arc::clone(&drain);
@@ -2475,7 +2478,7 @@ async fn reload_timeout_keeps_runtime_and_restores_admission() {
     reloader.await.unwrap();
 
     assert_eq!(
-        cp.config_handle().read().await.global.check_tolerance_ms,
+        cp.config_handle().read().await.global().check_tolerance_ms,
         before,
         "a timed-out initializer must prevent the runtime/config swap"
     );
@@ -2496,7 +2499,7 @@ async fn reload_timeout_keeps_runtime_and_restores_admission() {
 /// the static routing bank or retaining its generation-owned upstream pool.
 #[tokio::test]
 async fn valid_reload_commits() {
-    let expected_tolerance = Config::default().global.check_tolerance_ms + 1;
+    let expected_tolerance = Config::default().global().check_tolerance_ms + 1;
     let cp = test_cp().await;
     let before_routing_generation = cp.ebpf.read().await.active_routing_slot().unwrap();
     let before_runtime = cp.dns_controller.runtime_provider().current();
@@ -2508,7 +2511,7 @@ async fn valid_reload_commits() {
     drop(before_runtime);
 
     let mut good = Config::default();
-    good.global.check_tolerance_ms = expected_tolerance;
+    good.global_mut().check_tolerance_ms = expected_tolerance;
     assert!(
         cp.apply_runtime_config(good, Default::default(), &DrainTracker::new())
             .await
@@ -2516,7 +2519,7 @@ async fn valid_reload_commits() {
     );
 
     assert_eq!(
-        cp.config_handle().read().await.global.check_tolerance_ms,
+        cp.config_handle().read().await.global().check_tolerance_ms,
         expected_tolerance,
         "valid reload should swap the live config"
     );
@@ -2789,7 +2792,7 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
         let cp = test_cp().await;
         let mut config = cp.config.read().await.as_ref().clone();
         config.ensure_builtin_nodes();
-        config.global.dial_mode = "ip".into();
+        config.global_mut().dial_mode = "ip".into();
         config.routing.default_outbound = "alpha".into();
         config.groups = ["alpha", "beta"]
             .into_iter()
@@ -2920,7 +2923,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.groups.push(honk_config::group::Group {
@@ -2947,7 +2950,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
         observed_selection(native, &old_lease, &config, &old_manager, 0).await,
         (0, old_id.clone()),
     );
-    config.global.check_tolerance_ms += 1;
+    config.global_mut().check_tolerance_ms += 1;
     assert!(
         cp.apply_runtime_config(config.clone(), Default::default(), &DrainTracker::new())
             .await
@@ -3271,7 +3274,7 @@ async fn routing_push_failure_keeps_active_policy_and_userspace_generation() {
         .inject_routing_fault(RoutingPushPhase::Root, 1)
         .unwrap();
     let mut replacement = changed_routing_config();
-    replacement.global.check_tolerance_ms += 1;
+    replacement.global_mut().check_tolerance_ms += 1;
 
     assert_eq!(
         cp.apply_runtime_config(replacement, Default::default(), &DrainTracker::new())
@@ -3280,8 +3283,8 @@ async fn routing_push_failure_keeps_active_policy_and_userspace_generation() {
     );
 
     assert_eq!(
-        cp.config_handle().read().await.global.check_tolerance_ms,
-        Config::default().global.check_tolerance_ms,
+        cp.config_handle().read().await.global().check_tolerance_ms,
+        Config::default().global().check_tolerance_ms,
     );
     assert!(cp.is_datapath_healthy());
     assert!(!cp.drain_tracker.should_reject());
@@ -3297,7 +3300,7 @@ async fn domain_route_staging_failure_keeps_the_active_generation() {
         .inject_routing_fault(RoutingPushPhase::DomainRouting, 1)
         .unwrap();
     let mut replacement = changed_routing_config();
-    replacement.global.check_tolerance_ms += 1;
+    replacement.global_mut().check_tolerance_ms += 1;
 
     assert_eq!(
         cp.apply_runtime_config(replacement, Default::default(), &DrainTracker::new())
@@ -3306,8 +3309,8 @@ async fn domain_route_staging_failure_keeps_the_active_generation() {
     );
     assert_eq!(cp.ebpf.read().await.active_routing_slot().unwrap(), before);
     assert_eq!(
-        cp.config_handle().read().await.global.check_tolerance_ms,
-        Config::default().global.check_tolerance_ms,
+        cp.config_handle().read().await.global().check_tolerance_ms,
+        Config::default().global().check_tolerance_ms,
     );
     assert!(cp.is_datapath_healthy());
     assert!(!cp.drain_tracker.should_reject());
@@ -3323,7 +3326,7 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         .inject_routing_fault(RoutingPushPhase::Root, 2)
         .unwrap();
     let mut replacement = changed_routing_config();
-    replacement.global.check_tolerance_ms += 1;
+    replacement.global_mut().check_tolerance_ms += 1;
     for _ in 0..2 {
         let drain = DrainTracker::new();
         assert!(
@@ -3336,8 +3339,8 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         assert!(!cp.drain_tracker.should_reject());
         assert_eq!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
         assert_eq!(
-            cp.config.read().await.global.check_tolerance_ms,
-            Config::default().global.check_tolerance_ms
+            cp.config.read().await.global().check_tolerance_ms,
+            Config::default().global().check_tolerance_ms
         );
     }
     assert!(
@@ -3351,8 +3354,8 @@ async fn repeated_publication_failures_preserve_serving_generation() {
     );
     assert_ne!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
     assert_eq!(
-        cp.config.read().await.global.check_tolerance_ms,
-        replacement.global.check_tolerance_ms
+        cp.config.read().await.global().check_tolerance_ms,
+        replacement.global().check_tolerance_ms
     );
 }
 
@@ -4136,7 +4139,7 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
     };
     node.id = node.derive_id();
     let mut config = Config::default();
-    config.global.udp_warm_node_count = 1;
+    config.global_mut().udp_warm_node_count = 1;
     config.routing.default_outbound = "warm-group".into();
     config.nodes = vec![node.clone()];
     config.groups = vec![Group {
@@ -4181,7 +4184,7 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
             &config,
             &cp.group_manager.read(),
             &old_generation,
-            config.global.udp_warm_node_count,
+            config.global().udp_warm_node_count,
         ),
         vec![node.id]
     );
@@ -4318,7 +4321,7 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
         node.outbound = honk_config::node::OutboundConfig::from_protocol(NodeProtocol::Hysteria2);
         node.id = node.derive_id();
         let mut config = Config::default();
-        config.global.udp_warm_node_count = 1;
+        config.global_mut().udp_warm_node_count = 1;
         config.nodes = vec![node.clone()];
         let mut cp = control_plane(config);
         let gate = Arc::new(GatedQuicRelease::default());
@@ -4559,7 +4562,7 @@ async fn subscription_refresh_duplicate_static_node_reports_one_safe_rejection()
     let body = include_str!("../../tests/fixtures/c20-direct-provider.txt");
     let nodes = crate::subscription::parse_subscription_content(&subscription, body).unwrap();
     let mut current = Config::default();
-    current.global.nfqueue_enable = false;
+    current.global_mut().nfqueue_enable = false;
     current.ensure_builtin_nodes();
     let mut static_node = nodes[0].clone();
     static_node.name = "static".into();
@@ -4603,7 +4606,7 @@ async fn subscription_refresh_stale_id_reports_one_safe_rejection() {
     };
     let node = canonical_socks5("provider", "192.0.2.10", 1080, Some(subscription.id));
     let mut current = Config::default();
-    current.global.nfqueue_enable = false;
+    current.global_mut().nfqueue_enable = false;
     current.nodes.push(node.clone());
     current.subscriptions.push(subscription.clone());
     let cp = control_plane(current.clone());
@@ -4925,7 +4928,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.routing.default_outbound = "live".into();
     config.routing.rules.push(RoutingRule {
         name: "marked DNS".into(),
@@ -5135,7 +5138,7 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();
     let initial = group_connectivity_snapshot(&config, &cp.group_manager.read(), &cp.alive_set);
@@ -5221,7 +5224,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let cp = control_plane(config.clone());
     let udp = UdpLoopState::new(&cp, true);
     let base = OutboundIndex::UserBase as u8;

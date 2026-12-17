@@ -167,9 +167,15 @@ mod userspace_entry {
         let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
 
         let mut box_rt = BoxRuntime::from_config(&cfg)?;
-        if !cfg.inbounds.is_empty() {
+        let userspace_inbounds: Vec<_> = cfg
+            .inbounds
+            .iter()
+            .filter(|i| i.kind != honk_config::inbound::InboundType::Ebpf)
+            .cloned()
+            .collect();
+        if !userspace_inbounds.is_empty() {
             box_rt.register_component(Arc::new(InboundComponent::new(
-                cfg.inbounds.clone(),
+                userspace_inbounds,
                 Arc::clone(&router),
             )));
         }

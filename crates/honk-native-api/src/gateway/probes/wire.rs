@@ -259,8 +259,9 @@ async fn attempt_wire(
             .await?
         } else {
             bounded(deadline, cancel.clone(), async {
-                let connect_timeout = Duration::from_millis(plan.config.global.connect_timeout_ms)
-                    .min(deadline.saturating_duration_since(Instant::now()));
+                let connect_timeout =
+                    Duration::from_millis(plan.config.global().connect_timeout_ms)
+                        .min(deadline.saturating_duration_since(Instant::now()));
                 match candidate.transport {
                     Transport::Tcp => {
                         let mut proxy = entry

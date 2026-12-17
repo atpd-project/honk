@@ -21,7 +21,7 @@ async fn state(config: Config) -> Arc<NativeState> {
 }
 
 async fn state_with_control(mut config: Config) -> (NativeState, honk_core::control::ControlPlane) {
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
 
@@ -183,7 +183,7 @@ async fn configured_nondefault_http_port_survives_request_drop_and_replay() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut config = Config::default();
-    config.global.tcp_check_url = vec![format!("http://{address}/check")];
+    config.global_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     let state = state(config).await;
     let (stop, receiver) = watch::channel(false);
@@ -383,7 +383,7 @@ async fn native_udp_probe_cannot_measure_a_tcp_only_leaf_via_group_exit() {
         nodes: vec![leaf, exit],
         ..Default::default()
     };
-    config.global.udp_check_dns = Some(vec!["127.0.0.1:53".into()]);
+    config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:53".into()]);
     let state = state(config).await;
     {
         let manager = state.group_manager.read();
@@ -422,7 +422,7 @@ async fn group_probe_health_keeps_inherited_targets_and_expanded_leaf_scope() {
         let address = listener.local_addr().unwrap();
         let url = format!("http://{address}/check");
         let mut config = Config::default();
-        config.global.tcp_check_url = vec![url.clone()];
+        config.global_mut().tcp_check_url = vec![url.clone()];
 
         for name in ["left", "right"] {
             config
@@ -580,7 +580,7 @@ async fn measure_dns_exchange(bind: &str, host: &str, family: &str) {
         udp.send_to(&query[..length], peer).await.unwrap();
     });
     let mut config = Config::default();
-    config.global.udp_check_dns = Some(vec![format!("{host}:{}", address.port())]);
+    config.global_mut().udp_check_dns = Some(vec![format!("{host}:{}", address.port())]);
     let state = state(config).await;
     let input = request(
         json!({"type":"node","node_id":honk_config::config::DIRECT_NODE_ID.to_string()}),
@@ -652,8 +652,8 @@ async fn http_and_tcp_dns_probes_of_a_chain_cross_every_hop() {
     let via = nodes[0].id;
     let mut config = Config::default();
     config.nodes.extend(nodes);
-    config.global.tcp_check_url = vec![format!("http://{http_addr}/check")];
-    config.global.udp_check_dns = Some(vec![dns_addr.to_string()]);
+    config.global_mut().tcp_check_url = vec![format!("http://{http_addr}/check")];
+    config.global_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
     let state = state(config).await;
 
     for kind in ["http", "dns"] {
@@ -798,7 +798,7 @@ async fn group_http_probe_measures_loopback_node_and_custom_check_port() {
     config
         .groups
         .push(serde_json::from_value(json!({"tag":"lan-relay","nodes":[id]})).unwrap());
-    config.global.tcp_check_url = vec!["http://authority.example:8443/check".into()];
+    config.global_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(

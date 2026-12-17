@@ -21,7 +21,7 @@ fn state_db_requirement(db_store: bool, config: &Config) -> (bool, bool) {
     let strict = db_store || config.experimental.native_api.password_auth;
     let needed = !db_store
         && (config.experimental.cache_file.stores_selections()
-            || config.global.store_subscribe
+            || config.global().store_subscribe
             || config.experimental.native_api.enabled
             || config.experimental.native_api.password_auth);
     (strict, needed)
@@ -163,9 +163,9 @@ impl DeferredClaimSpec {
                 cache: experimental.cache_file.stores_selections(),
                 dns: experimental.cache_file.stores_dns(),
                 clash: clash_owner_active(config),
-                subscriptions: config.global.store_subscribe,
+                subscriptions: config.global().store_subscribe,
             },
-            store_subscribe: config.global.store_subscribe,
+            store_subscribe: config.global().store_subscribe,
             subscriptions: config.subscriptions.clone(),
         }
     }

@@ -111,7 +111,7 @@ pub fn resolved_log_file_path(
 ) -> Option<PathBuf> {
     cli_override
         .map(honk_config::paths::resolve_artifact_path)
-        .or_else(|| match config.global.log_file.trim() {
+        .or_else(|| match config.log.output.trim() {
             "" => None,
             path => Some(honk_config::paths::resolve_artifact_path(path)),
         })

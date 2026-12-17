@@ -96,9 +96,9 @@ where
     T: honk_outbound::proxy::TcpOutbound + 'static,
 {
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
-    config.global.dial_mode = "ip".into();
-    config.global.preconnect_node_count = 0;
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().dial_mode = "ip".into();
+    config.global_mut().preconnect_node_count = 0;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let backend = crate::ebpf::mock::MockEbpfBackend::new();
     if let Some((outbound, must)) = route {

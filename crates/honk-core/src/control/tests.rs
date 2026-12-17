@@ -145,7 +145,7 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
     use honk_ebpf_common::{DATAPATH_FLAG_NFQ_ENABLED, DATAPATH_FLAG_NFQ_READY};
 
     let mut config = Config::default();
-    config.global.nfqueue_enable = true;
+    config.global_mut().nfqueue_enable = true;
     let backend = crate::ebpf::mock::MockEbpfBackend::new();
     let writes = backend.datapath_flags_writes.clone();
     let mut control = ControlPlane::new(
@@ -169,7 +169,7 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
         .await;
 
     assert!(!enabled);
-    assert!(!control.config_handle().read().await.global.nfqueue_enable);
+    assert!(!control.config_handle().read().await.global().nfqueue_enable);
     control
         .datapath_flags_handle()
         .expect("datapath flags coordinator")
@@ -184,8 +184,8 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
 
     let current = control.config_handle().read().await.clone();
     let mut candidate = current.as_ref().clone();
-    candidate.global.nfqueue_enable = true;
-    candidate.global.check_tolerance_ms += 1;
+    candidate.global_mut().nfqueue_enable = true;
+    candidate.global_mut().check_tolerance_ms += 1;
     assert!(
         super::reload::restart_required_fields(
             &current,
@@ -201,10 +201,10 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
             .await
     );
     let active = control.config_handle().read().await.clone();
-    assert!(!active.global.nfqueue_enable);
+    assert!(!active.global().nfqueue_enable);
     assert_eq!(
-        active.global.check_tolerance_ms,
-        candidate.global.check_tolerance_ms
+        active.global().check_tolerance_ms,
+        candidate.global().check_tolerance_ms
     );
 }
 
@@ -450,8 +450,8 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
         groups: vec![group.clone()],
         ..Config::default()
     };
-    config.global.nfqueue_enable = false;
-    config.global.tcp_check_url = vec!["https://quic.example.test:9443/generate_204".into()];
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().tcp_check_url = vec!["https://quic.example.test:9443/generate_204".into()];
     let cp = control_plane(config.clone());
     let manager = cp.group_manager();
     let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -470,7 +470,7 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
         Box::pin(async move { Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]) })
     });
     let quic_target = probers::QuicScoreProbeTarget::new(
-        config.global.tcp_check_url[0].clone(),
+        config.global().tcp_check_url[0].clone(),
         Some(resolver),
         Arc::default(),
     );
@@ -496,7 +496,7 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
         manager.clone(),
     );
     let mut candidate = config.clone();
-    candidate.global.tcp_check_url = vec!["https://changed.example.test:9444/new".into()];
+    candidate.global_mut().tcp_check_url = vec!["https://changed.example.test:9444/new".into()];
     let accepted = cp
         .reload_runtime_config(candidate, Default::default())
         .await;
@@ -647,8 +647,8 @@ async fn ready_udp_endpoint(
 async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserves_them() {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
-    config.global.dial_mode = "ip".into();
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "direct".into();
     let mut plane = control_plane(config.clone());
     plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
@@ -674,7 +674,7 @@ async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserve
             .reload_runtime_config(config.clone(), Default::default())
             .await
     );
-    config.global.check_tolerance_ms += 1;
+    config.global_mut().check_tolerance_ms += 1;
     assert!(
         plane
             .reload_runtime_config(config.clone(), Default::default())
@@ -1474,7 +1474,7 @@ async fn tcp_domain_reality_uses_client_source() -> anyhow::Result<()> {
     let original_dst = listener.local_addr()?;
     let mut config = udp_test_config("udp-test", vec![udp_test_node()], vec![]);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "domain".into();
+    config.global_mut().dial_mode = "domain".into();
 
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -1542,7 +1542,7 @@ async fn udp_domain_reality_uses_client_source() -> anyhow::Result<()> {
     let original_dst = addr("198.51.100.20:443");
     let mut config = udp_test_config("udp-test", vec![udp_test_node()], vec![]);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "domain".into();
+    config.global_mut().dial_mode = "domain".into();
     let mut handle = udp_test_handle(config, UdpTestMode::Success, 1);
     let (dns_resolver, _) = source_routed_dns_resolver(
         "192.0.2.0/24",
@@ -1580,7 +1580,7 @@ async fn udp_domain_plus_passes_sniffed_proxy_target_without_rerouting() -> anyh
     let captured = Arc::new(std::sync::Mutex::new(None));
     let mut config = udp_test_config("udp-test", vec![udp_test_node()], vec![]);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "domain+".into();
+    config.global_mut().dial_mode = "domain+".into();
     let handle = udp_test_handle(
         config,
         UdpTestMode::UdpCaptureTarget(Arc::clone(&captured)),
@@ -1645,7 +1645,7 @@ async fn tcp_proxy_protocols_pass_domain_without_local_resolution() -> anyhow::R
         node.id = node.derive_id();
         let mut config = udp_test_config(name, vec![node], vec![]);
         config.ensure_builtin_nodes();
-        config.global.dial_mode = "domain+".into();
+        config.global_mut().dial_mode = "domain+".into();
         let routed_outbound = config.routing.default_outbound.clone();
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let dial_target = Arc::new(std::sync::Mutex::new(None));
@@ -1736,7 +1736,7 @@ async fn tcp_flow_over_a_chain_crosses_every_hop() -> anyhow::Result<()> {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     config.nodes.extend(socks5_chain(&front, &land));
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "G".into();
     config.groups.push(Group {
         name: "G".into(),
@@ -1795,7 +1795,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     let (accepted, peer) = listener.accept().await?;
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "G".into();
     config.groups.push(Group {
         name: "G".into(),
@@ -1973,7 +1973,7 @@ async fn tcp_idle_relay_survives_conn_state_sweep() -> anyhow::Result<()> {
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".to_string();
+    config.global_mut().dial_mode = "ip".to_string();
     config.routing.default_outbound = "direct".to_string();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let plane = ControlPlane::new(
@@ -2110,7 +2110,7 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
     );
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "direct".into();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -2197,7 +2197,7 @@ async fn tcp_marked_direct_handoff_relays_and_balances_stats() -> anyhow::Result
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "direct".into();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let plane = ControlPlane::new(
@@ -2245,8 +2245,8 @@ async fn tcp_setup_timeout_releases_admitted_candidate() -> anyhow::Result<()> {
     let original_dst = listener.local_addr()?;
     let mut config = udp_test_config("udp-test", vec![udp_test_node()], vec![]);
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
-    config.global.connect_timeout_ms = 1000;
+    config.global_mut().dial_mode = "ip".into();
+    config.global_mut().connect_timeout_ms = 1000;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let handle = udp_test_handle(
@@ -2314,7 +2314,7 @@ async fn tcp_tracker_keeps_the_dial_selection_snapshot() -> anyhow::Result<()> {
         }],
     );
     config.ensure_builtin_nodes();
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
 
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -2695,7 +2695,7 @@ async fn udp_cold_urltest_commit_obeys_the_preparation_deadline() {
             ..Default::default()
         }],
     );
-    config.global.connect_timeout_ms = 1;
+    config.global_mut().connect_timeout_ms = 1;
     let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2746,7 +2746,7 @@ async fn udp_cold_urltest_rejects_commit_ready_after_deadline() {
             ..Default::default()
         }],
     );
-    config.global.connect_timeout_ms = 1;
+    config.global_mut().connect_timeout_ms = 1;
     let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -4586,7 +4586,7 @@ async fn shutdown_detaches_hooks_and_stays_bounded_with_stuck_flow() {
     let detach = backend.detach_calls.clone();
     let mut cp = link_lifecycle_cp(backend);
     Arc::make_mut(&mut *cp.config.write().await)
-        .global
+        .global_mut()
         .shutdown_wait_connections = true;
 
     cp.drain_tracker.increment();
@@ -5035,10 +5035,10 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             };
             let mut config = udp_test_config("direct", vec![node], vec![group]);
             config.ensure_builtin_nodes();
-            config.global.lan_interface = vec!["honk-lan0".into()];
-            config.global.dial_mode = "domain++".into();
-            config.global.wan_interface = vec!["honk-wan0".into()];
-            config.global.nfqueue_enable = true;
+            config.global_mut().lan_interface = vec!["honk-lan0".into()];
+            config.global_mut().dial_mode = "domain++".into();
+            config.global_mut().wan_interface = vec!["honk-wan0".into()];
+            config.global_mut().nfqueue_enable = true;
             #[cfg(feature = "native-api")]
             {
                 config.experimental.native_api.enabled = true;

@@ -133,7 +133,7 @@ struct Values {
 impl Values {
     fn configured(config: &Config) -> Self {
         Self {
-            level: Level::configured(&config.global.log_level),
+            level: Level::configured(config.log.effective_level()),
             level_overridden: false,
             logs: super::logs::MAX_RECORDS,
             dns: honk_core::observe::dns::history::MAX_RECORDS,

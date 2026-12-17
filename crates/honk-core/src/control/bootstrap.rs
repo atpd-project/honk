@@ -38,7 +38,7 @@ impl PreparedControlPlane {
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
         #[cfg(not(feature = "dns-syslog"))]
-        crate::audit::validate_config(&config.global)?;
+        crate::audit::validate_config(&config.log)?;
         config.validate_assembled()?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
         anyhow::ensure!(
@@ -49,14 +49,15 @@ impl PreparedControlPlane {
             dns_socket_budget.limit() <= resource_budget.dns_sockets,
             "DNS socket admission exceeds its descriptor partition"
         );
-        honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+        honk_outbound::util::init_bypass_mark(config.global().effective_so_mark())?;
         let (tx, rx) = mpsc::channel(256);
         let effective_log_file = crate::resolved_log_file_path(&config, None);
 
         let alive_set = Arc::new(
-            crate::outbound::AliveDialerSet::new().with_so_mark(config.global.effective_so_mark()),
+            crate::outbound::AliveDialerSet::new()
+                .with_so_mark(config.global().effective_so_mark()),
         );
-        let direct_target = direct_check_addr(&config.global.bootstrap_resolver);
+        let direct_target = direct_check_addr(&config.global().bootstrap_resolver);
         alive_set.set_direct_check_addr(direct_target.clone());
         let mut reachable = build_outbound_id_map(&config);
         let (added, _) = alive_set.sync_registrations(health_registrations(&config, &reachable));
@@ -82,7 +83,7 @@ impl PreparedControlPlane {
         let group_manager = group_manager.into_shared();
         {
             let group_manager = group_manager.clone();
-            let probe_interval = Duration::from_secs(config.global.check_interval_secs);
+            let probe_interval = Duration::from_secs(config.global().check_interval_secs);
             alive_set.set_score_feedback_factory(move |node_id, context| {
                 group_manager
                     .read()
@@ -90,7 +91,7 @@ impl PreparedControlPlane {
                     .map(|feedback| feedback.with_probe_interval(probe_interval))
             });
         }
-        let dial_limit = resource_budget.clamp_dials(config.global.max_concurrent_dials);
+        let dial_limit = resource_budget.clamp_dials(config.global().max_concurrent_dials);
         let (runtime_registry, _) =
             honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
                 &config.nodes,
@@ -181,7 +182,7 @@ impl ControlPlane {
                 config.nodes.clone(),
                 config.groups.clone(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    &config.global().bootstrap_resolver,
                 ),
                 config.dns.strategy,
             )?
@@ -267,10 +268,10 @@ impl ControlPlane {
         } = prepared;
         ebpf.validate_runtime_config(&config)?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
-        let (dns_audit, dns_audit_worker) = crate::audit::DnsAuditWorker::start(&config.global)?;
+        let (dns_audit, dns_audit_worker) = crate::audit::DnsAuditWorker::start(&config)?;
         ebpf.publish_routing_plan(&initial_routing_plan, &[])
             .map_err(|error| anyhow::anyhow!("publish initial routing policy: {error:#}"))?;
-        pinned_groups.publish_route_health_with_udp(config.global.udp_check_dns.as_deref());
+        pinned_groups.publish_route_health_with_udp(config.global().udp_check_dns.as_deref());
         let snapshot = initial_route_connectivity(&initial_routing_plan, &pinned_groups);
         publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
         let initial_generation = ebpf.routing_policy_generation();

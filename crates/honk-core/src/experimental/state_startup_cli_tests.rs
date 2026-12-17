@@ -99,7 +99,7 @@ fn a_reset_state_db_backs_the_subscription_store() {
     std::fs::write(&file, vec![0x5a; 8192]).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut config = honk_config::Config::default();
-    config.global.store_subscribe = true;
+    config.global_mut().store_subscribe = true;
 
     let degradations = crate::degradations::Degradations::default();
     let (db, reset) =

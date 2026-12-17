@@ -30,7 +30,7 @@ pub mod subscription;
 pub mod tailscale;
 pub mod types;
 
-pub use config::Config;
+pub use config::{Config, LogConfig};
 pub use diagnostic::ConfigDiagnostic;
 pub use error::{ConfigError, DetailedConfigError, ErrorCategory};
 pub use group::{Group, GroupPolicy};

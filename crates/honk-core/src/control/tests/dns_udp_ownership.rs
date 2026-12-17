@@ -107,7 +107,7 @@ fn fixture(
         ],
         ..Default::default()
     };
-    config.global.dial_mode = "ip".into();
+    config.global_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "alpha".into();
     config.routing.rules.push(RoutingRule {
         name: "stale-dscp-must-not-route".into(),
@@ -685,7 +685,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.routing.rules = [("8", 0x200), ("16", 0x300)]
         .into_iter()
         .map(|(dscp, mark)| RoutingRule {

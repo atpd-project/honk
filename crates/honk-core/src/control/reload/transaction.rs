@@ -237,7 +237,7 @@ impl ControlPlane {
         let admitted_udp_check_dns = self.alive_set.admitted_udp_check_dns();
         let admitted_udp_check_dns = admitted_udp_check_dns.as_deref();
         let udp_recovery_unchanged =
-            admitted_udp_check_dns == new_config.global.udp_check_dns.as_deref();
+            admitted_udp_check_dns == new_config.global().udp_check_dns.as_deref();
         #[cfg(feature = "native-api")]
         let prepared_sources = sources.and_then(|sources| {
             self.configuration
@@ -442,7 +442,7 @@ impl ControlPlane {
             }
         }
         let restart_required =
-            if current_config.global.udp_check_dns.as_deref() == admitted_udp_check_dns {
+            if current_config.global().udp_check_dns.as_deref() == admitted_udp_check_dns {
                 restart_required_fields(
                     &current_config,
                     &new_config,
@@ -549,7 +549,7 @@ impl ControlPlane {
         // point below, so an aborted build leaves its ownership untouched.
         let dial_limit = self
             .resource_budget
-            .clamp_dials(new_config.global.max_concurrent_dials);
+            .clamp_dials(new_config.global().max_concurrent_dials);
         let (new_runtime_registry, reused_runtime_ids) =
             match honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
                 &new_config.nodes,
@@ -609,7 +609,7 @@ impl ControlPlane {
         let idle_groups = idle_group_registrations(&new_config);
         let check_urls = group_check_url_registrations(&new_config);
         extend_route_health_dependencies(&new_config, &new_group_manager, &mut new_outbound_id_map);
-        let bootstrap = new_config.global.bootstrap_resolver.clone();
+        let bootstrap = new_config.global().bootstrap_resolver.clone();
         let direct_target = super::direct_check_addr(&bootstrap);
         let bootstrap_resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&bootstrap);
         let new_plan = if reuse_routing_state {
@@ -668,7 +668,7 @@ impl ControlPlane {
         let datapath_flags = if let Some(handle) = self.datapath_flags.clone() {
             handle
         } else {
-            if current_config.global.nfqueue_enable || new_config.global.nfqueue_enable {
+            if current_config.global().nfqueue_enable || new_config.global().nfqueue_enable {
                 error!("datapath flags writer is unavailable during NFQUEUE reload");
                 return Ok(ReloadOutcome::Rejected);
             }
@@ -683,7 +683,7 @@ impl ControlPlane {
                 .initialize(
                     false,
                     false,
-                    current_config.global.vpn_server_bypass.enabled,
+                    current_config.global().vpn_server_bypass.enabled,
                 )
                 .await
             {
@@ -879,7 +879,7 @@ impl ControlPlane {
                 }
                 new_group_manager.publish_score_membership();
                 new_group_manager
-                    .publish_route_health_with_udp(new_config.global.udp_check_dns.as_deref());
+                    .publish_route_health_with_udp(new_config.global().udp_check_dns.as_deref());
                 let new_connectivity =
                     group_connectivity_snapshot(&new_config, &new_group_manager, &self.alive_set);
                 if let Err(error) = publish_group_connectivity(ebpf.as_mut(), &new_connectivity) {
@@ -900,9 +900,9 @@ impl ControlPlane {
                 crate::ebpf::record_pname_routing(&router_guard, &**ebpf, &self.degradations);
                 *config_guard = Arc::new(new_config);
                 honk_outbound::tls::set_tls_fragment(
-                    config_guard.global.tls_fragment,
-                    &config_guard.global.tls_fragment_length,
-                    &config_guard.global.tls_fragment_interval,
+                    config_guard.global().tls_fragment,
+                    &config_guard.global().tls_fragment_length,
+                    &config_guard.global().tls_fragment_interval,
                 );
                 match &self.quic_score_target {
                     Some(target) => {

@@ -208,7 +208,7 @@ async fn supplied_geo_bytes_drive_reload_and_rejection_retains_live_metadata() {
         DnsRequestDecision::AsIs
     );
 
-    config.global.tproxy_port += 1;
+    config.global_mut().tproxy_port += 1;
     assert_eq!(
         cp.apply_sighup_config(
             config,

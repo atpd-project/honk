@@ -506,7 +506,7 @@ mod tests {
         .unwrap();
         let merged = merge_config_sources(&[], std::slice::from_ref(&dir)).unwrap();
         let cfg = Config::from_json_str(&serde_json::to_string(&merged).unwrap()).unwrap();
-        assert_eq!(cfg.global.log_level, "debug");
+        assert_eq!(cfg.log.effective_level(), "debug");
         assert_eq!(cfg.nodes.len(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);

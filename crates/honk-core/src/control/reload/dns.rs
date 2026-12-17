@@ -106,15 +106,15 @@ impl ControlPlane {
                 config.nodes.clone(),
                 config.groups.clone(),
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    &config.global().bootstrap_resolver,
                 ),
                 config.dns.strategy,
             )?
             .with_socket_budget(self.dns_socket_budget.clone())
             .with_client_subnet(config.dns.effective_client_subnet()?)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.global().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.global().connect_timeout_ms),
             )
             // Same SharedGroupManager + traffic Router cells as the data path
             // (dae: Route DNS server IP; explicit `-> tag` still forces a group).
@@ -150,8 +150,8 @@ impl ControlPlane {
             .with_socket_budget(self.dns_socket_budget.clone())
             .with_configured_upstreams(&config.dns)
             .with_timeouts(
-                std::time::Duration::from_millis(config.global.dns_resolve_timeout_ms),
-                std::time::Duration::from_millis(config.global.connect_timeout_ms),
+                std::time::Duration::from_millis(config.global().dns_resolve_timeout_ms),
+                std::time::Duration::from_millis(config.global().connect_timeout_ms),
             )
             .with_strategy(config.dns.strategy)
             .with_cache_enabled(config.dns.cache.enabled)

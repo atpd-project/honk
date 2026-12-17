@@ -487,7 +487,7 @@ async fn get_configs(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value
         "allow-lan": false,
         "ipv6": false,
         "bind-address": "*",
-        "log-level": config.global.log_level,
+        "log-level": config.log.effective_level(),
         "tun": {"enable": false},
         "honk-diagnostics": diagnostics,
     }))

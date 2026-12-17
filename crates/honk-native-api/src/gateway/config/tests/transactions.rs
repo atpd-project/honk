@@ -453,7 +453,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
         assert_eq!(source(&written, &candidate)["content"], candidate);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), candidate);
         let active = fixture.active.read().await.clone();
-        assert!(!active.global.nfqueue_enable);
+        assert!(!active.global().nfqueue_enable);
         assert_eq!(active.routing.default_outbound, "block");
         if nfqueue_enable.is_none() {
             assert_eq!(written["generation_id"], before["generation_id"]);
@@ -465,7 +465,7 @@ async fn nfqueue_disabled_at_startup_is_written_and_stays_disabled() {
                 written["generation_id"]
             );
             let active = fixture.active.read().await.clone();
-            assert!(!active.global.nfqueue_enable);
+            assert!(!active.global().nfqueue_enable);
             assert_eq!(active.routing.default_outbound, "block");
         }
     }

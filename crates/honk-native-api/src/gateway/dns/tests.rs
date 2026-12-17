@@ -257,7 +257,7 @@ async fn dns_state(mut config: honk_config::Config) -> NativeState {
     use std::sync::Arc;
     use std::time::Instant;
 
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();

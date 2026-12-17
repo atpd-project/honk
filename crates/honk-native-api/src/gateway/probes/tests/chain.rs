@@ -245,8 +245,9 @@ async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
     config.nodes.extend([front, land, via]);
-    config.global.tcp_check_url = vec![format!("http://{CHECK}:{}/probe", origin_addr.port())];
-    config.global.tcp_check_http_method = "GET".into();
+    config.global_mut().tcp_check_url =
+        vec![format!("http://{CHECK}:{}/probe", origin_addr.port())];
+    config.global_mut().tcp_check_http_method = "GET".into();
     let (mut state, control) = state_with_control(config).await;
     let control_dns = control.dns_service().provider().unwrap();
     let old_control_dns = control_dns.current();

@@ -27,18 +27,18 @@ struct Identity {
 }
 
 impl Identity {
-    fn from_config(global: &honk_config::config::GlobalConfig) -> Self {
-        let hostname = if global.syslog_hostname.is_empty() {
+    fn from_config(log: &honk_config::config::LogConfig) -> Self {
+        let hostname = if log.syslog_hostname.is_empty() {
             std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|name| Self::system_hostname(&name))
                 .unwrap_or_else(|| "-".into())
         } else {
-            global.syslog_hostname.clone()
+            log.syslog_hostname.clone()
         };
         Self {
             hostname,
-            app_name: global.syslog_app_name.clone(),
+            app_name: log.effective_syslog_app_name().to_owned(),
         }
     }
 

@@ -250,10 +250,10 @@ pub async fn handle_clash_command_with_native(
         ClashCommand::Delay { node, url } => {
             let config = read_config()?;
             config.validate()?;
-            honk_outbound::util::init_bypass_mark(config.global.effective_so_mark())?;
+            honk_outbound::util::init_bypass_mark(config.global().effective_so_mark())?;
             honk_outbound::bootstrap::set_global(
                 honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                    &config.global().bootstrap_resolver,
                 ),
             );
             let target_node = config

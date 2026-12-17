@@ -207,7 +207,7 @@ fn chain_config(front: &Socks5Relay, exit: &Socks5Relay) -> (Config, Uuid) {
         }],
         ..Default::default()
     };
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     (config, id)
 }
 
@@ -647,8 +647,8 @@ fn urltest_config(nodes: Vec<Node>) -> Config {
         nodes,
         ..Default::default()
     };
-    config.global.nfqueue_enable = false;
-    config.global.udp_warm_node_count = 0;
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().udp_warm_node_count = 0;
     config
 }
 

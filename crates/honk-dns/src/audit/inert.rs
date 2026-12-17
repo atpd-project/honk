@@ -10,9 +10,9 @@ pub struct DnsAudit;
 pub enum DnsAuditQuery {}
 pub enum DnsAuditWorker {}
 
-pub fn validate_config(global: &honk_config::config::GlobalConfig) -> anyhow::Result<()> {
+pub fn validate_config(log: &honk_config::config::LogConfig) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !global.syslog_dns_enabled,
+        !log.syslog_dns_enabled,
         "DNS syslog requires the dns-syslog Cargo feature"
     );
     Ok(())
@@ -48,10 +48,8 @@ impl DnsAuditQuery {
 }
 
 impl DnsAuditWorker {
-    pub fn start(
-        global: &honk_config::config::GlobalConfig,
-    ) -> anyhow::Result<(DnsAudit, Option<Self>)> {
-        validate_config(global)?;
+    pub fn start(config: &honk_config::Config) -> anyhow::Result<(DnsAudit, Option<Self>)> {
+        validate_config(&config.log)?;
         Ok((DnsAudit, None))
     }
 

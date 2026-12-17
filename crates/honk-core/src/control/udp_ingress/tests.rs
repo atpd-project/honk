@@ -6,8 +6,8 @@ use crate::dns::query::is_exact_dns_query;
 #[tokio::test]
 async fn transparent_udp_admission_captures_audit_before_dispatch() {
     let mut config = honk_config::Config::default();
-    config.global.syslog_dns_enabled = true;
-    config.global.syslog_addr = "192.0.2.10:5514".into();
+    config.log.syslog_dns_enabled = true;
+    config.log.syslog_addr = "192.0.2.10:5514".into();
     let plane = crate::control::tests::support::control_plane(config.clone());
     let query = dns_query_payload();
     let client = addr("192.0.2.8:53000");
@@ -189,8 +189,8 @@ fn udp_original_dst_does_not_rewrite_non_exact_dns_payloads() {
 #[tokio::test]
 async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.store_subscribe = false;
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().store_subscribe = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.experimental.native_api.record_dns_log = false;

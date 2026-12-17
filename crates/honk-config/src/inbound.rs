@@ -42,6 +42,8 @@ pub enum InboundType {
     Direct,
     /// Cloudflare Tunnel (`cloudflared`) ingress inbound.
     Cloudflared,
+    /// Linux kernel eBPF transparent proxy gateway inbound.
+    Ebpf,
 }
 
 impl InboundType {
@@ -63,6 +65,7 @@ impl InboundType {
             "tproxy" => Some(Self::TProxy),
             "direct" => Some(Self::Direct),
             "cloudflared" => Some(Self::Cloudflared),
+            "ebpf" => Some(Self::Ebpf),
             _ => None,
         }
     }
@@ -85,6 +88,7 @@ impl InboundType {
             Self::TProxy => "tproxy",
             Self::Direct => "direct",
             Self::Cloudflared => "cloudflared",
+            Self::Ebpf => "ebpf",
         }
     }
 }
@@ -584,6 +588,8 @@ pub struct InboundConfig {
     pub heartbeat: Option<String>,
     /// Cloudflare Tunnel base64 token (`cloudflared` inbound).
     pub tunnel_token: Option<String>,
+    /// Linux kernel eBPF gateway options (`ebpf` inbound).
+    pub ebpf: Option<Box<crate::config::GlobalConfig>>,
 }
 
 /// Decoded Cloudflare Tunnel token payload (`{"a": account_tag, "t": tunnel_id, "s": tunnel_secret}`).
@@ -825,6 +831,7 @@ impl Default for InboundConfig {
             zero_rtt_handshake: false,
             heartbeat: None,
             tunnel_token: None,
+            ebpf: None,
         }
     }
 }
@@ -1249,6 +1256,14 @@ define_inbound_wire! {
 }
 
 #[derive(Serialize, Deserialize)]
+struct EbpfInboundWire {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tag: String,
+    #[serde(flatten)]
+    global: Box<crate::config::GlobalConfig>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum InboundWire {
     #[serde(rename = "mixed", alias = "socks", alias = "socks5", alias = "http")]
@@ -1283,6 +1298,8 @@ enum InboundWire {
     Direct(DirectInboundWire),
     #[serde(rename = "cloudflared")]
     Cloudflared(CloudflaredInboundWire),
+    #[serde(rename = "ebpf")]
+    Ebpf(EbpfInboundWire),
 }
 
 fn is_true(v: &bool) -> bool {
@@ -1559,6 +1576,10 @@ impl Serialize for InboundConfig {
                 override_address: self.override_address.clone(),
                 override_port: self.override_port,
             }),
+            InboundType::Ebpf => InboundWire::Ebpf(EbpfInboundWire {
+                tag: self.name.clone(),
+                global: self.ebpf.clone().unwrap_or_default(),
+            }),
         };
         wire.serialize(serializer)
     }
@@ -1751,6 +1772,16 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.override_port = w.override_port;
                 None
             }
+            InboundWire::Ebpf(w) => {
+                cfg.name = if w.tag.trim().is_empty() {
+                    "ebpf-in".to_owned()
+                } else {
+                    w.tag
+                };
+                cfg.kind = InboundType::Ebpf;
+                cfg.ebpf = Some(w.global);
+                None
+            }
         };
         cfg.tls = unpack_inbound_tls(tls);
         Ok(cfg)
@@ -1794,11 +1825,27 @@ impl fmt::Debug for InboundConfig {
             .field("strict_mode", &self.strict_mode)
             .field("wildcard_sni", &self.wildcard_sni)
             .field("quic_proxy", &self.quic_proxy)
+            .field("ebpf", &self.ebpf)
             .finish()
     }
 }
 
 impl InboundConfig {
+    /// Construct a native `ebpf` inbound carrying gateway [`crate::config::GlobalConfig`].
+    pub fn from_ebpf(tag: String, global: crate::config::GlobalConfig) -> Self {
+        let name = if tag.trim().is_empty() {
+            "ebpf-in".to_owned()
+        } else {
+            tag
+        };
+        Self {
+            name,
+            kind: InboundType::Ebpf,
+            ebpf: Some(Box::new(global)),
+            ..Self::default()
+        }
+    }
+
     pub fn listen_addr(&self) -> Result<SocketAddr, String> {
         self.listen
             .trim()
@@ -1842,7 +1889,7 @@ impl InboundConfig {
         if self.name.trim().is_empty() {
             return Err("inbound name must not be empty".to_owned());
         }
-        if self.kind != InboundType::Tun {
+        if !matches!(self.kind, InboundType::Tun | InboundType::Ebpf) {
             self.listen_addr()?;
         }
 
@@ -2305,6 +2352,7 @@ impl InboundConfig {
                 }
                 Ok(())
             }
+            InboundType::Ebpf => Ok(()),
         }
     }
 }

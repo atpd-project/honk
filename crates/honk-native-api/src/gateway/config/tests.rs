@@ -235,7 +235,7 @@ impl Fixture {
             .union(&DnsRouter::geo_requirements(&config.dns));
         let geo = honk_core::routing::GeoSourceSet::load_captured(
             &requirements,
-            Path::new(&config.global.data_dir),
+            Path::new(&config.global().data_dir),
             |path| std::fs::read(path).map(Arc::from),
         )
         .unwrap();

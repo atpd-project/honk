@@ -139,7 +139,7 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
     config.experimental.cache_file.enabled = Some(true);
-    config.global.nfqueue_enable = false;
+    config.global_mut().nfqueue_enable = false;
     let (log_layer, log_handle) = clash_api::logs::layer();
     let log_dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log_layer));
     let dns_cache = Arc::new(tokio::sync::Mutex::new(DnsCache::new(16)));
@@ -704,11 +704,11 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         "127.0.0.1:19090"
     );
     assert_eq!(config.experimental.clash_api.secret, "score-review-secret");
-    assert_eq!(config.global.lan_interface, ["lo"]);
-    assert_eq!(config.global.wan_interface, ["lo"]);
-    assert_eq!(config.global.log_level, "info");
-    assert!(!config.global.auto_config_kernel_parameter);
-    assert!(!config.global.nfqueue_enable);
+    assert_eq!(config.global().lan_interface, ["lo"]);
+    assert_eq!(config.global().wan_interface, ["lo"]);
+    assert_eq!(config.log.effective_level(), "info");
+    assert!(!config.global().auto_config_kernel_parameter);
+    assert!(!config.global().nfqueue_enable);
     assert_eq!(config.routing.default_outbound, "direct");
     assert_eq!(
         config

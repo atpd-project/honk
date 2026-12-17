@@ -195,9 +195,9 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client_addr = client.local_addr().unwrap();
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.store_subscribe = false;
-    config.global.dial_mode = "domain+".into();
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().store_subscribe = false;
+    config.global_mut().dial_mode = "domain+".into();
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
@@ -528,9 +528,9 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_addr = client.local_addr().unwrap();
         let mut config = honk_config::Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
-        config.global.dial_mode = "ip".into();
+        config.global_mut().nfqueue_enable = false;
+        config.global_mut().store_subscribe = false;
+        config.global_mut().dial_mode = "ip".into();
         config.routing.default_outbound = "direct".into();
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;

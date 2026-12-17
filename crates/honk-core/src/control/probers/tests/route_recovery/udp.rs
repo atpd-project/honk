@@ -286,12 +286,12 @@ async fn check_recovery(response: Recovery) {
         ..Default::default()
     };
     config.ensure_builtin_nodes();
-    config.global.tcp_check_url.clear();
-    config.global.udp_check_dns = response.targets(dns);
-    config.global.dial_mode = "ip".into();
-    config.global.nfqueue_enable = false;
-    config.global.preconnect_node_count = 0;
-    config.global.udp_warm_node_count = 0;
+    config.global_mut().tcp_check_url.clear();
+    config.global_mut().udp_check_dns = response.targets(dns);
+    config.global_mut().dial_mode = "ip".into();
+    config.global_mut().nfqueue_enable = false;
+    config.global_mut().preconnect_node_count = 0;
+    config.global_mut().udp_warm_node_count = 0;
     config.routing.default_outbound = "main".into();
     config.routing.rules = vec![
         routing_rule("only-a", targets[1]),
@@ -620,14 +620,14 @@ async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
             groups: vec![group],
             ..Default::default()
         };
-        config.global.udp_check_dns = Some(vec!["127.0.0.1:5300".into()]);
+        config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:5300".into()]);
         let alive = Arc::new(AliveDialerSet::new());
         let manager = Arc::new(GroupManager::with_alive_set(
             &config.groups,
             &config.nodes,
             Some(Arc::clone(&alive)),
         ));
-        manager.publish_route_health_with_udp(config.global.udp_check_dns.as_deref());
+        manager.publish_route_health_with_udp(config.global().udp_check_dns.as_deref());
         let failure = NodeFailure(anyhow::anyhow!("invalid native response record"));
         for _ in 0..STRIKES {
             let (target, token) = capture_in_flight(&manager);

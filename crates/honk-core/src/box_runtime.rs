@@ -199,12 +199,16 @@ impl Lifecycle for InboundComponent {
                 Ok(())
             }
             StartStage::Start => {
-                if !self.inbounds.is_empty() {
-                    let srv = honk_inbound::InboundServer::start(
-                        &self.inbounds,
-                        Arc::clone(&self.router),
-                    )
-                    .await?;
+                let userspace: Vec<_> = self
+                    .inbounds
+                    .iter()
+                    .filter(|c| c.kind != honk_config::inbound::InboundType::Ebpf)
+                    .cloned()
+                    .collect();
+                if !userspace.is_empty() {
+                    let srv =
+                        honk_inbound::InboundServer::start(&userspace, Arc::clone(&self.router))
+                            .await?;
                     *self.server.lock() = Some(srv);
                 }
                 Ok(())

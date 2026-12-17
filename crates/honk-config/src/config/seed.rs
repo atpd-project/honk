@@ -699,6 +699,8 @@ impl<'de> Visitor<'de> for ServicesSeed {
                     if let Some(obj) = item.as_object_mut() {
                         obj.remove("type");
                         obj.remove("tag");
+                        normalize_api_listen(obj)
+                            .map_err(|e| A::Error::custom(format!("invalid api service: {e}")))?;
                     }
                     let explicit_enabled = item.get("enabled").is_some();
                     let mut api = crate::experimental::NativeApiConfig::deserialize(item)
@@ -750,6 +752,55 @@ impl<'de> Visitor<'de> for ServicesSeed {
         }
         Ok((native_api, mcp_service, system_services))
     }
+}
+
+/// Accept the sing-box `listen` + `listen_port` split form in a
+/// `services` api entry and normalize it to the combined `ip:port`
+/// string `NativeApiConfig` stores, mirroring inbound `resolve_listen`.
+fn normalize_api_listen(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let Some(raw_port) = obj.remove("listen_port") else {
+        return Ok(());
+    };
+    let port = raw_port
+        .as_u64()
+        .filter(|port| (1..=65535).contains(port))
+        .ok_or_else(|| "listen_port must be an integer in 1..=65535".to_owned())?
+        as u16;
+    match obj.get("listen") {
+        None => {
+            obj.insert(
+                "listen".to_owned(),
+                serde_json::Value::String(format!("127.0.0.1:{port}")),
+            );
+        }
+        Some(serde_json::Value::String(listen)) => {
+            let listen = listen.trim();
+            if listen.is_empty() {
+                obj.insert(
+                    "listen".to_owned(),
+                    serde_json::Value::String(format!("127.0.0.1:{port}")),
+                );
+            } else if let Ok(addr) = listen.parse::<std::net::SocketAddr>() {
+                if addr.port() != port {
+                    return Err(format!(
+                        "listen port {} conflicts with listen_port {port}",
+                        addr.port()
+                    ));
+                }
+            } else {
+                let merged = if listen.contains(':') && !listen.starts_with('[') {
+                    format!("[{listen}]:{port}")
+                } else {
+                    format!("{listen}:{port}")
+                };
+                obj.insert("listen".to_owned(), serde_json::Value::String(merged));
+            }
+        }
+        Some(_) => return Err("listen must be a string".to_owned()),
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for Config {

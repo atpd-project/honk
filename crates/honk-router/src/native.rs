@@ -318,6 +318,9 @@ pub fn missing_input(predicate: &CompiledPredicate) -> &'static str {
         CompiledPredicate::Inbound(_) => "inbound",
         CompiledPredicate::InboundType(_) => "inbound_type",
         CompiledPredicate::AuthUser(_) => "auth_user",
+        CompiledPredicate::UserId(_) => "user_id",
+        CompiledPredicate::AndroidUser(_) => "android_user",
+        CompiledPredicate::PackageName(_) => "package_name",
         CompiledPredicate::RuleSet { .. } => "rule_set",
     }
 }

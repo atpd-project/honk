@@ -64,6 +64,10 @@ impl UserspaceClashApiComponent {
 
 #[async_trait]
 impl Lifecycle for UserspaceClashApiComponent {
+    fn name(&self) -> &str {
+        "userspace-clash-api"
+    }
+
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
         if stage != StartStage::PostStart {
             return Ok(());
@@ -75,7 +79,7 @@ impl Lifecycle for UserspaceClashApiComponent {
             )
         })?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        self.userspace.connection_tracker().enable_api();
+        self.userspace.connection_tracker().enable();
         let state = Arc::new(ApiState {
             userspace: Arc::clone(&self.userspace),
             secret: self.secret.clone(),

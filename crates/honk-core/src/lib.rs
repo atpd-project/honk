@@ -61,6 +61,8 @@ pub mod marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
+pub(crate) mod native_bridge;
+#[cfg(all(unix, feature = "native-api"))]
 pub use service::api as native_api;
 #[cfg(all(unix, feature = "ebpf"))]
 pub(crate) mod netlink;

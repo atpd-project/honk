@@ -488,6 +488,21 @@ pub async fn run_with_clash_api(
     cli: Cli,
     #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
 ) -> anyhow::Result<()> {
+    run_with_apis(
+        cli,
+        #[cfg(feature = "clash-api")]
+        clash_api_factory,
+        #[cfg(feature = "native-api")]
+        Some(Box::new(native_api::GatewayNativeApiBridge::new())),
+    )
+    .await
+}
+
+pub(crate) async fn run_with_apis(
+    cli: Cli,
+    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
+    #[cfg(feature = "native-api")] native_api_bridge: Option<Box<dyn native_bridge::NativeApiBridge>>,
+) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
     #[cfg(feature = "native-api")]
@@ -513,21 +528,19 @@ pub async fn run_with_clash_api(
             Some(&cli.data_dir),
         )
     });
-    #[cfg(feature = "native-api")]
-    let mut database = None;
     let startup = (|| -> anyhow::Result<_> {
         #[cfg(feature = "native-api")]
         let mut config = if cli.store == ConfigStore::Db {
             // DbStore needs an absolute, lexically normal entry; a missing -c
             // is fine once the db holds a revision.
+            let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("--store db requires a registered native-api bridge")
+            })?;
             let entry =
                 std::fs::canonicalize(&cli.config).or_else(|_| std::path::absolute(&cli.config))?;
-            let startup =
-                native_api::store::DatabaseStartup::open(&entry, &cli.data_dir, &mut diagnostics)?;
-            native_sources = Some(startup.sources.clone());
-            let config = startup.config.clone();
-            database = Some(startup);
-            config
+            let startup = bridge.open_db(&entry, &cli.data_dir, &mut diagnostics)?;
+            native_sources = Some(startup.sources);
+            startup.config
         } else {
             let (config, sources) = load_operator_config_captured(&cli.config, &mut diagnostics)?;
             anyhow::ensure!(
@@ -640,12 +653,17 @@ pub async fn run_with_clash_api(
     #[cfg(feature = "clash-api")]
     let (clash_log_layer, clash_log_handle) = clash_log::layer();
     #[cfg(feature = "native-api")]
-    let (native_log_layer, native_log_binding) = native_api::logs::tracing_layer();
+    let native_log_layer = native_api_bridge
+        .as_deref()
+        .map(|bridge| bridge.tracing_layer());
 
     use tracing_subscriber::prelude::*;
     let (console_filter, console_level) =
         tracing_subscriber::reload::Layer::new(env_filter.clone());
-    let registry = tracing_subscriber::registry()
+    let registry = tracing_subscriber::registry();
+    #[cfg(feature = "native-api")]
+    let registry = registry.with(native_log_layer);
+    let registry = registry
         .with(console_log_layer(
             cli.disable_timestamp,
             console_ansi(
@@ -658,12 +676,10 @@ pub async fn run_with_clash_api(
         .with(log_file_layer);
     #[cfg(feature = "clash-api")]
     let registry = registry.with(clash_log_layer);
-    #[cfg(feature = "native-api")]
-    let registry = registry.with(native_log_layer);
     registry.init();
     #[cfg(feature = "native-api")]
     let engine_level = {
-        let mut engine = native_api::logs::EngineLevel::default();
+        let mut engine = native_bridge::EngineLevel::default();
         engine.push(console_level, env_filter.clone());
         if let Some(level) = log_file_level {
             engine.push(level, env_filter);
@@ -1074,11 +1090,14 @@ pub async fn run_with_clash_api(
             .record_nfqueue_unavailable();
     }
     #[cfg(feature = "native-api")]
-    let native_observation = if native_enabled {
-        Some(native_api::observation::NativeObservation::attach(&mut control_plane).await)
-    } else {
-        None
-    };
+    if native_enabled {
+        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "experimental.native_api.enabled is true, but no native-api bridge was registered"
+            )
+        })?;
+        bridge.attach_observation(&mut control_plane).await;
+    }
     control_plane
         .install_startup_diagnostics(startup_diagnostics)
         .await;
@@ -1322,27 +1341,21 @@ pub async fn run_with_clash_api(
     }
 
     #[cfg(feature = "native-api")]
-    let mut native = match native_observation {
-        Some(observation) => {
-            match native_api::NativeRuntime::start(
-                &mut control_plane,
-                observation,
-                started_at,
-                started,
-                engine_level,
-                &native_log_binding,
+    let native_started = if native_enabled {
+        let bridge = native_api_bridge.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "experimental.native_api.enabled is true, but no native-api bridge was registered"
             )
+        })?;
+        if let Err(error) = bridge
+            .start_listener(&mut control_plane, started_at, started, engine_level)
             .await
-            {
-                Ok(native) => Some(native),
-                Err(error) => {
-                    return Err(
-                        abort_startup(&mut control_plane, subscription_supervisor, error).await,
-                    );
-                }
-            }
+        {
+            return Err(abort_startup(&mut control_plane, subscription_supervisor, error).await);
         }
-        None => None,
+        true
+    } else {
+        false
     };
 
     #[cfg(not(feature = "clash-api"))]
@@ -1447,20 +1460,23 @@ pub async fn run_with_clash_api(
     control_plane.attach_subscriptions(subscription_supervisor.handle());
     let reload_subscription_supervisor = subscription_supervisor.handle();
     #[cfg(feature = "native-api")]
-    let native_configuration = match native.as_mut() {
-        Some(native) => Some(
-            native
-                .start_configuration(
-                    &mut control_plane,
-                    database.take(),
-                    native_sources,
-                    &cli.config,
-                    cmd_tx.clone(),
-                    reload_subscription_supervisor.clone(),
-                )
-                .await,
-        ),
-        None => None,
+    let native_configuration = if native_started {
+        match native_api_bridge.as_deref() {
+            Some(bridge) => Some(
+                bridge
+                    .start_configuration(
+                        &mut control_plane,
+                        native_sources,
+                        &cli.config,
+                        cmd_tx.clone(),
+                        reload_subscription_supervisor.clone(),
+                    )
+                    .await,
+            ),
+            None => None,
+        }
+    } else {
+        None
     };
 
     // SIGHUP handler: reload configuration from disk and push it to the
@@ -1571,7 +1587,11 @@ pub async fn run_with_clash_api(
     }
     let control_result = control_plane.run().await;
     #[cfg(feature = "native-api")]
-    native_api::NativeRuntime::shutdown(native, &control_plane, control_result.is_err()).await;
+    if let Some(bridge) = native_api_bridge.as_deref() {
+        bridge.shutdown(&control_plane, control_result.is_err()).await;
+    } else if control_result.is_err() {
+        control_plane.publish_phase(control::EnginePhase::Failed);
+    }
 
     // Signal systemd that we're stopping (Type=notify)
     #[cfg(target_os = "linux")]

@@ -186,3 +186,116 @@ fn remove_stale_temporaries(sources: Option<&SourceUpdate>, config_path: &Path) 
         }
     }
 }
+
+/// Default Unix gateway implementation of [`crate::native_bridge::NativeApiBridge`].
+#[derive(Default)]
+pub struct GatewayNativeApiBridge {
+    database: parking_lot::Mutex<Option<DatabaseStartup>>,
+    log_binding: parking_lot::Mutex<Option<LogBinding>>,
+    observation: parking_lot::Mutex<Option<Arc<NativeObservation>>>,
+    runtime: tokio::sync::Mutex<Option<NativeRuntime>>,
+}
+
+impl GatewayNativeApiBridge {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
+    fn open_db(
+        &self,
+        entry: &Path,
+        data_dir: &Path,
+        diagnostics: &mut Vec<honk_config::diagnostic::DetailedDiagnostic>,
+    ) -> anyhow::Result<crate::native_bridge::NativeDbStartup> {
+        let startup = DatabaseStartup::open(entry, data_dir, diagnostics)?;
+        let result = crate::native_bridge::NativeDbStartup {
+            config: startup.config.clone(),
+            sources: startup.sources.clone(),
+        };
+        *self.database.lock() = Some(startup);
+        Ok(result)
+    }
+
+    fn tracing_layer(
+        &self,
+    ) -> Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync> {
+        use tracing_subscriber::Layer as _;
+        let (layer, binding) = super::logs::tracing_layer();
+        *self.log_binding.lock() = Some(binding);
+        layer.boxed()
+    }
+
+    async fn attach_observation(&self, control_plane: &mut ControlPlane) {
+        let obs = NativeObservation::attach(control_plane).await;
+        *self.observation.lock() = Some(obs);
+    }
+
+    async fn start_listener(
+        &self,
+        control_plane: &mut ControlPlane,
+        started_at: SystemTime,
+        started: Instant,
+        engine_level: EngineLevel,
+    ) -> anyhow::Result<()> {
+        let observation =
+            self.observation.lock().take().ok_or_else(|| {
+                anyhow::anyhow!("native observation was not attached before start")
+            })?;
+        let log_binding =
+            self.log_binding.lock().clone().ok_or_else(|| {
+                anyhow::anyhow!("native log layer was not initialized before start")
+            })?;
+        let runtime = NativeRuntime::start(
+            control_plane,
+            observation,
+            started_at,
+            started,
+            engine_level,
+            &log_binding,
+        )
+        .await?;
+        *self.runtime.lock().await = Some(runtime);
+        Ok(())
+    }
+
+    async fn start_configuration(
+        &self,
+        control_plane: &mut ControlPlane,
+        sources: Option<SourceUpdate>,
+        config_path: &Path,
+        commands: mpsc::Sender<ControlCommand>,
+        subscriptions: SubscriptionSupervisorHandle,
+    ) -> crate::native_bridge::NativeSighupHandle {
+        let database = self.database.lock().take();
+        let mut guard = self.runtime.lock().await;
+        let service = if let Some(runtime) = guard.as_mut() {
+            Some(
+                runtime
+                    .start_configuration(
+                        control_plane,
+                        database,
+                        sources,
+                        config_path,
+                        commands,
+                        subscriptions,
+                    )
+                    .await,
+            )
+        } else {
+            None
+        };
+        drop(guard);
+        crate::native_bridge::NativeSighupHandle::new(move || match &service {
+            Some(service) => service.request_sighup(),
+            None => Err(()),
+        })
+    }
+
+    async fn shutdown(&self, control_plane: &ControlPlane, failed: bool) {
+        let runtime = self.runtime.lock().await.take();
+        NativeRuntime::shutdown(runtime, control_plane, failed).await;
+    }
+}

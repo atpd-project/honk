@@ -35,6 +35,7 @@ mod types;
 mod ui;
 
 pub use server::NativeServer;
+pub(crate) use startup::GatewayNativeApiBridge;
 pub(crate) use startup::NativeRuntime;
 pub use types::{ApiError, ErrorCode};
 

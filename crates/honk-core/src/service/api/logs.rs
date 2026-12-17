@@ -18,11 +18,10 @@ use tracing::{
     field::{Field, Visit},
 };
 use tracing_subscriber::{
-    EnvFilter, Layer,
+    Layer,
     filter::LevelFilter,
     layer::{Context, Filter},
     registry::LookupSpan,
-    reload,
 };
 
 use super::{
@@ -258,47 +257,7 @@ fn level_number(level: &str) -> Option<u8> {
     }
 }
 
-type Reload = Box<dyn Fn(Option<&str>) + Send + Sync>;
-
-/// The console and file filters, which a runtime `log.level` replaces until
-/// the next activation restores the startup filters, `RUST_LOG` included.
-#[derive(Default)]
-pub(crate) struct EngineLevel {
-    reloads: Vec<Reload>,
-    current: parking_lot::Mutex<Option<String>>,
-}
-
-impl EngineLevel {
-    pub(crate) fn push<S: 'static>(
-        &mut self,
-        handle: reload::Handle<EnvFilter, S>,
-        startup: EnvFilter,
-    ) {
-        let warned = AtomicBool::new(false);
-        self.reloads.push(Box::new(move |level| {
-            let filter = level.map_or_else(
-                || startup.clone(),
-                |level| EnvFilter::new(format!("{level},{}", crate::QUIET_LOG_TARGETS)),
-            );
-            if let Err(error) = handle.reload(filter)
-                && !warned.swap(true, Ordering::Relaxed)
-            {
-                tracing::warn!(%error, "runtime log.level could not replace a console or file log filter");
-            }
-        }));
-    }
-
-    fn set(&self, level: Option<&str>) {
-        let mut current = self.current.lock();
-        if current.as_deref() == level {
-            return;
-        }
-        *current = level.map(str::to_owned);
-        for reload in &self.reloads {
-            reload(level);
-        }
-    }
-}
+pub(crate) use crate::native_bridge::EngineLevel;
 
 #[derive(Clone)]
 pub(crate) struct LogBinding(Arc<RwLock<Weak<LogStore>>>);

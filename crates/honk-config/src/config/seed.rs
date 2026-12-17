@@ -184,7 +184,11 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     default_interface = routing.default_interface.clone();
                     config.routing = routing;
                 }
-                Field::Dns => config.dns = map.next_value()?,
+                Field::Dns => {
+                    let mut dns: crate::dns::DnsConfig = map.next_value()?;
+                    dns.normalize();
+                    config.dns = dns;
+                }
                 Field::Services => {
                     let (api, sys_services) = map.next_value_seed(ServicesSeed {
                         diagnostics: self.diagnostics,
@@ -242,7 +246,8 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         record_dropped_action_only_rules(&routing, self.diagnostics, &self.source);
         let auto_detect_interface = routing.auto_detect_interface;
         let default_interface = routing.default_interface.clone();
-        let dns = seq.next_element()?.unwrap_or_default();
+        let mut dns: crate::dns::DnsConfig = seq.next_element()?.unwrap_or_default();
+        dns.normalize();
         let subscriptions: Vec<crate::subscription::Subscription> =
             seq.next_element()?.unwrap_or_default();
         let experimental: crate::experimental::ExperimentalConfig =

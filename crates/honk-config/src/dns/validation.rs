@@ -11,7 +11,8 @@ impl DnsConfig {
         &self,
         source: &SourceRef,
     ) -> Result<(), DetailedConfigError> {
-        if let Some(fakeip) = &self.fakeip {
+        let fakeip = self.fakeip();
+        if let Some(fakeip) = fakeip {
             if fakeip.inet4_range.is_none() && fakeip.inet6_range.is_none() {
                 return Err(DetailedConfigError::new(
                     ErrorCategory::Validation,
@@ -40,12 +41,9 @@ impl DnsConfig {
                 ));
             }
         }
-        for (index, upstream) in self.upstream.iter().enumerate() {
-            if self
-                .fakeip
-                .as_ref()
-                .is_some_and(|fp| fp.tag == upstream.name)
-            {
+        let upstreams = self.upstreams();
+        for (index, upstream) in upstreams.iter().enumerate() {
+            if fakeip.is_some_and(|fp| fp.tag == upstream.name) {
                 let mut error = DetailedConfigError::new(
                     ErrorCategory::Validation,
                     "duplicate-dns-upstream",
@@ -136,7 +134,7 @@ impl DnsConfig {
                         error.diagnostic.entry_index = Some(index + 1);
                         return Err(error);
                     }
-                    if !self.upstream.iter().any(|u| u.name == member) {
+                    if !upstreams.iter().any(|u| u.name == member) {
                         let mut error = DetailedConfigError::new(
                             ErrorCategory::Validation,
                             "unknown-dns-upstream",
@@ -162,7 +160,11 @@ impl DnsConfig {
         index: Option<usize>,
         setting: impl FnOnce() -> SettingPath,
     ) -> Result<(), DetailedConfigError> {
-        if self.upstream.iter().any(|upstream| upstream.name == target) {
+        if self
+            .upstreams()
+            .iter()
+            .any(|upstream| upstream.name == target)
+        {
             return Ok(());
         }
         let mut error = DetailedConfigError::new(
@@ -195,7 +197,7 @@ impl DnsConfig {
                                     .field("action")
                             })?;
                         }
-                        DnsRequestAction::FakeIp if self.fakeip.is_none() => {
+                        DnsRequestAction::FakeIp if self.fakeip().is_none() => {
                             let mut error = DetailedConfigError::new(
                                 ErrorCategory::Validation,
                                 "unknown-dns-upstream",
@@ -223,7 +225,7 @@ impl DnsConfig {
                                 .field("fallback")
                         })?;
                     }
-                    DnsRequestAction::FakeIp if self.fakeip.is_none() => {
+                    DnsRequestAction::FakeIp if self.fakeip().is_none() => {
                         return Err(DetailedConfigError::new(
                             ErrorCategory::Validation,
                             "unknown-dns-upstream",
@@ -329,7 +331,7 @@ impl DnsConfig {
                 match &rule.action {
                     // Every declaration counts: the runtime keeps the last one.
                     DnsRequestAction::Upstream(name) => {
-                        self.upstream
+                        self.upstreams()
                             .iter()
                             .any(|upstream| {
                                 upstream.name == *name

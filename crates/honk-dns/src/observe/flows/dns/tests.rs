@@ -45,17 +45,15 @@ async fn fixture() -> (
             socket.send_to(&response, peer).await.unwrap();
         }
     });
-    let mut config = DnsConfig {
-        upstream: vec![DnsUpstream {
-            name: "loopback".into(),
-            address: address.to_string(),
-            protocol: DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }],
+    let mut config = DnsConfig::default();
+    config.set_upstreams(vec![DnsUpstream {
+        name: "loopback".into(),
+        address: address.to_string(),
+        protocol: DnsProtocol::Udp,
+        tls_server_name: None,
+        outbound: None,
         ..Default::default()
-    };
+    }]);
     config.routing.request.rules = vec![
         DnsRequestRule {
             conditions: vec![DnsCond::Qtype {
@@ -74,7 +72,7 @@ async fn fixture() -> (
     ];
     config.routing.request.fallback = DnsRequestAction::Upstream("loopback".into());
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(DnsForwarder::new(
         pool,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
@@ -657,21 +655,19 @@ async fn tcp_wire_retry_keeps_distinct_lookup_ids_and_physical_parentage() {
             }
             (first_query, second_query)
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "retry".into(),
-                address: address.to_string(),
-                protocol: DnsProtocol::Tcp,
-                tls_server_name: None,
-                outbound: None,
-                ..Default::default()
-            }],
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "retry".into(),
+            address: address.to_string(),
+            protocol: DnsProtocol::Tcp,
+            tls_server_name: None,
+            outbound: None,
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("retry".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let pool = Arc::new(
-            UpstreamPool::new(&config.upstream, Arc::clone(&router))
+            UpstreamPool::new(&config.upstreams(), Arc::clone(&router))
                 .unwrap()
                 .with_timeouts(Duration::from_secs(2), Duration::from_secs(2)),
         );
@@ -876,32 +872,30 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             );
             manager
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "wire".into(),
-                address: if proxied {
-                    "192.0.2.53:53".into()
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "wire".into(),
+            address: if proxied {
+                "192.0.2.53:53".into()
+            } else {
+                address.to_string()
+            },
+            protocol: DnsProtocol::Tcp,
+            tls_server_name: None,
+            outbound: proxied.then(|| {
+                if collapsed {
+                    group_name.to_owned()
                 } else {
-                    address.to_string()
-                },
-                protocol: DnsProtocol::Tcp,
-                tls_server_name: None,
-                outbound: proxied.then(|| {
-                    if collapsed {
-                        group_name.to_owned()
-                    } else {
-                        node.name.clone()
-                    }
-                }),
-                ..Default::default()
-            }],
+                    node.name.clone()
+                }
+            }),
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("wire".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let pool = Arc::new(
             UpstreamPool::new_with_proxy(
-                &config.upstream,
+                &config.upstreams(),
                 Arc::clone(&router),
                 Some(Arc::new(
                     honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
@@ -1070,20 +1064,18 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
             stream.write_u16(answer.len() as u16).await.unwrap();
             stream.write_all(&answer).await.unwrap();
         });
-        let mut config = DnsConfig {
-            upstream: vec![DnsUpstream {
-                name: "truncated".into(),
-                address: address.to_string(),
-                protocol: DnsProtocol::Udp,
-                tls_server_name: None,
-                outbound: None,
-                ..Default::default()
-            }],
+        let mut config = DnsConfig::default();
+        config.set_upstreams(vec![DnsUpstream {
+            name: "truncated".into(),
+            address: address.to_string(),
+            protocol: DnsProtocol::Udp,
+            tls_server_name: None,
+            outbound: None,
             ..Default::default()
-        };
+        }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("truncated".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-        let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+        let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
             Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),

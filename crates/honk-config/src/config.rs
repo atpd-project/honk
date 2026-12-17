@@ -1981,7 +1981,7 @@ impl Config {
                 }
             }
         }
-        for (index, upstream) in self.dns.upstream.iter().enumerate() {
+        for (index, upstream) in self.dns.upstreams().iter().enumerate() {
             if upstream.protocol == DnsProtocol::Tailscale
                 && !self.tailscales().any(|ts| ts.name == upstream.address)
             {
@@ -2091,8 +2091,8 @@ impl Config {
                 .is_ok();
             let exists = !server.is_empty()
                 && (is_direct_addr
-                    || self.dns.upstream.iter().any(|u| u.name == server)
-                    || self.dns.fakeip.as_ref().is_some_and(|f| f.tag == server));
+                    || self.dns.upstreams().iter().any(|u| u.name == server)
+                    || self.dns.fakeip().is_some_and(|f| f.tag == server));
             if !exists {
                 return Err(config_validation_error(
                     source,
@@ -2588,7 +2588,7 @@ impl Config {
                 group_index + 1,
             ));
         }
-        for (upstream_index, upstream) in self.dns.upstream.iter().enumerate() {
+        for (upstream_index, upstream) in self.dns.upstreams().iter().enumerate() {
             if let Some(outbound) = upstream.outbound.as_deref()
                 && !target_exists(outbound)
             {

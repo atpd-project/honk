@@ -23,15 +23,7 @@ fn rcode(wire: &[u8]) -> u8 {
 
 #[tokio::test]
 async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
-    let dns_cfg = DnsConfig {
-        upstream: vec![DnsUpstream {
-            name: "ts".into(),
-            protocol: DnsProtocol::Tailscale,
-            address: "ts-home".into(),
-            outbound: None,
-            tls_server_name: None,
-            ..Default::default()
-        }],
+    let mut dns_cfg = DnsConfig {
         routing: DnsRouting {
             request: DnsRequestRouting {
                 rules: vec![],
@@ -41,9 +33,17 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
         },
         ..Default::default()
     };
+    dns_cfg.set_upstreams(vec![DnsUpstream {
+        name: "ts".into(),
+        protocol: DnsProtocol::Tailscale,
+        address: "ts-home".into(),
+        outbound: None,
+        tls_server_name: None,
+        ..Default::default()
+    }]);
 
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&dns_cfg).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&dns_cfg.upstream, dns_router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&dns_cfg.upstreams(), dns_router.clone()).unwrap());
 
     let identity = NodeIdentity::generate();
     let transport = Arc::new(MarkedDirectTransport::new(0, None));

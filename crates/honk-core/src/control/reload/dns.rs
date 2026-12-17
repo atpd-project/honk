@@ -98,9 +98,10 @@ impl ControlPlane {
         Arc<crate::dns::forwarder::DnsForwarder>,
         Arc<crate::dns::upstream_pool::UpstreamPool>,
     )> {
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router.clone(),
                 Some(self.proxy_registry.clone()),
                 config.nodes_vec(),
@@ -126,7 +127,7 @@ impl ControlPlane {
         if let Some(manager) = self.tailscale_manager() {
             dns_upstream_pool.sync_tailscale_handles(|host| manager.get(host));
         }
-        let fakeip_store = match &config.dns.fakeip {
+        let fakeip_store = match config.dns.fakeip() {
             Some(fakeip_cfg) => {
                 let current_store = self.dns_resolver.forwarder().fakeip_store();
                 match current_store {
@@ -199,7 +200,7 @@ mod tests {
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());
         let initial_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new(
-                &config.dns.upstream,
+                &config.dns.upstreams(),
                 Arc::clone(&dns_router),
             )
             .unwrap(),
@@ -280,19 +281,21 @@ mod tests {
             }
         });
         let mut config = Config::default();
-        config.dns.upstream = vec![honk_config::dns::DnsUpstream {
-            name: "default".into(),
-            address: address.to_string(),
-            protocol: honk_config::types::DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }];
+        config
+            .dns
+            .set_upstreams(vec![honk_config::dns::DnsUpstream {
+                name: "default".into(),
+                address: address.to_string(),
+                protocol: honk_config::types::DnsProtocol::Udp,
+                tls_server_name: None,
+                outbound: None,
+                ..Default::default()
+            }]);
         let dns_router =
             Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config.dns).unwrap());
         let budget = DnsSocketBudget::new(1);
         let initial_pool = Arc::new(
-            UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router))
+            UpstreamPool::new(&config.dns.upstreams(), Arc::clone(&dns_router))
                 .unwrap()
                 .with_socket_budget(budget.clone()),
         );

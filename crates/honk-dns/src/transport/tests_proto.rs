@@ -1170,14 +1170,12 @@ async fn resolver_uses_forwarder_stack() {
         anyhow::Ok(qtypes)
     });
 
-    let mut cfg = honk_config::dns::DnsConfig {
-        upstream: vec![make_upstream(
-            "default",
-            &addr.to_string(),
-            DnsProtocol::Udp,
-        )],
-        ..Default::default()
-    };
+    let mut cfg = honk_config::dns::DnsConfig::default();
+    cfg.set_upstreams(vec![make_upstream(
+        "default",
+        &addr.to_string(),
+        DnsProtocol::Udp,
+    )]);
     cfg.routing.fallback = "default".into();
     let resolver = DnsResolver::new(&cfg).unwrap();
     let r = resolver.resolve("example.com").await.unwrap();

@@ -313,14 +313,16 @@ async fn root_query_replays_lists_and_invalidates_only_root() {
     });
     let mut config = honk_config::Config::default();
     config.dns.cache.ttl = 0;
-    config.dns.upstream = vec![honk_config::dns::DnsUpstream {
-        name: "default".into(),
-        address: address.to_string(),
-        protocol: honk_config::types::DnsProtocol::Udp,
-        tls_server_name: None,
-        outbound: None,
-        ..Default::default()
-    }];
+    config
+        .dns
+        .set_upstreams(vec![honk_config::dns::DnsUpstream {
+            name: "default".into(),
+            address: address.to_string(),
+            protocol: honk_config::types::DnsProtocol::Udp,
+            tls_server_name: None,
+            outbound: None,
+            ..Default::default()
+        }]);
     let state = dns_state(config).await;
     let id = RequestId("root-dns".into());
     for name in ["", "..", "ordinary..example"] {
@@ -519,14 +521,16 @@ async fn query_cache_and_log_mask_listener_secrets_but_keep_identity() {
     config.experimental.native_api.record_dns_log = true;
     config.dns.routing.request.fallback =
         honk_config::dns::DnsRequestAction::Upstream(SECRET.into());
-    config.dns.upstream = vec![honk_config::dns::DnsUpstream {
-        name: SECRET.into(),
-        address: address.to_string(),
-        protocol: honk_config::types::DnsProtocol::Udp,
-        tls_server_name: None,
-        outbound: None,
-        ..Default::default()
-    }];
+    config
+        .dns
+        .set_upstreams(vec![honk_config::dns::DnsUpstream {
+            name: SECRET.into(),
+            address: address.to_string(),
+            protocol: honk_config::types::DnsProtocol::Udp,
+            tls_server_name: None,
+            outbound: None,
+            ..Default::default()
+        }]);
     let state = dns_state(config).await;
     let id = RequestId("secret-dns".into());
 

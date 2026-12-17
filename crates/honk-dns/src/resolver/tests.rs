@@ -107,8 +107,9 @@ pub(super) fn resolver_with_config(
 #[test]
 fn dns_config_default_has_one_upstream() {
     let config = DnsConfig::default();
-    assert_eq!(config.upstream.len(), 1);
-    assert_eq!(config.upstream[0].address, "223.5.5.5:53");
+    let upstreams = config.upstreams();
+    assert_eq!(upstreams.len(), 1);
+    assert_eq!(upstreams[0].address, "223.5.5.5:53");
 }
 
 #[test]
@@ -215,17 +216,15 @@ async fn resolver_new_wires_configured_stale_reply_ttl() {
         std::future::pending::<()>().await;
     });
 
-    let mut config = DnsConfig {
-        upstream: vec![DnsUpstream {
-            name: "default".into(),
-            address: address.to_string(),
-            protocol: DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }],
+    let mut config = DnsConfig::default();
+    config.set_upstreams(vec![DnsUpstream {
+        name: "default".into(),
+        address: address.to_string(),
+        protocol: DnsProtocol::Udp,
+        tls_server_name: None,
+        outbound: None,
         ..Default::default()
-    };
+    }]);
     config.cache.enabled = true;
     config.cache.ttl = 0;
     config.cache.stale_reply_ttl = 7;

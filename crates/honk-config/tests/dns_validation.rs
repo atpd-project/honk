@@ -8,8 +8,16 @@ fn legacy_dns_validation_fixture(name: &str) -> Config {
     let value: serde_json::Value = serde_json::from_str(&source).unwrap();
     let dns = value.get("dns").unwrap();
     let mut config = Config::default();
-    config.dns.upstream = serde_json::from_value(dns.get("upstream").cloned().unwrap()).unwrap();
-    config.dns.routing = serde_json::from_value(dns.get("routing").cloned().unwrap()).unwrap();
+    let upstreams: Vec<honk_config::dns::DnsUpstream> =
+        serde_json::from_value(dns.get("upstream").cloned().unwrap()).unwrap();
+    config.dns.set_upstreams(upstreams);
+    let routing = dns.get("routing").unwrap();
+    if let Some(rules) = routing.get("rules") {
+        config.dns.routing.rules = serde_json::from_value(rules.clone()).unwrap();
+    }
+    if let Some(fallback) = routing.get("fallback").and_then(|v| v.as_str()) {
+        config.dns.routing.fallback = fallback.to_owned();
+    }
     config
 }
 
@@ -143,9 +151,9 @@ fn assert_missing_dns_upstream(config: &Config, location: &str, target: &str) {
     assert_eq!(error.diagnostic.code, "unknown-dns-upstream");
     assert_eq!(error.diagnostic.setting.to_string(), location);
     let mut corrected = config.clone();
-    let mut declaration = corrected.dns.upstream[0].clone();
+    let mut declaration = corrected.dns.upstreams()[0].clone();
     declaration.name = target.into();
-    corrected.dns.upstream.push(declaration);
+    corrected.dns.push_upstream(declaration);
     corrected.validate().unwrap();
 }
 
@@ -244,9 +252,9 @@ fn test_validate_rejects_empty_legacy_dns_fallback() {
     let config = dns_validation_fixture("legacy-fallback-empty.json");
     assert_missing_legacy_fallback(&config, "empty-dns-fallback");
     let mut declared_empty = config.clone();
-    let mut upstream = declared_empty.dns.upstream[0].clone();
+    let mut upstream = declared_empty.dns.upstreams()[0].clone();
     upstream.name.clear();
-    declared_empty.dns.upstream.push(upstream);
+    declared_empty.dns.push_upstream(upstream);
     declared_empty.validate().unwrap();
 }
 
@@ -289,9 +297,9 @@ fn test_validate_accepts_legacy_dns_upstream_sentinel_without_rules() {
     let config = dns_validation_fixture("legacy-sentinel-rules.json");
     assert_missing_legacy_fallback(&config, "missing-dns-fallback");
     let mut declared_sentinel = config.clone();
-    let mut upstream = declared_sentinel.dns.upstream[0].clone();
+    let mut upstream = declared_sentinel.dns.upstreams()[0].clone();
     upstream.name = "upstream".into();
-    declared_sentinel.dns.upstream.push(upstream);
+    declared_sentinel.dns.push_upstream(upstream);
     declared_sentinel.validate().unwrap();
 }
 
@@ -315,7 +323,7 @@ fn test_validate_typed_api_legacy_rules_precede_new_request_fallback() {
     let mut config = dns_validation_fixture("dae-lowercase-declaration.dae");
     config.dns.routing.request.rules.clear();
     let legacy = dns_validation_fixture("legacy-exact-case.json");
-    config.dns.upstream = legacy.dns.upstream;
+    config.dns.servers = legacy.dns.servers;
     config.dns.routing.rules = legacy.dns.routing.rules;
     config.dns.routing.fallback = legacy.dns.routing.fallback;
     config.dns.routing.response = legacy.dns.routing.response;
@@ -367,7 +375,7 @@ fn test_validate_resolves_dns_upstream_names_across_values() {
             .validate()
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let dns = &config.dns;
-        assert_eq!(dns.upstream[0].name, name);
+        assert_eq!(dns.upstreams()[0].name, name);
         let upstream = DnsRequestAction::Upstream(name.into());
         assert_eq!(dns.routing.request.rules[0].action, upstream);
         assert_eq!(dns.routing.request.fallback, upstream);
@@ -511,9 +519,10 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
     )
     .unwrap();
     valid.validate_detailed().unwrap();
-    assert_eq!(valid.dns.upstream[0].method, DohMethod::Get);
+    let valid_upstreams = valid.dns.upstreams();
+    assert_eq!(valid_upstreams[0].method, DohMethod::Get);
     assert_eq!(
-        valid.dns.upstream[0]
+        valid_upstreams[0]
             .headers
             .get("user-agent")
             .map(String::as_str),
@@ -537,12 +546,10 @@ fn doh_method_and_headers_validate_and_translate_from_sing_box() {
     )
     .unwrap();
     sb.validate_detailed().unwrap();
-    assert_eq!(sb.dns.upstream[0].method, DohMethod::Get);
+    let sb_upstreams = sb.dns.upstreams();
+    assert_eq!(sb_upstreams[0].method, DohMethod::Get);
     assert_eq!(
-        sb.dns.upstream[0]
-            .headers
-            .get("x-custom")
-            .map(String::as_str),
+        sb_upstreams[0].headers.get("x-custom").map(String::as_str),
         Some("one")
     );
 

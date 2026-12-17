@@ -180,9 +180,10 @@ impl ControlPlane {
             config
         };
         let dns_router = dns_forwarder.routing_snapshot();
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router,
                 Some(Arc::clone(&proxy_registry)),
                 config.nodes_vec(),

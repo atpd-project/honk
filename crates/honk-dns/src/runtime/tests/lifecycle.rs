@@ -16,16 +16,17 @@ fn wire_runtime(
 ) -> (Arc<DnsRuntime>, Arc<UpstreamPool>) {
     let mut config = Config::default();
     config.dns.routing.fallback = "default".to_owned();
-    config.dns.upstream = vec![DnsUpstream {
+    config.dns.set_upstreams(vec![DnsUpstream {
         name: "default".to_owned(),
         address: address.to_string(),
         protocol,
         tls_server_name: None,
         outbound: None,
         ..Default::default()
-    }];
+    }]);
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&config.dns).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router)).unwrap());
+    let upstreams = config.dns.upstreams();
+    let pool = Arc::new(UpstreamPool::new(&upstreams, Arc::clone(&dns_router)).unwrap());
     let forwarder = Arc::new(DnsForwarder::new(Arc::clone(&pool) as _, cache, dns_router));
     let router = Arc::new(Router::new(&[], "direct").unwrap());
     (

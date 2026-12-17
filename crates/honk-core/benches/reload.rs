@@ -116,7 +116,7 @@ impl Fixture {
         let dns_router =
             Arc::new(DnsRouter::new_from_dns_config(&config.dns).expect("benchmark DNS router"));
         let upstream_pool = Arc::new(
-            UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router))
+            UpstreamPool::new(&config.dns.upstreams(), Arc::clone(&dns_router))
                 .expect("benchmark upstream pool"),
         );
         let forwarder = Arc::new(

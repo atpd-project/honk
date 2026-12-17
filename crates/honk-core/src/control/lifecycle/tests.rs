@@ -91,8 +91,10 @@ impl Fixture {
         let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global().tproxy_port));
         let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
         config.dns.bind = format!("tcp://{dns}");
-        config.dns.upstream[0].address = "127.0.0.1:9".into();
-        config.dns.upstream[0].outbound = Some("direct".into());
+        let mut upstreams = config.dns.upstreams();
+        upstreams[0].address = "127.0.0.1:9".into();
+        upstreams[0].outbound = Some("direct".into());
+        config.dns.set_upstreams(upstreams);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config, peer.local_addr()?);
@@ -118,7 +120,7 @@ impl Fixture {
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
             crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &config.dns.upstreams(),
                 dns_router.clone(),
                 Some(proxy.clone()),
                 config.nodes_vec(),

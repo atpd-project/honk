@@ -82,8 +82,9 @@ fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForw
         &honk_router::builtin_clash_modes(),
         &geo_sources,
     )?);
+    let upstreams = config.upstreams();
     let pool = Arc::new(
-        UpstreamPool::new(&config.upstream, Arc::clone(&router))?
+        UpstreamPool::new(&upstreams, Arc::clone(&router))?
             .with_client_subnet(config.effective_client_subnet()?),
     );
     Ok(Arc::new(
@@ -92,7 +93,7 @@ fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForw
             .with_cache_enabled(config.cache.enabled)
             .with_cache_ttl(config.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.cache.stale_reply_ttl)
-            .with_fakeip_config(config.fakeip.as_ref(), None)
+            .with_fakeip_config(config.fakeip(), None)
             .with_policy_from_config(config)?,
     ))
 }

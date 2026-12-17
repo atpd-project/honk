@@ -52,8 +52,9 @@ fn sing_box_release_default_config_parses_and_validates() {
     config
         .validate()
         .expect("sing-box release config must validate");
-    assert_eq!(config.dns.upstream.len(), 1);
-    assert_eq!(config.dns.upstream[0].name, "google");
+    let upstreams = config.dns.upstreams();
+    assert_eq!(upstreams.len(), 1);
+    assert_eq!(upstreams[0].name, "google");
     assert_eq!(config.inbounds.len(), 1);
 }
 

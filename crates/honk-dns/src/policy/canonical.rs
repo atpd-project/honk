@@ -121,8 +121,9 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
     } else {
         FORMAT_VERSION
     });
-    writer.len(config.upstream.len())?;
-    for upstream in &config.upstream {
+    let upstreams = config.upstreams();
+    writer.len(upstreams.len())?;
+    for upstream in &upstreams {
         writer.string(&exact(&upstream.name, "upstream name")?)?;
         writer.byte(protocol(upstream.protocol));
         let endpoint = DnsEndpoint::parse(
@@ -185,14 +186,13 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
             writer.byte(octet);
         }
     }
-    if config
-        .upstream
+    if upstreams
         .iter()
         .any(|upstream| upstream.method != DohMethod::Post || !upstream.headers.is_empty())
     {
         writer.byte(1);
-        writer.len(config.upstream.len())?;
-        for upstream in &config.upstream {
+        writer.len(upstreams.len())?;
+        for upstream in &upstreams {
             writer.byte(match upstream.method {
                 DohMethod::Post => 0,
                 DohMethod::Get => 1,
@@ -204,7 +204,7 @@ pub(super) fn encode(config: &DnsConfig) -> Result<Vec<u8>, PolicyError> {
             }
         }
     }
-    if let Some(fakeip) = &config.fakeip {
+    if let Some(fakeip) = config.fakeip() {
         writer.byte(1);
         writer.string(&fakeip.tag)?;
         writer.string(

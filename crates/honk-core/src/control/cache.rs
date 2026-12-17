@@ -185,7 +185,7 @@ impl ControlPlane {
         }) {
             warn!(%error, "state db startup prune failed");
         }
-        if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip.clone() {
+        if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip().cloned() {
             let store = crate::dns::fakeip::FakeIpStore::open(
                 fakeip_cfg,
                 Some(Arc::clone(&db) as Arc<dyn honk_adapter::DnsCacheStore>),

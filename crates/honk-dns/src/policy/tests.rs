@@ -1,16 +1,24 @@
 use crate::routing::{DnsRequestDecision, DnsRouter};
 use honk_config::dns::{
     DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsRequestRule, DnsResponseAction,
-    DnsResponseRule,
+    DnsResponseRule, DnsUpstream,
 };
 use honk_config::types::DnsProtocol;
 
 use super::*;
 
+fn modify_first_upstream(config: &mut DnsConfig, f: impl FnOnce(&mut DnsUpstream)) {
+    let mut upstreams = config.upstreams();
+    f(&mut upstreams[0]);
+    config.set_upstreams(upstreams);
+}
+
 fn representative_config() -> DnsConfig {
     let mut config = DnsConfig::default();
-    config.upstream[0].address = "DNS.Google".into();
-    config.upstream[0].tls_server_name = Some("DNS.Google.".into());
+    modify_first_upstream(&mut config, |u| {
+        u.address = "DNS.Google".into();
+        u.tls_server_name = Some("DNS.Google.".into());
+    });
     config.routing.request.rules = vec![DnsRequestRule {
         conditions: vec![
             DnsCond::Qname {
@@ -101,8 +109,10 @@ fn canonical_policy_normalizes_equivalent_endpoint_spellings() {
     // Given
     let first = representative_config();
     let mut second = representative_config();
-    second.upstream[0].address = "dns.google:53".into();
-    second.upstream[0].tls_server_name = Some("dns.google".into());
+    modify_first_upstream(&mut second, |u| {
+        u.address = "dns.google:53".into();
+        u.tls_server_name = Some("dns.google".into());
+    });
 
     // When
     let first_id = PolicyId::from_config(&first).expect("valid policy");
@@ -197,16 +207,18 @@ fn semantic_policy_fields_change_identity() {
     changed.routing.request.rules[0].action = DnsRequestAction::Reject;
     variants.push(changed);
     let mut changed = base.clone();
-    changed.upstream[0].outbound = Some("proxy".into());
+    modify_first_upstream(&mut changed, |u| u.outbound = Some("proxy".into()));
     variants.push(changed);
     let mut changed = base.clone();
-    changed.upstream[0].address = "1.1.1.1".into();
+    modify_first_upstream(&mut changed, |u| u.address = "1.1.1.1".into());
     variants.push(changed);
     let mut changed = base.clone();
-    changed.upstream[0].protocol = DnsProtocol::Tcp;
+    modify_first_upstream(&mut changed, |u| u.protocol = DnsProtocol::Tcp);
     variants.push(changed);
     let mut changed = base.clone();
-    changed.upstream[0].tls_server_name = Some("other.test".into());
+    modify_first_upstream(&mut changed, |u| {
+        u.tls_server_name = Some("other.test".into())
+    });
     variants.push(changed);
     let mut changed = base.clone();
     changed.routing.response.fallback = DnsResponseAction::Reject;
@@ -288,7 +300,7 @@ fn request_and_response_rule_order_change_identity() {
 fn malformed_endpoint_is_rejected() {
     // Given
     let mut config = representative_config();
-    config.upstream[0].address = "[invalid".into();
+    modify_first_upstream(&mut config, |u| u.address = "[invalid".into());
 
     // When
     let result = PolicyId::from_config(&config);
@@ -379,10 +391,10 @@ fn exact_runtime_tags_and_targets_do_not_share_policy_identity() {
     let base = exact_material_config();
     let mut variants = Vec::new();
     let mut changed = base.clone();
-    changed.upstream[0].name = "dnsmain".into();
+    modify_first_upstream(&mut changed, |u| u.name = "dnsmain".into());
     variants.push(changed);
     let mut changed = base.clone();
-    changed.upstream[0].outbound = Some("proxy".into());
+    modify_first_upstream(&mut changed, |u| u.outbound = Some("proxy".into()));
     variants.push(changed);
     let mut changed = base.clone();
     changed.routing.request.fallback = DnsRequestAction::Upstream("dnsmain".into());
@@ -483,8 +495,10 @@ fn fixed_ttl_config(key: &str) -> DnsConfig {
 
 fn exact_material_config() -> DnsConfig {
     let mut config = DnsConfig::default();
-    config.upstream[0].name = "DNSMain".into();
-    config.upstream[0].outbound = Some("Proxy".into());
+    modify_first_upstream(&mut config, |u| {
+        u.name = "DNSMain".into();
+        u.outbound = Some("Proxy".into());
+    });
     config.routing.request.fallback = DnsRequestAction::Upstream("DNSMain".into());
     config.routing.response.rules = vec![DnsResponseRule {
         conditions: vec![DnsCond::Upstream {

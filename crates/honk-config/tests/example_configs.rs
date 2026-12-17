@@ -35,7 +35,7 @@ fn test_config_json_parses() {
     assert_eq!(config.routing.default_outbound, "direct");
 
     // DNS section with local and remote upstreams.
-    assert_eq!(config.dns.upstream.len(), 2);
+    assert_eq!(config.dns.upstreams().len(), 2);
 
     let controller = config
         .experimental

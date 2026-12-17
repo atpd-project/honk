@@ -1757,7 +1757,9 @@ async fn failed_reload_keeps_old_score_authority() {
     let before_dns = provider.current_generation();
     let before_manager = cp.group_manager.read().clone();
     let mut invalid = score_reload_config(first_revision + 1);
-    invalid.dns.upstream[0].address = "://invalid".into();
+    let mut upstreams = invalid.dns.upstreams();
+    upstreams[0].address = "://invalid".into();
+    invalid.dns.set_upstreams(upstreams);
 
     assert!(
         !cp.apply_runtime_config(invalid, Default::default(), &DrainTracker::new())
@@ -2253,14 +2255,14 @@ async fn build_failure_leaves_live_config_untouched() {
     // build_dns_forwarder — the reload must abort before commit.
     let mut bad = Config::default();
     bad.global_mut().check_tolerance_ms += 1;
-    bad.dns.upstream = vec![honk_config::dns::DnsUpstream {
+    bad.dns.set_upstreams(vec![honk_config::dns::DnsUpstream {
         name: "broken".into(),
         address: String::new(),
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
         ..Default::default()
-    }];
+    }]);
 
     let drain = DrainTracker::new();
     assert_eq!(
@@ -3271,7 +3273,9 @@ async fn client_subnet_reload_injects_upstream_query() {
     let mut replacement = Config::default();
     replacement.dns.client_subnet = "198.51.100.9/24".into();
     replacement.dns.cache.enabled = false;
-    replacement.dns.upstream[0].address = upstream.local_addr().unwrap().to_string();
+    let mut upstreams = replacement.dns.upstreams();
+    upstreams[0].address = upstream.local_addr().unwrap().to_string();
+    replacement.dns.set_upstreams(upstreams);
 
     assert!(
         cp.apply_runtime_config(replacement, Default::default(), &DrainTracker::new())
@@ -4263,14 +4267,14 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
 
     // A failed build must not retire the old task or its generation.
     let mut bad = config.clone();
-    bad.dns.upstream = vec![honk_config::dns::DnsUpstream {
+    bad.dns.set_upstreams(vec![honk_config::dns::DnsUpstream {
         name: "invalid".into(),
         address: String::new(),
         protocol: honk_config::types::DnsProtocol::Udp,
         tls_server_name: None,
         outbound: None,
         ..Default::default()
-    }];
+    }]);
     assert_eq!(
         cp.apply_runtime_config(bad, Default::default(), &DrainTracker::new())
             .await,

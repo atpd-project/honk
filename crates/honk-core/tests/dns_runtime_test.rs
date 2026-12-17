@@ -186,14 +186,14 @@ fn test_dns_forwarder(config: &Config, upstream: Arc<dyn DnsUpstreamPool>) -> Ar
 
 fn config_for_upstream(address: std::net::SocketAddr, protocol: DnsProtocol) -> Config {
     let mut config = Config::default();
-    config.dns.upstream = vec![DnsUpstream {
+    config.dns.set_upstreams(vec![DnsUpstream {
         name: "default".into(),
         address: address.to_string(),
         protocol,
         tls_server_name: None,
         outbound: None,
         ..Default::default()
-    }];
+    }]);
     config.dns.cache.enabled = true;
     config.dns.cache.ttl = 300;
     config
@@ -363,8 +363,10 @@ async fn public_runtime_reload_preserves_policy_cache_then_changes_udp_and_tcp_t
 
     let mut candidate = control.config_handle().read().await.as_ref().clone();
     candidate.dns.cache.ttl = 302;
-    candidate.dns.upstream[0].address = tcp.address.to_string();
-    candidate.dns.upstream[0].protocol = DnsProtocol::Tcp;
+    let mut upstreams = candidate.dns.upstreams();
+    upstreams[0].address = tcp.address.to_string();
+    upstreams[0].protocol = DnsProtocol::Tcp;
+    candidate.dns.set_upstreams(upstreams);
     reload_config(&control, candidate).await;
     let tcp_query = build_dns_query("tcp.reload.example", 1);
     let tcp_response = service

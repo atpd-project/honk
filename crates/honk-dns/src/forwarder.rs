@@ -301,9 +301,9 @@ impl DnsForwarder {
         {
             let mut this = self;
             this.configured_upstreams = _config
-                .upstream
-                .iter()
-                .map(|upstream| upstream.name.clone())
+                .upstreams()
+                .into_iter()
+                .map(|upstream| upstream.name)
                 .collect();
             this
         }

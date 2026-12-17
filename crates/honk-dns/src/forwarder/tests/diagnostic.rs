@@ -46,17 +46,15 @@ async fn loopback_dns() -> (
 }
 
 fn config_for(address: SocketAddr) -> DnsConfig {
-    let mut config = DnsConfig {
-        upstream: vec![DnsUpstream {
-            name: "unreferenced".into(),
-            address: address.to_string(),
-            protocol: DnsProtocol::Udp,
-            tls_server_name: None,
-            outbound: None,
-            ..Default::default()
-        }],
+    let mut config = DnsConfig::default();
+    config.set_upstreams(vec![DnsUpstream {
+        name: "unreferenced".into(),
+        address: address.to_string(),
+        protocol: DnsProtocol::Udp,
+        tls_server_name: None,
+        outbound: None,
         ..Default::default()
-    };
+    }]);
     config.routing.request.fallback = DnsRequestAction::Reject;
     config
 }
@@ -66,7 +64,7 @@ async fn diagnostic_force_precedes_reject_and_bypass_preserves_cached_answer() {
     let (address, worker, mut calls) = loopback_dns().await;
     let config = config_for(address);
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder =
         Arc::new(DnsForwarder::new(pool, test_cache(), router).with_configured_upstreams(&config));
     let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
@@ -139,7 +137,7 @@ async fn diagnostic_bypass_and_force_propagate_to_preferred_sibling() {
     let mut config = config_for(address);
     config.strategy = DnsStrategy::PreferIpv4;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(
         DnsForwarder::new(pool, test_cache(), router)
             .with_strategy(config.strategy)
@@ -187,7 +185,7 @@ async fn source_resolution_logs_real_ipv6_client_but_diagnostic_does_not() {
     config.strategy = DnsStrategy::Ipv4Only;
     config.routing.request.fallback = DnsRequestAction::Upstream("unreferenced".into());
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(
         DnsForwarder::new(pool, test_cache(), router)
             .with_strategy(config.strategy)
@@ -231,7 +229,7 @@ async fn diagnostic_bypass_ignores_negative_without_replacing_it_or_joining_flig
     let mut config = config_for(address);
     config.routing.request.fallback = DnsRequestAction::AsIs;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstreams(), Arc::clone(&router)).unwrap());
     let forwarder =
         Arc::new(DnsForwarder::new(pool, test_cache(), router).with_configured_upstreams(&config));
     let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));

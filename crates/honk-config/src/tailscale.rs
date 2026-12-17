@@ -313,7 +313,8 @@ mod tests {
         assert_eq!(ts.detour.as_deref(), Some("direct"));
         assert_ne!(ts.id, uuid::Uuid::nil());
 
-        let up = cfg.dns.upstream.iter().find(|u| u.name == "ts").unwrap();
+        let upstreams = cfg.dns.upstreams();
+        let up = upstreams.iter().find(|u| u.name == "ts").unwrap();
         assert_eq!(up.protocol, DnsProtocol::Tailscale);
         assert_eq!(up.address, "ts-home");
     }

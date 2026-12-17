@@ -378,9 +378,10 @@ async fn prepare_control_plane_inputs(
         )?);
         drop((geo_sources, shared));
         platform::reclaim_heap_pages();
+        let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = std::sync::Arc::new(
             dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+                &dns_upstreams,
                 dns_router.clone(),
                 Some(proxy_registry.clone()),
                 config.nodes_vec(),
@@ -397,7 +398,7 @@ async fn prepare_control_plane_inputs(
                 std::time::Duration::from_millis(config.global().connect_timeout_ms),
             ),
         );
-        for u in &config.dns.upstream {
+        for u in &dns_upstreams {
             info!(
                 "DNS upstream config: name={} addr={} proto={:?} outbound={:?}",
                 u.name, u.address, u.protocol, u.outbound
@@ -426,7 +427,7 @@ async fn prepare_control_plane_inputs(
             .with_cache_enabled(config.dns.cache.enabled)
             .with_cache_ttl(config.dns.cache.ttl.min(u64::from(u32::MAX)) as u32)
             .with_stale_reply_ttl(config.dns.cache.stale_reply_ttl)
-            .with_fakeip_config(config.dns.fakeip.as_ref(), None)
+            .with_fakeip_config(config.dns.fakeip(), None)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
             .with_node_hosts(dns::node_host::index(&config)),

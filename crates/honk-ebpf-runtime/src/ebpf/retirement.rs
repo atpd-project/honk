@@ -5,7 +5,7 @@ use super::{
     udp_state_is_legacy_userspace_owned, udp_state_is_staged, udp_state_is_userspace_owned,
 };
 use honk_ebpf_common::conn::{REDIRECT_TRACK_TIMEOUT_NS, ROUTING_HANDOFF_TIMEOUT_NS};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use honk_ebpf_common::redirect_need::TcpSocketBinding;
 use honk_ebpf_common::{ConnState, RedirectEntry, RoutingHandoffEntry, TuplesKey};
 use std::sync::atomic::{AtomicU64, Ordering};

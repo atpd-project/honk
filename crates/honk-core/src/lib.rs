@@ -66,8 +66,6 @@ pub mod service;
 pub mod sniffing;
 pub use experimental::state;
 pub mod stats;
-#[cfg(all(unix, feature = "ebpf"))]
-use honk_ebpf_runtime::sysctl;
 pub use honk_provider::subscription;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;

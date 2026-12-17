@@ -13,11 +13,11 @@ pub(super) type KernelMaps = HashMap<String, Map>;
 pub type TcProgramBatch = Vec<(TcProgram, anyhow::Result<PreparedTcProgram>)>;
 pub type TcProgramPreparation = Box<dyn FnOnce() -> TcProgramBatch + Send>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct TcProgramPreparationFixture(pub Mutex<Option<TcProgramPreparation>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl std::fmt::Debug for TcProgramPreparationFixture {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

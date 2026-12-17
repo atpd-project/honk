@@ -117,7 +117,10 @@ fn details(at: &str, path: &Path, error: &serde_json::Error) -> Value {
     let mut field = at.to_owned();
     for segment in segments {
         match segment {
-            Segment::Seq { index } => field.push_str(&format!("[{index}]")),
+            Segment::Seq { index } => {
+                use std::fmt::Write as _;
+                let _ = write!(field, "[{index}]");
+            }
             Segment::Map { key } => push_name(&mut field, key),
             Segment::Enum { variant } => push_name(&mut field, variant),
             Segment::Unknown => push_name(&mut field, "?"),

@@ -431,7 +431,7 @@ impl DbStore {
         sources.extend(
             overlay
                 .iter()
-                .map(|(path, content)| (path.clone(), content.clone())),
+                .map(|(path, content)| (path.clone(), Arc::clone(content))),
         );
         self.load_sources(&sources, &secrets, diagnostics)
     }

@@ -1,8 +1,8 @@
-use super::super::{attach_extension, bpf_syscall, create_maps, load_extension};
 use super::{assert_route, input, object, outbound_ids, rule};
 use crate::control::routing_matcher::RoutingPushPlan;
 use crate::ebpf::EbpfBackend;
 use crate::ebpf::real::RealEbpfBackend;
+use crate::ebpf::real::routing::{attach_extension, bpf_syscall, create_maps, load_extension};
 use crate::routing::{Router, golden};
 use aya_obj::generated::{bpf_attr, bpf_cmd};
 use honk_config::types::DialMode;
@@ -85,7 +85,7 @@ async fn deferred_target_extension_failure_stays_unbindable_and_retries() {
     drop(backend);
     for name in [
         crate::ebpf::UDP_DECISION_SEQUENCE_MAP,
-        super::super::ROUTING_GENERATION_SEQUENCE_MAP,
+        crate::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
     ] {
         std::fs::remove_file(pin_root.join(name)).expect("remove test allocator pin");
     }
@@ -388,7 +388,8 @@ fn published_descriptor(backend: &RealEbpfBackend) -> honk_ebpf_common::RoutingP
         .get(ROUTING_POLICY_ROOT_NAME)
         .unwrap();
     let root =
-        aya::maps::ArrayOfMaps::<_, super::super::RoutingDescriptor>::try_from(root).unwrap();
+        aya::maps::ArrayOfMaps::<_, crate::ebpf::real::routing::RoutingDescriptor>::try_from(root)
+            .unwrap();
     root.get(&0, 0).unwrap().get(&0, 0).unwrap()
 }
 
@@ -520,7 +521,7 @@ async fn pinned_generation_survives_restart_and_failed_fence() {
     reloaded.cleanup().await.unwrap();
     for name in [
         crate::ebpf::UDP_DECISION_SEQUENCE_MAP,
-        super::super::ROUTING_GENERATION_SEQUENCE_MAP,
+        crate::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
     ] {
         std::fs::remove_file(pin_root.join(name)).unwrap();
     }

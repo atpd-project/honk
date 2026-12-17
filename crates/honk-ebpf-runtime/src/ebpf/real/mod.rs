@@ -289,7 +289,7 @@ impl RealEbpfBackend {
 mod android61_map_tests;
 mod attach;
 mod bindings;
-mod btf;
+pub mod btf;
 mod early_maps;
 mod events;
 mod iface_watch;
@@ -305,7 +305,8 @@ pub mod programs;
 #[cfg(feature = "native-api")]
 pub mod receive_trace;
 mod retirement;
-mod routing;
+pub mod routing;
+pub use interface_startup::start_interfaces;
 #[cfg(any(target_os = "android", test))]
 mod socket_registration;
 #[cfg(not(target_os = "android"))]

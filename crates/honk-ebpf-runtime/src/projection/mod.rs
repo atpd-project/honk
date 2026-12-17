@@ -56,10 +56,10 @@ mod lifecycle {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) struct ProjectionTerminationProbe(Arc<ProjectionLifecycle>);
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     impl ProjectionTerminationProbe {
         pub(super) fn new(lifecycle: Arc<ProjectionLifecycle>) -> Self {
             Self(lifecycle)
@@ -78,7 +78,7 @@ mod reconcile;
 mod state;
 mod worker;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use lifecycle::ProjectionTerminationProbe;
 use lifecycle::{ProjectionLifecycle, TerminationGuard};
 use state::DesiredState;
@@ -462,7 +462,7 @@ impl RoutingProjection {
         self.wake_pending.store(false, Ordering::Release);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn termination_probe_for_test(&self) -> ProjectionTerminationProbe {
         ProjectionTerminationProbe::new(Arc::clone(&self.lifecycle))
     }

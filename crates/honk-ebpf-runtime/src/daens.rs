@@ -798,7 +798,7 @@ fn is_mountpoint(path: &str) -> bool {
 
 /// Fixture for production-load tests: a real `dae0`/`dae0peer` pair in the
 /// caller's (disposable) network namespace, validated as at startup. Dropping the guard deletes the pair.
-#[cfg(all(test, feature = "ebpf"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "ebpf"))]
 pub fn create_test_dae0_pair() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let mut nl = netlink::NlSock::new()?;
     if let Ok((stale, _)) = nl.get_link("dae0") {

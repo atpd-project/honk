@@ -828,7 +828,8 @@ async fn dispatch_tool(
         "get_dns_logs" => {
             let mut path = "/api/v1/dns/log".to_owned();
             if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("?limit={}", limit.clamp(1, 500)));
+                use std::fmt::Write as _;
+                let _ = write!(path, "?limit={}", limit.clamp(1, 500));
             }
             call_internal(state, req_id, Method::GET, &path, None).await
         }
@@ -1281,7 +1282,8 @@ async fn dispatch_tool(
             };
             let mut path = format!("/api/v1/dns/cache?detail={detail}");
             if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                path.push_str(&format!("&limit={}", limit.clamp(1, 500)));
+                use std::fmt::Write as _;
+                let _ = write!(path, "&limit={}", limit.clamp(1, 500));
             }
             call_internal(state, req_id, Method::GET, &path, None).await
         }

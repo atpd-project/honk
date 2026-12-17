@@ -2,6 +2,8 @@ use crate::ebpf::real::routing::*;
 use crate::ebpf::real::*;
 use crate::ebpf::*;
 use aya_obj::btf::{Btf, BtfKind};
+use core::mem::{offset_of, size_of};
+use honk_ebpf_common::*;
 mod direct_finality;
 mod dns_ownership;
 mod native_trace;

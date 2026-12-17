@@ -103,8 +103,8 @@ impl ShardedCounter {
             .try_fold(0u64, |acc, s| acc.checked_add(s.0.load(Ordering::Relaxed)))
     }
 
-    #[cfg(test)]
-    pub(crate) fn store_for_test(&self, bytes: u64) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn store_for_test(&self, bytes: u64) {
         self.shards[0].0.store(bytes, Ordering::Relaxed);
         for shard in &self.shards[1..] {
             shard.0.store(0, Ordering::Relaxed);

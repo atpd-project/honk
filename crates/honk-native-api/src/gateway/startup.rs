@@ -106,7 +106,7 @@ impl NativeRuntime {
     ) -> Arc<ConfigService> {
         let observation = &self.observation;
         observation.providers.attach(subscriptions.clone());
-        let service = observation.configuration.clone();
+        let service = Arc::clone(&observation.configuration);
         remove_stale_temporaries(sources.as_ref(), config_path);
         let store = match database {
             Some(database) => SourceStore::Db(database.store),

@@ -129,6 +129,7 @@ tempfile.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
+aya.workspace = true
 aya-obj.workspace = true
 honk-clash-api.workspace = true
 honk-ebpf-runtime = { workspace = true, features = ["test-support"] }

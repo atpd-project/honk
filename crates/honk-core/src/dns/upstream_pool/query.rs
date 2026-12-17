@@ -711,7 +711,7 @@ impl UpstreamPool {
                             }
                             std::task::Poll::Ready(Err(err)) => {
                                 last_err = Some(err);
-                                let _ = futs.swap_remove(i);
+                                drop(futs.swap_remove(i));
                             }
                             std::task::Poll::Pending => i += 1,
                         }

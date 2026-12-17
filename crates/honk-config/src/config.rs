@@ -2354,7 +2354,8 @@ fn parse_json_str_direct(
         diagnostics,
         source: source.clone(),
     };
-    let mut decoder = serde_json::Deserializer::from_str(content);
+    let cleaned = crate::jsonc::strip_jsonc(content);
+    let mut decoder = serde_json::Deserializer::from_str(&cleaned);
     let result = seed
         .deserialize(PathDeserializer::new(&mut decoder, &mut track))
         .and_then(|config| decoder.end().map(|_| config))

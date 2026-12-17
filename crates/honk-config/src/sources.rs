@@ -317,7 +317,8 @@ pub(crate) fn parse_json_fragment(
     content: &str,
     source: &SourceRef,
 ) -> Result<Value, DetailedConfigError> {
-    let value: Value = serde_json::from_str(content).map_err(|err| {
+    let cleaned = crate::jsonc::strip_jsonc(content);
+    let value: Value = serde_json::from_str(&cleaned).map_err(|err| {
         let mut out = DetailedConfigError::new(
             ErrorCategory::Parse,
             "invalid-json-syntax",

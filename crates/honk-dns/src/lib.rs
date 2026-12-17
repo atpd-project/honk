@@ -8,12 +8,12 @@ pub mod digest {
     use sha2::{Digest, Sha256};
 
     pub fn digest(bytes: &[u8]) -> String {
-        encode_digest(&Sha256::digest(bytes).into())
+        encode_digest(&Sha256::digest(bytes))
     }
 
-    pub fn encode_digest(bytes: &[u8; 32]) -> String {
+    pub fn encode_digest(bytes: &[u8]) -> String {
         use std::fmt::Write;
-        let mut hex = String::with_capacity(64);
+        let mut hex = String::with_capacity(bytes.len() * 2);
         for byte in bytes {
             let _ = write!(&mut hex, "{byte:02x}");
         }

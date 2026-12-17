@@ -43,7 +43,8 @@ const EVICTED_GAP_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_TEXT: usize = 512;
 const MAX_STEP_BYTES: usize = 64 * 1024;
 // Kernel dictionaries and snapshots share the recorder's fixed userspace budget.
-const OWNER_BYTES: usize = 256 * 1024 + kernel::MAX_RETAINED_BYTES;
+const KERNEL_MAX_RETAINED_BYTES: usize = 2 * 1024 * 1024;
+const OWNER_BYTES: usize = 256 * 1024 + KERNEL_MAX_RETAINED_BYTES;
 
 pub struct FlowStore {
     instance_id: String,

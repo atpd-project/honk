@@ -1,7 +1,8 @@
 //! Routing engine: compiles rules and determines outbound for connections.
 
 use honk_config::routing::{RoutingConfig, RoutingRule};
-use honk_ebpf_common::{DomainRouting, ROUTING_FACT_CAPACITY};
+pub use honk_ebpf_common::DomainRouting;
+use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use honk_outbound::proxy::DirectMark;
 use regex::Regex;
 use std::{net::IpAddr, sync::Arc};

@@ -167,26 +167,30 @@ impl honk_adapter::Lifecycle for GatewayClashApiComponent {
     }
 
     async fn start(&self, stage: honk_adapter::StartStage) -> anyhow::Result<()> {
-        if stage == honk_adapter::StartStage::Start
-            && let Some(ready_rx) = self.ready_rx.lock().take()
-        {
-            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-            *self.stop_tx.lock() = Some(stop_tx);
-            let state = Arc::clone(&self.state);
-            let listen = self.listen;
-            let handle = tokio::spawn(async move {
-                serve_when_ready_with_shutdown(state, listen, ready_rx, stop_rx).await;
-            });
-            *self.task.lock().await = Some(handle);
+        if stage != honk_adapter::StartStage::Start {
+            return Ok(());
         }
+        let Some(ready_rx) = self.ready_rx.lock().take() else {
+            return Ok(());
+        };
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        *self.stop_tx.lock() = Some(stop_tx);
+        let state = Arc::clone(&self.state);
+        let listen = self.listen;
+        let handle = tokio::spawn(async move {
+            serve_when_ready_with_shutdown(state, listen, ready_rx, stop_rx).await;
+        });
+        *self.task.lock().await = Some(handle);
         Ok(())
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        if let Some(stop_tx) = self.stop_tx.lock().take() {
+        let stop_tx = self.stop_tx.lock().take();
+        if let Some(stop_tx) = stop_tx {
             let _ = stop_tx.send(());
         }
-        if let Some(handle) = self.task.lock().await.take() {
+        let handle = self.task.lock().await.take();
+        if let Some(handle) = handle {
             let _ = handle.await;
         }
         self.state.connection_tracker.disable_api();

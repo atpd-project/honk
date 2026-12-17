@@ -114,7 +114,6 @@ enum Write {
         Option<FakeIpMetaRow>,
         mpsc::Sender<Result<(), CacheDbError>>,
     ),
-    #[cfg(any(feature = "native-api", test))]
     DeleteDns(Vec<String>, mpsc::Sender<Result<(), CacheDbError>>),
     #[cfg(test)]
     SetQueryOnly(bool, mpsc::Sender<Result<(), CacheDbError>>),
@@ -464,7 +463,6 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                 .map_err(CacheDbError::from);
                 let _ = ack.send(res);
             }
-            #[cfg(any(feature = "native-api", test))]
             Write::DeleteDns(keys, ack) => {
                 let result = (|| -> rusqlite::Result<()> {
                     let transaction = writer.connection.transaction()?;

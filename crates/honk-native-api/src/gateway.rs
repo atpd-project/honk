@@ -35,7 +35,7 @@ mod types;
 mod ui;
 
 pub use server::NativeServer;
-pub(crate) use startup::GatewayNativeApiBridge;
+pub use startup::GatewayNativeApiBridge;
 pub use types::{ApiError, ErrorCode};
 
 use std::collections::{BinaryHeap, HashMap};

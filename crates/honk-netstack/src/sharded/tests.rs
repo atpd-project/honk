@@ -705,7 +705,7 @@ async fn hand_established(
     ns: &Arc<ShardedNetstack>,
     sink: &CaptureSink,
 ) -> (NetstackTcpStream, u32) {
-    let ns2 = Arc::clone(&ns);
+    let ns2 = Arc::clone(ns);
     let dial = tokio::spawn(async move {
         ns2.dial_tcp(
             H_CLIENT,

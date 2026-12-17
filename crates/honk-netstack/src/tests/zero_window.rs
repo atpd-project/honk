@@ -229,14 +229,11 @@ async fn retransmission_with_window(peer: u32) {
     from_peer(&mut stack, &mut out, closed, &[1; 1000]);
     stream.write_all(&[9; 8000]).await.unwrap();
     stack.poll(&mut out);
-    let beyond: Vec<_> = out
-        .packets
-        .iter()
-        .map(|p| segment(p))
-        .filter(|s| !s.payload.is_empty())
-        .collect();
     assert!(
-        beyond.is_empty(),
+        !out.packets
+            .iter()
+            .map(|p| segment(p))
+            .any(|s| !s.payload.is_empty()),
         "the window closed with that ACK from {peer}"
     );
 }

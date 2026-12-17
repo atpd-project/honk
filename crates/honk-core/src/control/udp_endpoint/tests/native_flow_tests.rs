@@ -349,12 +349,13 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
         assert!(handle.udp_pool.shutdown().await.joined);
         return;
     }
-    let tracked = handle.connection_tracker.snapshot();
-    assert!(
-        tracked
-            .iter()
-            .any(|row| row.network == "udp" && row.native_flow_id.as_deref() == Some(flow_id))
-    );
+    let mut matched_connection = false;
+    handle.connection_tracker.visit(|entry, _| {
+        if entry.network == "udp" && entry.native_flow_id.as_deref() == Some(flow_id) {
+            matched_connection = true;
+        }
+    });
+    assert!(matched_connection);
     let won_direct = steps
         .iter()
         .find(|step| {
@@ -565,7 +566,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         backend.publish_routing_plan(&plan, &[]).unwrap();
         backend.bind_kernel_trace_dictionary(
             crate::observe::flows::kernel::KernelTraceDictionary::prepare(
-                &native.core.instance_id,
+                &core.instance_id,
                 17,
                 &router,
                 &config,

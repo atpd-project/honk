@@ -1487,7 +1487,10 @@ async fn first_subscription_publication_invalidates_source_revision() {
     assert!(cp.reload_runtime_config(config, Default::default()).await);
     let config = cp.config.read().await.as_ref().clone();
     let obs = crate::observe::Observation::for_test(&config);
-    cp.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
+    cp.attach_observation(
+        Arc::clone(&obs),
+        crate::observe::TestOwner::for_observation(&obs),
+    );
     let sources = Arc::new(crate::configuration::AcceptedSources::default());
     let initial = source_update(r#"{"route":{"final":"direct"}}"#);
     let prepared = sources.prepare_accept(&initial);
@@ -2931,7 +2934,10 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     });
     let mut cp = control_plane(config.clone());
     let obs = crate::observe::Observation::for_test(&config);
-    cp.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
+    cp.attach_observation(
+        Arc::clone(&obs),
+        crate::observe::TestOwner::for_observation(&obs),
+    );
     let native = &*obs;
     let provider = cp.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();

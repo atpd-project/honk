@@ -1833,7 +1833,10 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         ));
         let cfg = plane.config.read().await.as_ref().clone();
         let obs = crate::observe::Observation::for_test(&cfg);
-        plane.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
+        plane.attach_observation(
+            Arc::clone(&obs),
+            crate::observe::TestOwner::for_observation(&obs),
+        );
     }
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
@@ -1859,7 +1862,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     {
         let before = handle.connection_tracker.snapshot();
         assert_eq!(before.len(), 1);
-        assert_eq!(before[0].routed_outbound.as_deref(), Some("G"));
+        assert_eq!(before[0].proxy, "G");
         handle
             .group_manager
             .read()
@@ -1867,7 +1870,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
             .unwrap();
         let after = handle.connection_tracker.snapshot();
         assert_eq!(after[0].id, before[0].id);
-        assert_eq!(after[0].routed_outbound.as_deref(), Some("G"));
+        assert_eq!(after[0].proxy, "G");
     }
 
     client.shutdown().await?;
@@ -1904,7 +1907,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
             .into_iter()
             .filter(|c| c.network == "udp")
             .collect();
-        assert_eq!(udp_conns[0].routed_outbound.as_deref(), Some("G"));
+        assert_eq!(udp_conns[0].proxy, "G");
         assert_eq!(udp_conns[0].upload, 6);
         assert_eq!(udp_conns[0].download, 6);
         let totals = handle.stats.snapshot();
@@ -5078,7 +5081,10 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 let cfg = control.config.read().await.as_ref().clone();
                 let obs = crate::observe::Observation::for_test(&cfg);
                 obs.flows.set_recording(true);
-                control.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
+                control.attach_observation(
+                    Arc::clone(&obs),
+                    crate::observe::TestOwner::for_observation(&obs),
+                );
                 obs
             };
             control.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(

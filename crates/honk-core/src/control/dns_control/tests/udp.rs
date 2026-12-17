@@ -152,7 +152,9 @@ async fn truncated_upstream_response_is_not_cached_or_projected() {
     let cache = Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(8)));
     let directory = tempfile::tempdir().expect("cache directory");
     let database = Arc::new(crate::state::cache::CacheDb::in_dir(directory.path()));
-    let persister = crate::dns::persist::DnsCachePersister::spawn(Arc::clone(&database));
+    let persister = crate::dns::persist::DnsCachePersister::spawn(
+        Arc::clone(&database) as Arc<dyn honk_adapter::DnsCacheStore>
+    );
     cache.lock().await.set_persister(Some(persister.clone()));
     let forwarder = Arc::new(DnsForwarder::new(
         upstream.clone(),

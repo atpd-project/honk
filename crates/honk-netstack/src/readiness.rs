@@ -158,7 +158,8 @@ mod tests {
         near.set_nonblocking(true).unwrap();
         far.set_nonblocking(true).unwrap();
         let near = Arc::new(near);
-        let observer = SocketObserver::register(Arc::clone(&near), Interest::WRITABLE).unwrap();
+        let observer =
+            SocketObserver::register(Arc::clone(&near) as _, Interest::WRITABLE).unwrap();
         let ready = SocketReady::default();
         ready.set_native(Some(observer));
         assert_eq!(

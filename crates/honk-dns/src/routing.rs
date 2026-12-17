@@ -1007,7 +1007,7 @@ impl DnsRouter {
     pub fn geo_requirements_snapshot(&self) -> &GeoRequirements {
         &self.geo_requirements
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn geosite_matchers(&self) -> Vec<&std::sync::Arc<honk_router::GeositeMatcher>> {
         self.request_rules
             .iter()
@@ -1021,7 +1021,7 @@ impl DnsRouter {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn answer_ip_tries(&self) -> Vec<&std::sync::Arc<honk_router::BinaryLpmTrie>> {
         self.response_rules
             .iter()

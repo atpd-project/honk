@@ -8,7 +8,6 @@ use honk_ebpf_common::DomainRouting;
 use honk_outbound::alive::IpVersion;
 
 use crate::ebpf::EbpfBackend;
-use honk_router::Router;
 
 mod lifecycle {
     use std::sync::Arc;

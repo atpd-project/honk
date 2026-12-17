@@ -304,7 +304,7 @@ async fn refresh_queue_refusal_wakes_idempotent_waiters_and_shutdown_settles_acc
             assert!(!record.accepted.load(std::sync::atomic::Ordering::Acquire));
             assert!(matches!(
                 *record.refusal.lock(),
-                Some(RefreshRefusal::QueueFull)
+                Some(RefreshRefusal::Unavailable)
             ));
         } else {
             assert!(record.accepted.load(std::sync::atomic::Ordering::Acquire));

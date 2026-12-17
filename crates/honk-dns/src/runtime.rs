@@ -107,7 +107,7 @@ mod tests;
 #[derive(Debug, Clone)]
 pub struct RoutingProjectionSnapshot {
     generation: u64,
-    matcher: Arc<honk_router::Router>,
+    pub matcher: Arc<honk_router::Router>,
 }
 
 #[cfg(unix)]

@@ -499,7 +499,8 @@ mod tests {
             b"contend!",
         );
         let index = *h.tcp.by_addr.get(&(h.local, h.remote)).unwrap();
-        let shared = Arc::clone(&h.tcp.slots[index as usize].conn.as_ref().unwrap().shared);
+        let shared =
+            std::sync::Arc::clone(&h.tcp.slots[index as usize].conn.as_ref().unwrap().shared);
         let _held = shared.lock();
 
         let (tx, rx) = mpsc::sync_channel(1);

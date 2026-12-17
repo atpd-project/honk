@@ -94,7 +94,10 @@ impl Fixture {
             DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
             test_dns_forwarder(),
         )?;
-        plane.attach_observation(Arc::clone(&obs), Arc::new(crate::observe::TestOwner));
+        plane.attach_observation(
+            Arc::clone(&obs),
+            crate::observe::TestOwner::for_observation(&obs),
+        );
         let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
         store_active_tcp_flow(&handle, destination, source).await?;

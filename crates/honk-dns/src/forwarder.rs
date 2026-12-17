@@ -320,7 +320,7 @@ impl DnsForwarder {
             .any(|configured| configured == name)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_hosts_from_config(self, config: &DnsConfig) -> anyhow::Result<Self> {
         let sources = hosts::HostsSourceSet::load(config)?;
         let snapshot = sources.parse().map_err(anyhow::Error::new)?;

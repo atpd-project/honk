@@ -183,7 +183,7 @@ impl DnsServiceProvider {
         Arc::clone(&self.state.read().current)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn publish(&self, replacement: Arc<DnsRuntime>) {
         self.prepare_publication(replacement).commit();
     }
@@ -201,7 +201,7 @@ impl DnsServiceProvider {
         self.state.read().current.generation()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn retired_count(&self) -> usize {
         self.state.read().retired.len()
     }

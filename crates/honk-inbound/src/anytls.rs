@@ -17,7 +17,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::PollSender;
 use tracing::debug;
 
-use crate::socks_addr::{encode_socket_addr, read_socks_addr};
+#[cfg(test)]
+use crate::socks_addr::encode_socket_addr;
+use crate::socks_addr::read_socks_addr;
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const CMD_WASTE: u8 = 0;
@@ -445,15 +447,18 @@ where
             r = down => r,
         }
     } else {
-        // Non-connect UoT: each packet carries `[SOCKS addr][u16 BE len][payload]`.
+        // Non-connect UoT: each packet carries `[UoT v1 ATYP addr][u16 BE len][payload]`
+        // where UoT v1 ATYP is IPv4=0x00, IPv6=0x01, Domain=0x02.
         let mut transport_opt: Option<Arc<dyn honk_outbound::proxy::PacketTransport>> =
             match initial_target {
-                Some(ref dst) => Some(router.open_udp(meta, dst).await?),
-                None => None,
+                Some(ref dst) if !matches!(dst, TargetAddr::Ip(s) if s.ip().is_unspecified() && s.port() == 0) => {
+                    Some(router.open_udp(meta, dst).await?)
+                }
+                _ => None,
             };
         let mut buf = vec![0u8; 65535];
         loop {
-            let dst = match read_socks_addr(stream).await {
+            let dst = match read_uot_v1_addr(stream).await {
                 Ok(d) => d,
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
@@ -477,12 +482,58 @@ where
             .await
             {
                 let mut frame = Vec::with_capacity(32 + n);
-                encode_socket_addr(from, &mut frame);
+                encode_uot_v1_socket_addr(from, &mut frame);
                 frame.extend_from_slice(&(n as u16).to_be_bytes());
                 frame.extend_from_slice(&buf[..n]);
                 stream.write_all(&frame).await?;
                 stream.flush().await?;
             }
+        }
+    }
+}
+
+async fn read_uot_v1_addr<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<TargetAddr> {
+    let atyp = reader.read_u8().await?;
+    match atyp {
+        0x00 => {
+            let mut ip = [0u8; 4];
+            reader.read_exact(&mut ip).await?;
+            let port = reader.read_u16().await?;
+            Ok(TargetAddr::Ip(SocketAddr::from((ip, port))))
+        }
+        0x01 => {
+            let mut ip = [0u8; 16];
+            reader.read_exact(&mut ip).await?;
+            let port = reader.read_u16().await?;
+            Ok(TargetAddr::Ip(SocketAddr::from((ip, port))))
+        }
+        0x02 => {
+            let len = reader.read_u8().await? as usize;
+            let mut host = vec![0u8; len];
+            reader.read_exact(&mut host).await?;
+            let port = reader.read_u16().await?;
+            let domain = String::from_utf8(host)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UoT domain"))?;
+            Ok(TargetAddr::Domain(domain, port))
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported UoT v1 ATYP 0x{other:02x}"),
+        )),
+    }
+}
+
+fn encode_uot_v1_socket_addr(addr: SocketAddr, out: &mut Vec<u8>) {
+    match addr {
+        SocketAddr::V4(v4) => {
+            out.push(0x00);
+            out.extend_from_slice(&v4.ip().octets());
+            out.extend_from_slice(&v4.port().to_be_bytes());
+        }
+        SocketAddr::V6(v6) => {
+            out.push(0x01);
+            out.extend_from_slice(&v6.ip().octets());
+            out.extend_from_slice(&v6.port().to_be_bytes());
         }
     }
 }

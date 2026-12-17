@@ -32,6 +32,13 @@ pub use store::SubscriptionStore;
 pub(crate) use store::same_subscription_fetch_identity;
 #[cfg(unix)]
 pub(crate) use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
+#[cfg(not(unix))]
+pub(crate) fn prune_bodies(
+    _state: &crate::state::StateDb,
+    _missing: &mut bool,
+) -> Result<usize, crate::state::StateError> {
+    Ok(0)
+}
 
 #[cfg(all(test, feature = "native-api"))]
 pub(crate) use route::FetchFailure;

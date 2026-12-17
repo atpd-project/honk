@@ -42,11 +42,19 @@ pub mod inbound;
 mod logging;
 #[cfg(not(unix))]
 pub(crate) mod logging {
+    macro_rules! warn_on_entry {
+        ($enter:expr, $($arg:tt)+) => {
+            if $enter {
+                tracing::warn!($($arg)+);
+            }
+        };
+    }
     macro_rules! warn_throttled {
         ($($arg:tt)*) => {
             tracing::warn!($($arg)*);
         };
     }
+    pub(crate) use warn_on_entry;
     pub(crate) use warn_throttled;
 }
 pub(crate) mod marked_http;

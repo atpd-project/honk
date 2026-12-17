@@ -701,7 +701,7 @@ mod tests {
             password: Some("secret-pw".into()),
             congestion_control: Some("bbr".into()),
             tls: Some(honk_config::inbound::InboundTlsConfig {
-                enabled: true,
+                enabled: Some(true),
                 certificate: vec![cert_pem],
                 key: vec![key_pem],
                 ..Default::default()

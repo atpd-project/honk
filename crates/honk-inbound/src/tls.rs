@@ -309,7 +309,7 @@ mod tests {
     async fn inline_pem_alpn_and_mtls_acceptor_and_quic_build() {
         let (cert_pem, key_pem) = generate_self_signed_pem();
         let mut tls = InboundTlsConfig {
-            enabled: true,
+            enabled: Some(true),
             alpn: vec!["h2".into(), "http/1.1".into()],
             min_version: Some("1.2".into()),
             max_version: Some("1.3".into()),

@@ -314,7 +314,7 @@ impl Outbounds<'_> {
                     }
                     None => {
                         let is_endpoint =
-                            has_inbound_ctx && config.endpoints.iter().any(|e| e.name == outbound);
+                            has_inbound_ctx && config.endpoints.iter().any(|e| e.tag() == outbound);
                         if !is_endpoint {
                             warn!("Outbound '{}' not found, falling back to direct", outbound);
                         }

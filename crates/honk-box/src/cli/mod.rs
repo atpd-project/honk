@@ -322,7 +322,7 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             || trimmed.eq_ignore_ascii_case("block")
             || config.nodes().any(|n| n.name == trimmed)
             || config.groups().any(|g| g.name == trimmed)
-            || config.endpoints.iter().any(|e| e.name == trimmed)
+            || config.endpoints.iter().any(|e| e.tag() == trimmed)
     };
     for (idx, rule) in config.routing.rules.iter().enumerate() {
         if !is_valid_outbound(rule.outbound.as_str()) {

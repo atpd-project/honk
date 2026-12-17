@@ -125,7 +125,7 @@ impl CacheKey {
         &self.scope
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(
         wire_identity: Vec<u8>,
         ingress: IngressProfile,

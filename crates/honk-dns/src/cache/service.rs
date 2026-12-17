@@ -74,7 +74,7 @@ impl CacheShard {
         self.entries.cap()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn retained(&self) -> usize {
         self.retained
     }
@@ -162,7 +162,7 @@ impl CacheShard {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn positive_expiry_mut(
         &mut self,
         key: &CacheSlot,

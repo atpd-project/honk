@@ -602,7 +602,7 @@ pub fn account_retirement(result: &Result<RetireCounts, RetireError>) {
     USERSPACE_CONN_STATE_DELETES.fetch_add(conn_deletes(result), Ordering::Relaxed);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn retire_fixture(
     backend: &mut dyn EbpfBackend,
     key: TuplesKey,

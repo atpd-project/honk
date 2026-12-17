@@ -789,13 +789,13 @@ impl Drop for InterfaceBindings {
 impl InterfaceBindings {
     /// Load `programs` and keep a dup of each program FD, so `apply` itself
     /// never runs the verifier. A variant needed later is added by [`Self::add`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn preload(bpf: &mut Ebpf, programs: &[TcProgram]) -> anyhow::Result<Self> {
         let mode = detect_tc_attach_mode()?;
         Self::preload_with_mode(bpf, programs, mode)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn preload_with_mode(
         bpf: &mut Ebpf,
         programs: &[TcProgram],

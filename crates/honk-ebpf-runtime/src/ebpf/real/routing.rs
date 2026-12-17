@@ -1,12 +1,12 @@
 use super::*;
 use crate::ebpf::DomainRouteWriteError;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::ebpf::interface::TcProgram;
 use crate::ebpf::maps::DOMAIN_MAP_CAPACITY;
 use anyhow::Context as _;
 use aya::maps::{ArrayOfMaps as AyaArrayOfMaps, IterableMap};
 use aya::programs::{ProgramFd, SchedClassifier};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use aya::programs::{TestRun, TestRunOptions};
 use aya_obj::btf::{Btf, BtfKind};
 use aya_obj::generated::{

@@ -130,7 +130,7 @@ impl RealEbpfBackend {
             #[cfg(any(test, feature = "test-support"))]
             let acquisition = inject_indexed_fault(&mut self.retirement_faults.acquire, "acquire")
                 .and_then(|()| self.hash_insert_noexist(RETIRE_FENCE_MAP, &canonical, &fence));
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let acquisition = self.hash_insert_noexist(RETIRE_FENCE_MAP, &canonical, &fence);
             match acquisition {
                 Ok(()) => {

@@ -44,12 +44,13 @@
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
+#[cfg(all(unix, test))]
 use std::sync::{Barrier, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
@@ -215,6 +216,7 @@ pub struct ReadyPoolMetrics {
     pub entries: u64,
 }
 
+#[cfg(unix)]
 fn is_tcp_fd_healthy(fd: BorrowedFd<'_>, allow_unread_bytes: bool) -> bool {
     // nix 0.31 omits `POLLRDHUP` from `PollFlags`, so `PollFd::revents()` returns
     // `None` when it is set; checking `poll(...) > 0` catches `POLLRDHUP`,
@@ -237,7 +239,18 @@ fn is_tcp_fd_healthy(fd: BorrowedFd<'_>, allow_unread_bytes: bool) -> bool {
 }
 
 fn is_bare_tcp_stream_usable(stream: &TcpStream) -> bool {
-    is_tcp_fd_healthy(stream.as_fd(), false)
+    #[cfg(unix)]
+    {
+        is_tcp_fd_healthy(stream.as_fd(), false)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut buf = [0u8; 1];
+        matches!(
+            stream.try_read(&mut buf),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock
+        )
+    }
 }
 
 impl ConnectionPool {
@@ -789,9 +802,17 @@ impl ConnectionPool {
     /// Invariant: probes the socket, not any userspace TLS buffer; Ready
     /// streams must be deposited straight out of `dial()` before any read.
     fn is_ready_stream_alive(stream: &ProxyStream) -> bool {
-        stream
-            .borrowed_fd()
-            .is_none_or(|fd| is_tcp_fd_healthy(fd, true))
+        #[cfg(unix)]
+        {
+            stream
+                .borrowed_fd()
+                .is_none_or(|fd| is_tcp_fd_healthy(fd, true))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = stream;
+            true
+        }
     }
     #[cfg(test)]
     pub(crate) fn check_invariants(&self) {
@@ -847,7 +868,7 @@ impl Default for ConnectionPool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     use honk_config::node::Node;

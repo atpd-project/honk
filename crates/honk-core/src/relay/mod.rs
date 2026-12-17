@@ -16,11 +16,12 @@
 //! ```
 
 mod drain;
+#[cfg(unix)]
 pub mod splice;
-#[cfg(feature = "rprx")]
+#[cfg(all(unix, feature = "rprx"))]
 mod vision;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod progress_tests;
 
 use self::drain::{CopyProgress, drain_idle};
@@ -44,34 +45,49 @@ pub async fn relay_proxy(
     target_addr: SocketAddr,
     progress: RelayProgress,
 ) -> anyhow::Result<RelayStats> {
-    let proxy = match proxy.into_tcp_stream() {
-        Ok(upstream) => {
-            return splice::relay_splice(
-                client,
-                upstream,
-                client_addr,
-                target_addr,
-                Some(progress),
-            )
-            .await;
-        }
-        Err(proxy) => proxy,
-    };
-    #[cfg(feature = "rprx")]
-    let proxy = match proxy.into_vision_splice() {
-        Ok(vision) => {
-            return vision::relay_vision(client, vision, client_addr, target_addr, progress).await;
-        }
-        Err(proxy) => proxy,
-    };
-    splice::relay_auto_tcp(
-        client,
-        proxy.stream,
-        client_addr,
-        target_addr,
-        Some(progress),
-    )
-    .await
+    #[cfg(unix)]
+    {
+        let proxy = match proxy.into_tcp_stream() {
+            Ok(upstream) => {
+                return splice::relay_splice(
+                    client,
+                    upstream,
+                    client_addr,
+                    target_addr,
+                    Some(progress),
+                )
+                .await;
+            }
+            Err(proxy) => proxy,
+        };
+        #[cfg(feature = "rprx")]
+        let proxy = match proxy.into_vision_splice() {
+            Ok(vision) => {
+                return vision::relay_vision(client, vision, client_addr, target_addr, progress)
+                    .await;
+            }
+            Err(proxy) => proxy,
+        };
+        splice::relay_auto_tcp(
+            client,
+            proxy.stream,
+            client_addr,
+            target_addr,
+            Some(progress),
+        )
+        .await
+    }
+    #[cfg(not(unix))]
+    {
+        relay_tcp_split_client(
+            client,
+            proxy.stream,
+            client_addr,
+            target_addr,
+            Some(progress),
+        )
+        .await
+    }
 }
 
 /// Check whether a connection error is ignorable (normal connection closure).
@@ -331,7 +347,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RelayIo<S> {
 
 /// Grace window after the first source EOF, counted as idle time. See
 /// [`splice::DRAIN_DEADLINE`] for why the drain must be bounded.
+#[cfg(unix)]
 const DRAIN_DEADLINE: std::time::Duration = splice::DRAIN_DEADLINE;
+#[cfg(not(unix))]
+const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 // 144 KiB = 147,456 bytes: fits two maximum SS-2022 AEAD wire chunks
 // (2 × 65,569 = 131,138 bytes) plus carry headroom, avoiding a per-chunk
@@ -957,7 +976,7 @@ fn relay_outcome(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     use std::pin::Pin;

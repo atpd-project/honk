@@ -505,9 +505,10 @@ pub(super) async fn groups(
     // Declaration order; a redefined group sits where its winning last definition is.
     let mut seen = HashSet::new();
     let mut names: Vec<_> = config
-        .groups
+        .outbounds
         .iter()
         .rev()
+        .filter_map(honk_config::OutboundItem::as_group)
         .map(|group| &group.name)
         .filter(|name| identity.groups.contains_key(*name) && seen.insert(*name))
         .collect();

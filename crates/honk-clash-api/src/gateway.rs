@@ -932,7 +932,8 @@ async fn proxy_delay(
 ) -> Response {
     let config = s.config.read().await;
 
-    if let Some(node) = config.nodes().find(|n| n.name == name).cloned() {
+    let found_node = config.nodes().find(|n| n.name == name).cloned();
+    if let Some(node) = found_node {
         let (group_manager, generation, ticket) = {
             let manager = s.group_manager.read();
             let (generation, ticket) = s.alive_set.clash_node_ticket(&node, &s.runtime_registry);

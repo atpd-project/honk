@@ -183,6 +183,7 @@ fn capture_inner(
         // No state db yet means no subscription has ever been fetched on this host.
         let store = StoredBodies::open(&capture.data_dir)
             .map_err(|cause| dependency_error(source, "subscription", cause))?;
+        let mut loaded_nodes = Vec::new();
         for (index, subscription) in config
             .subscriptions
             .iter()
@@ -241,7 +242,7 @@ fn capture_inner(
                 notice.related_indices.clear();
                 diagnostics.push(notice);
             }
-            config.extend_nodes(nodes.map_err(|_| {
+            loaded_nodes.extend(nodes.map_err(|_| {
                 error(
                     declared,
                     "subscription",
@@ -250,6 +251,7 @@ fn capture_inner(
                 )
             })?);
         }
+        config.extend_nodes(loaded_nodes);
     }
     // Match the runtime's exact choice: same-fetch active nodes win over cached candidates.
     honk_core::control::reload::rebase_subscription_nodes(active, &mut config);

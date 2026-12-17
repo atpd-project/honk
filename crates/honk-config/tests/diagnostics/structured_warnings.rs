@@ -119,3 +119,92 @@ fn api_warning_survives_later_structured_node_failure() {
     let rendered = format!("{diagnostics:?}");
     assert!(!rendered.contains("0.0.0.0:9090"));
 }
+
+#[test]
+fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
+    let input = r#"{
+        "ntp": { "enabled": true, "server": "time.apple.com" },
+        "certificate": { "store": "system" },
+        "network_namespaces": [{ "type": "default", "tag": "ns" }],
+        "totally_unknown_key": { "nested": true },
+        "inbounds": [
+            { "type": "ebpf", "tag": "ebpf-in",
+              "local": { "enabled": true, "cgroup_path": "/sys/fs/cgroup" },
+              "shared": { "enabled": false } }
+        ],
+        "services": [{ "type": "some-future-service", "tag": "svc" }],
+        "route": {
+            "rules": [
+                { "action": "sniff" },
+                { "port": 53, "action": "hijack-dns" },
+                { "domain_suffix": "example.com", "outbound": "direct" }
+            ],
+            "final": "direct"
+        }
+    }"#;
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+        .expect("ignored settings still parse");
+    assert_eq!(config.routing.rules.len(), 1);
+
+    let by_code = |code: &str| {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == code)
+            .map(|d| d.setting.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        by_code("ignored-config-section"),
+        ["ntp", "certificate", "network_namespaces"]
+    );
+    assert_eq!(by_code("unknown-config-field").len(), 1);
+    assert_eq!(
+        by_code("ignored-ebpf-inbound-field"),
+        ["inbounds[1].local", "inbounds[1].shared"]
+    );
+    assert_eq!(by_code("unknown-service-type"), ["services[1]"]);
+    assert_eq!(
+        by_code("ignored-action-only-rule"),
+        ["route.rules[1]", "route.rules[2]"]
+    );
+    assert!(diagnostics.iter().all(|d| !d.terminal));
+    // Operator-supplied names and values stay out of diagnostics.
+    let rendered = format!("{diagnostics:?}");
+    assert!(!rendered.contains("totally_unknown_key"));
+    assert!(!rendered.contains("time.apple.com"));
+    assert!(!rendered.contains("some-future-service"));
+}
+
+#[test]
+fn ebpf_entry_and_api_service_shadowed_by_explicit_sections_warn() {
+    let input = r#"{
+        "global": { "wan_interface": ["eth0"] },
+        "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "wan_interface": ["eth1"] }],
+        "services": [{ "type": "api", "listen": "127.0.0.1", "listen_port": 9091 }],
+        "experimental": {
+            "native_api": { "enabled": true, "listen": "127.0.0.1:9080" }
+        }
+    }"#;
+    let mut diagnostics = Vec::new();
+    let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+        .expect("shadowed entries still parse");
+    assert_eq!(config.global.wan_interface, ["eth0"]);
+    assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9080");
+    let codes = diagnostics.iter().map(|d| d.code).collect::<Vec<_>>();
+    assert!(codes.contains(&"ignored-ebpf-inbound"), "{codes:?}");
+    assert!(codes.contains(&"ignored-api-service"), "{codes:?}");
+}
+
+#[test]
+fn include_key_is_not_an_unknown_field() {
+    // `include` is expanded by the source loader; a seed that still sees
+    // it (candidate validation, export reload) must not warn.
+    let mut diagnostics = Vec::new();
+    Config::from_json_str_with_detailed_diagnostics(
+        r#"{"include":["extra.json"],"route":{"final":"direct"}}"#,
+        &mut diagnostics,
+    )
+    .expect("include key parses");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

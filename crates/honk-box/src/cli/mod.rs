@@ -252,7 +252,14 @@ fn deep_merge(dst: &mut serde_json::Value, src: serde_json::Value) {
 fn cmd_check(global: &GlobalOpts) -> Result<()> {
     let merged = merge_config_sources(&global.config_paths, &global.config_dirs)?;
     let text = serde_json::to_string(&merged)?;
-    let config = Config::from_json_str(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // `check` runs before tracing is initialized, so parse diagnostics
+    // (ignored settings, legacy keys) are printed here instead of logged.
+    let mut diagnostics = Vec::new();
+    let parsed = Config::from_json_str_with_detailed_diagnostics(&text, &mut diagnostics);
+    for line in format_check_diagnostics(&diagnostics) {
+        eprintln!("{line}");
+    }
+    let config = parsed.map_err(|e| anyhow::anyhow!("{}", e.into_legacy()))?;
     config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Dry-run outbound reference check (sing-box `check` parity).
@@ -299,6 +306,27 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
         config.routing.rule_set.len()
     );
     Ok(())
+}
+
+/// One line per non-terminal diagnostic; terminal findings are the
+/// error `check` itself returns, so they are not repeated here.
+fn format_check_diagnostics(
+    diagnostics: &[honk_config::diagnostic::DetailedDiagnostic],
+) -> Vec<String> {
+    use honk_config::diagnostic::Severity;
+    diagnostics
+        .iter()
+        .filter(|d| !d.terminal)
+        .map(|d| {
+            let severity = match d.severity {
+                Severity::Info => "info",
+                // Non-terminal: loading continues, so even error-severity
+                // findings are reported as warnings, as in the log path.
+                Severity::Warning | Severity::Error => "warning",
+            };
+            format!("{severity} [{}] {}: {}", d.code, d.setting, d.message)
+        })
+        .collect()
 }
 
 fn cmd_format(global: &GlobalOpts, args: &[String]) -> Result<()> {
@@ -433,5 +461,23 @@ mod tests {
         assert_eq!(cfg.nodes.len(), 1);
         assert_eq!(cfg.routing.rules.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_diagnostics_format_warnings_and_skip_terminal() {
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(
+            r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db"}}}"#,
+            &mut diagnostics,
+        )
+        .unwrap();
+        let lines = format_check_diagnostics(&diagnostics);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("warning [legacy-cache-file] "));
+        assert!(lines[0].contains("experimental.cache_file.path"));
+
+        let mut terminal = diagnostics[0].clone();
+        terminal.terminal = true;
+        assert!(format_check_diagnostics(&[terminal]).is_empty());
     }
 }

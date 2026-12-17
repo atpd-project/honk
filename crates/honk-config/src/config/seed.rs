@@ -268,6 +268,8 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             endpoints,
             http_clients: Vec::new(),
             mcp: None,
+            services: Vec::new(),
+            certificate_providers: Vec::new(),
         };
         apply_log_and_route_hints(
             &mut config,

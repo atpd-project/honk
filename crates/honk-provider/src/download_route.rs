@@ -456,7 +456,7 @@ impl DownloadProxy {
             }
         };
         Ok(Tunnel {
-            generation: self.generation.clone(),
+            generation: std::sync::Arc::clone(&self.generation),
             via,
             connect_timeout: self.connect_timeout,
             addr,

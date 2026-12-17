@@ -75,7 +75,7 @@ async fn overlapping_mutations_and_cancelled_waiters_keep_publication_and_actor_
     let second_id = service.entry_id(&second).unwrap();
     let (first_entered, _first_release) = persister.gate_next_flush();
     let first_task = {
-        let service = service.clone();
+        let service = Arc::clone(&service);
         tokio::spawn(async move { service.invalidate(CacheInvalidation::Id(first_id)).await })
     };
     tokio::time::timeout(Duration::from_secs(2), first_entered.notified())
@@ -83,7 +83,7 @@ async fn overlapping_mutations_and_cancelled_waiters_keep_publication_and_actor_
         .unwrap();
     let (second_entered, second_release) = persister.gate_next_flush();
     let second_task = {
-        let service = service.clone();
+        let service = Arc::clone(&service);
         tokio::spawn(async move { service.invalidate(CacheInvalidation::Id(second_id)).await })
     };
     tokio::task::yield_now().await;

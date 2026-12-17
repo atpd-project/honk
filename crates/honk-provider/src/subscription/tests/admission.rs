@@ -647,6 +647,8 @@ const XMUX_FILLED: &str = r#"{"maxConcurrency":"1","maxConnections":"0","cMaxReu
 /// pairs, plus a copy of the first that differs only in name (and, in URI
 /// form, a per-node Referer).
 fn split_download_exports() -> (String, String) {
+    use std::fmt::Write as _;
+
     let uuid = "b831381d-6324-4d53-ad4f-8cda48b30811";
     let pairs = [
         ("first", "up1.example", "down1.example", "r1"),
@@ -681,13 +683,14 @@ fn split_download_exports() -> (String, String) {
                 &format!(r#"{{"Referer":"https://{referer}.example/"}}"#),
             )
             .append_pair("extra", &extra.to_string());
-        uris.push_str(&format!("{link}\n"));
+        let _ = writeln!(uris, "{link}");
         let download = format!(
             "{{address: {down}, port: 443, network: xhttp, security: tls, alpn: [h2], tlsSettings: {{serverName: sni.{down}, fingerprint: chrome}}, xhttpSettings: {{path: /down, mode: auto}}, x-padding-bytes: 100-1000, no-grpc-header: false, no-sse-header: false, sc-max-buffered-posts: 60, sc-max-each-post-bytes: '1000000', sc-min-posts-interval-ms: '5', sc-stream-up-server-secs: 5-10, reuse-settings: {XMUX_FILLED}, xmux: {XMUX_FILLED}}}"
         );
-        clash.push_str(&format!(
-            "  - {{name: {name}, type: vless, server: {up}, port: 443, uuid: {uuid}, udp: true, tls: true, servername: sni.{up}, alpn: [h2], client-fingerprint: chrome, flow: xtls-rprx-vision, encryption: mlkem768x25519plus.test, network: xhttp, xhttp-opts: {{path: /up, mode: auto, no-sse-header: false, sc-max-buffered-posts: 60, sc-stream-up-server-secs: 5-10, xmux: {XMUX_FILLED}, reuse-settings: {XMUX_FILLED}, download-settings: {download}}}}}\n"
-        ));
+        let _ = writeln!(
+            clash,
+            "  - {{name: {name}, type: vless, server: {up}, port: 443, uuid: {uuid}, udp: true, tls: true, servername: sni.{up}, alpn: [h2], client-fingerprint: chrome, flow: xtls-rprx-vision, encryption: mlkem768x25519plus.test, network: xhttp, xhttp-opts: {{path: /up, mode: auto, no-sse-header: false, sc-max-buffered-posts: 60, sc-stream-up-server-secs: 5-10, xmux: {XMUX_FILLED}, reuse-settings: {XMUX_FILLED}, download-settings: {download}}}}}"
+        );
     }
     (
         base64::engine::general_purpose::STANDARD.encode(uris),

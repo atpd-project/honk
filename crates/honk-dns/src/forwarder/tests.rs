@@ -243,8 +243,8 @@ async fn test_prefetch_warms_cache() {
     });
     let cache = test_cache();
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
-        cache.clone(),
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
+        cache,
         test_router(),
     );
 

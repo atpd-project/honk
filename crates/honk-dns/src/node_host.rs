@@ -255,7 +255,7 @@ mod tests {
         dns.hosts = vec![file.path().to_string_lossy().into_owned()];
         let pool = Arc::new(AnswerPool::default());
         let forwarder = crate::forwarder::DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(crate::cache::DnsCache::new(8))),
             Arc::new(crate::routing::DnsRouter::new_from_dns_config(&dns).unwrap()),
         )

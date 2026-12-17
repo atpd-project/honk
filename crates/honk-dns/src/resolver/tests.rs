@@ -173,7 +173,7 @@ async fn parallel_strategies_enter_both_families_before_either_is_released() {
         let pool = ConcurrentPool::new();
         let both_entered = pool.both_entered.notified();
         tokio::pin!(both_entered);
-        let resolver = resolver_with_strategy(pool.clone(), strategy);
+        let resolver = resolver_with_strategy(Arc::clone(&pool) as _, strategy);
         let lookup = resolver.resolve("example.com");
         tokio::pin!(lookup);
 

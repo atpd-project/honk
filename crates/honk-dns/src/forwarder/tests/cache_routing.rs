@@ -10,8 +10,8 @@ async fn test_fixed_domain_ttl_zero_skips_cache() {
     ttl.insert("example.com".to_string(), 0u32);
     let router = Arc::new(DnsRouter::new_with_fixed_ttl(&DnsRouting::default(), &ttl).unwrap());
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
-        cache.clone(),
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&cache),
         router,
     );
 
@@ -66,7 +66,7 @@ async fn test_cache_hit() {
     let response = make_a_response([93, 184, 216, 34], 300);
     let mock = Arc::new(MockUpstream::new(response.clone()));
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         test_router(),
     );
@@ -97,7 +97,7 @@ async fn test_cache_hit_rewrites_transaction_id() {
 
     let mock = Arc::new(MockUpstream::new(response.clone()));
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         test_router(),
     );
@@ -120,7 +120,7 @@ async fn test_forward_basic() {
     let response = make_a_response([8, 8, 8, 8], 600);
     let mock = Arc::new(MockUpstream::new(response.clone()));
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         test_router(),
     );
@@ -170,7 +170,7 @@ async fn test_routing_respects_rules() {
         calls: AtomicUsize::new(0),
     });
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         router,
     );
@@ -273,8 +273,8 @@ async fn selected_scopes_partition_overlapping_positive_and_negative_queries() {
         });
         let cache = test_cache();
         let forwarder = Arc::new(DnsForwarder::new(
-            upstream.clone(),
-            cache.clone(),
+            Arc::clone(&upstream) as _,
+            Arc::clone(&cache),
             Arc::clone(&router),
         ));
         let flights = forwarder.singleflight();

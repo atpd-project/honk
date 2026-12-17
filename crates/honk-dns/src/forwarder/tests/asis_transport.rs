@@ -378,7 +378,7 @@ async fn prefer_sibling_changes_only_original_question_qtype() {
         queries: std::sync::Mutex::new(Vec::new()),
     });
     let forwarder = DnsForwarder::new(
-        upstream.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&upstream) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         test_router(),
     )

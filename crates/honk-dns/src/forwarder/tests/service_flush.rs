@@ -24,7 +24,7 @@ async fn clones_share_lazy_engine_and_policy_change_resets_it() {
 #[tokio::test]
 async fn explicit_ingress_profiles_do_not_share_cache_entries() {
     let upstream = Arc::new(MockUpstream::new(make_a_response([192, 0, 2, 1], 300)));
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
     let query = make_a_query();
 
     forwarder
@@ -46,7 +46,7 @@ async fn service_rejects_a_mismatched_question_before_cache_write() {
     let cache = test_cache();
     let service = crate::DnsService::with_forwarder(Arc::new(DnsForwarder::new(
         Arc::new(MockUpstream::new(response)),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     )));
 
@@ -69,8 +69,8 @@ async fn service_flush_cancels_stalled_query_without_cache_resurrection() {
     });
     let cache = test_cache();
     let service = crate::DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-        upstream.clone(),
-        cache.clone(),
+        Arc::clone(&upstream) as _,
+        Arc::clone(&cache),
         test_router(),
     )));
     let query = make_a_query();
@@ -108,8 +108,8 @@ async fn service_flush_fences_background_refresh_memory_and_persistence() {
     let cache = test_cache();
     cache.lock().await.set_persister(Some(persister.clone()));
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
-        cache.clone(),
+        Arc::clone(&upstream) as _,
+        Arc::clone(&cache),
         test_router(),
     ));
     let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
@@ -166,7 +166,7 @@ async fn cancelled_persistent_flush_reopens_cache_publication() {
     cache.lock().await.set_persister(Some(persister.clone()));
     let service = crate::DnsService::with_forwarder(Arc::new(DnsForwarder::new(
         Arc::new(MockUpstream::new(make_a_response([192, 0, 2, 9], 300))),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     )));
     let (flush_entered, _flush_release) = persister.gate_next_flush();

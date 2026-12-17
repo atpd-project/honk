@@ -38,7 +38,7 @@ fn quic_runtime_with_fault(
     let runtime = DnsRuntime::new(DnsRuntimeParts {
         generation: RuntimeGeneration::new(1),
         forwarder: Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(16))),
             router,
         )),
@@ -47,7 +47,7 @@ fn quic_runtime_with_fault(
             Arc::new(honk_router::Router::new(&[], "direct").unwrap()),
         )),
         outbound_runtime: None,
-        transport: pool.clone(),
+        transport: Arc::clone(&pool) as _,
     });
     let provider = Arc::new(DnsServiceProvider::new(runtime));
     #[cfg(feature = "native-api")]

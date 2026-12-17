@@ -292,7 +292,7 @@ fn allocation_free_scan_matches_full_parse() {
     with_answer[7] = 1;
     with_answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
     let seeds = [
-        plain.clone(),
+        plain,
         with_opt(&opt(1232, 0, 0x8000, &[])),
         with_opt(&opt(1, 0, 0, &[0, 10, 0, 2, 1, 2])),
         with_opt(&opt(1232, 0, 0, &[0, 10, 0, 5, 1])),

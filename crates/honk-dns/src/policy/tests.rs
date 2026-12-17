@@ -75,7 +75,7 @@ fn effective_client_subnet_partitions_policy_identity() {
         PolicyId::from_config(&unresolved).unwrap()
     );
 
-    let mut first = unresolved.clone();
+    let mut first = unresolved;
     first.resolved_client_subnet = Some("198.51.100.0/24".parse().unwrap());
     let mut same = first.clone();
     same.client_subnet = "auto(1.1.1.1)".into();
@@ -211,7 +211,7 @@ fn semantic_policy_fields_change_identity() {
     let mut changed = base.clone();
     changed.routing.response.fallback = DnsResponseAction::Reject;
     variants.push(changed);
-    let mut changed = base.clone();
+    let mut changed = base;
     changed.fixed_domain_ttl.insert("other.test".into(), 7);
     variants.push(changed);
 

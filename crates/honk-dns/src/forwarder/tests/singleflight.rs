@@ -15,8 +15,8 @@ async fn joined_queries_keep_final_upstream_and_stale_result_source() {
         if stale {
             let seed = DnsForwarder::new(
                 Arc::new(MockUpstream::new(response.clone())),
-                cache.clone(),
-                router.clone(),
+                Arc::clone(&cache),
+                Arc::clone(&router),
             );
             seed.resolve_outcome(&query).await.unwrap();
             let context = QueryContext::parse(&query).unwrap();
@@ -37,11 +37,12 @@ async fn joined_queries_keep_final_upstream_and_stale_result_source() {
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
         });
-        let forwarder =
-            Arc::new(DnsForwarder::new(upstream.clone(), cache, router).with_cache_enabled(stale));
+        let forwarder = Arc::new(
+            DnsForwarder::new(Arc::clone(&upstream) as _, cache, router).with_cache_enabled(stale),
+        );
         let mut tasks = tokio::task::JoinSet::new();
         for txid in [1u16, 2] {
-            let forwarder = forwarder.clone();
+            let forwarder = Arc::clone(&forwarder);
             let mut query = query.clone();
             query[..2].copy_from_slice(&txid.to_be_bytes());
             tasks.spawn(async move { (txid, forwarder.resolve_outcome(&query).await.unwrap()) });
@@ -84,8 +85,8 @@ async fn identical_concurrent_queries_share_one_exchange_and_render_each_txid() 
     });
     let cache = test_cache();
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
-        cache.clone(),
+        Arc::clone(&upstream) as _,
+        Arc::clone(&cache),
         test_router(),
     ));
     let start = Arc::new(tokio::sync::Barrier::new(CALLERS + 1));
@@ -151,15 +152,19 @@ async fn newly_constructed_forwarder_does_not_join_predecessor_flight() {
         });
         let cache = test_cache();
         let old = Arc::new(
-            DnsForwarder::new(old_upstream.clone(), cache.clone(), Arc::clone(&router))
-                .with_cache_enabled(cache_enabled),
+            DnsForwarder::new(
+                Arc::clone(&old_upstream) as _,
+                Arc::clone(&cache),
+                Arc::clone(&router),
+            )
+            .with_cache_enabled(cache_enabled),
         );
         let old_query = make_a_query();
         let predecessor = tokio::spawn(async move { old.resolve(&old_query).await });
         old_upstream.entered.notified().await;
 
         let new_upstream = Arc::new(MockUpstream::new(make_a_response([198, 51, 100, 2], 300)));
-        let new = DnsForwarder::new(new_upstream.clone(), cache.clone(), router)
+        let new = DnsForwarder::new(Arc::clone(&new_upstream) as _, Arc::clone(&cache), router)
             .with_cache_enabled(cache_enabled);
         let response = tokio::time::timeout(Duration::from_secs(1), new.resolve(&make_a_query()))
             .await
@@ -199,7 +204,7 @@ async fn failed_exchange_is_shared_without_serial_waiter_retries() {
         calls: AtomicUsize::new(0),
     });
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
         test_cache(),
         test_router(),
     ));
@@ -274,7 +279,7 @@ async fn cancelled_leader_wakes_all_waiters_to_one_successor_operation() {
         release_successor: tokio::sync::Notify::new(),
     });
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
         test_cache(),
         test_router(),
     ));
@@ -337,7 +342,7 @@ async fn delayed_preflight_miss_does_not_open_a_second_exchange_after_cache_publ
     const CALLERS: usize = 128;
     let upstream = Arc::new(MockUpstream::new(make_a_response([192, 0, 2, 1], 300)));
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
         test_cache(),
         test_router(),
     ));
@@ -445,7 +450,7 @@ async fn non_reusable_preference_sensitive_sources_do_not_share_a_flight() {
         let router =
             Arc::new(DnsRouter::new_with_fixed_ttl(&routing, &fixed_ttl).expect("source router"));
         let forwarder = Arc::new(
-            DnsForwarder::new(upstream.clone(), test_cache(), router)
+            DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), router)
                 .with_cache_enabled(cache_enabled)
                 .with_strategy(DnsStrategy::PreferIpv6),
         );
@@ -507,7 +512,7 @@ async fn non_reusable_preference_sensitive_sources_do_not_share_a_flight() {
             .expect("source-neutral router"),
         );
         let forwarder = Arc::new(
-            DnsForwarder::new(upstream.clone(), cache.clone(), router)
+            DnsForwarder::new(Arc::clone(&upstream) as _, Arc::clone(&cache), router)
                 .with_cache_enabled(cache_enabled),
         );
         let flights = forwarder.singleflight();
@@ -599,7 +604,7 @@ async fn concurrent_response_requery_is_one_logical_flight() {
         .expect("router"),
     );
     let cache = test_cache();
-    let forwarder = Arc::new(DnsForwarder::new(upstream.clone(), cache, router));
+    let forwarder = Arc::new(DnsForwarder::new(Arc::clone(&upstream) as _, cache, router));
     let flights = forwarder.singleflight();
     let start = Arc::new(tokio::sync::Barrier::new(CALLERS + 1));
     let mut tasks = tokio::task::JoinSet::new();
@@ -704,7 +709,11 @@ async fn response_requery_failure_is_shared_then_a_new_query_can_retry() {
         })
         .expect("router"),
     );
-    let forwarder = Arc::new(DnsForwarder::new(upstream.clone(), test_cache(), router));
+    let forwarder = Arc::new(DnsForwarder::new(
+        Arc::clone(&upstream) as _,
+        test_cache(),
+        router,
+    ));
     let flights = forwarder.singleflight();
     let start = Arc::new(tokio::sync::Barrier::new(CALLERS + 1));
     let mut tasks = tokio::task::JoinSet::new();

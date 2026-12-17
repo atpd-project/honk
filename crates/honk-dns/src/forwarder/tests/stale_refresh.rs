@@ -11,7 +11,7 @@ async fn forwarding_hot_path_is_not_serialized_by_compatibility_cache_mutex() {
     let cache = test_cache();
     let forwarder = DnsForwarder::new(
         Arc::new(MockUpstream::new(make_a_response([192, 0, 2, 3], 300))),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     );
     let _service = forwarder.cache_service().await;
@@ -35,7 +35,7 @@ async fn test_serve_stale_on_upstream_failure() {
     let query = make_a_query();
     let fwd_ok = DnsForwarder::new(
         Arc::new(MockUpstream::new(response)),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     );
     fwd_ok.resolve(&query).await.expect("initial resolve");
@@ -55,7 +55,7 @@ async fn serve_stale_with_configured_reply_ttl_updates_wire_and_outcome() {
     let query = make_a_query();
     let fwd_ok = DnsForwarder::new(
         Arc::new(MockUpstream::new(response)),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     );
     fwd_ok.resolve(&query).await.expect("initial resolve");
@@ -79,7 +79,7 @@ async fn serve_stale_with_zero_reply_ttl_preserves_wire_and_outcome_expiry() {
     let query = make_a_query();
     let fwd_ok = DnsForwarder::new(
         Arc::new(MockUpstream::new(response)),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     );
     fwd_ok.resolve(&query).await.expect("initial resolve");
@@ -113,7 +113,7 @@ async fn test_serve_stale_on_servfail() {
     let query = make_a_query();
     let fwd_ok = DnsForwarder::new(
         Arc::new(MockUpstream::new(make_a_response([93, 184, 216, 34], 1))),
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     );
     fwd_ok.resolve(&query).await.expect("initial resolve");
@@ -129,7 +129,7 @@ async fn test_serve_stale_on_servfail() {
 async fn test_stale_while_revalidate_refresh() {
     let response = make_a_response([93, 184, 216, 34], 2);
     let mock = Arc::new(MockUpstream::new(response));
-    let forwarder = DnsForwarder::new(mock.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&mock) as _, test_cache(), test_router());
     let query = make_a_query();
 
     forwarder.resolve(&query).await.expect("initial resolve");
@@ -179,7 +179,7 @@ async fn background_refresh_rejects_a_mismatched_question_before_cache_write() {
     let upstream = Arc::new(InvalidRefreshUpstream {
         calls: AtomicUsize::new(0),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
     let service = forwarder.cache_service().await;
     let query = make_a_query();
     forwarder.resolve(&query).await.expect("prime cache");
@@ -228,7 +228,7 @@ async fn hot_near_expiry_hits_own_one_refresh_task_and_close_cleans_it() {
         refresh_entered: tokio::sync::Notify::new(),
     });
     let forwarder = Arc::new(DnsForwarder::new(
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
         test_cache(),
         test_router(),
     ));
@@ -274,7 +274,7 @@ async fn compatibility_default_scope_refresh_keeps_compatibility_planning() {
         })
         .expect("router"),
     );
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), router);
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), router);
     let query = make_a_query();
 
     forwarder
@@ -340,7 +340,11 @@ async fn source_selected_near_expiry_hits_share_one_refresh() {
         })
         .expect("router"),
     );
-    let forwarder = Arc::new(DnsForwarder::new(upstream.clone(), test_cache(), router));
+    let forwarder = Arc::new(DnsForwarder::new(
+        Arc::clone(&upstream) as _,
+        test_cache(),
+        router,
+    ));
     let flights = forwarder.singleflight();
     let query = make_a_query();
     forwarder
@@ -464,7 +468,7 @@ async fn stale_response_keeps_source_aware_preferred_family_projection() {
     let query = build_dns_query("example.com", 28);
     let priming = DnsForwarder::new(
         Arc::new(StalePreferenceUpstream),
-        cache.clone(),
+        Arc::clone(&cache),
         Arc::clone(&router),
     )
     .with_strategy(DnsStrategy::PreferIpv4);
@@ -513,7 +517,7 @@ async fn refresh_nxdomain_without_soa_retires_the_refreshed_positive() {
         refresh_entered: tokio::sync::Notify::new(),
         refresh_release: tokio::sync::Semaphore::new(0),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
     forwarder.resolve_outcome(&query).await.expect("initial");
     let cached = forwarder.resolve_outcome(&query).await.expect("cache hit");
     assert_eq!(cached.provenance(), Provenance::Cache);
@@ -543,7 +547,7 @@ async fn foreground_nxdomain_retires_expired_positive() {
         refresh_entered: tokio::sync::Notify::new(),
         refresh_release: tokio::sync::Semaphore::new(0),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
     forwarder.resolve_outcome(&query).await.expect("initial");
     forwarder
         .cache_service()
@@ -571,8 +575,8 @@ async fn foreground_zero_ttl_positive_retires_expired_positive() {
         refresh_entered: tokio::sync::Notify::new(),
         refresh_release: tokio::sync::Semaphore::new(0),
     });
-    let forwarder =
-        DnsForwarder::new(upstream.clone(), test_cache(), test_router()).with_cache_ttl(0);
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router())
+        .with_cache_ttl(0);
     forwarder.resolve_outcome(&query).await.expect("initial");
     forwarder
         .cache_service()
@@ -607,7 +611,7 @@ async fn owning_refresh_publishes_a_changed_positive() {
         refresh_entered: tokio::sync::Notify::new(),
         refresh_release: tokio::sync::Semaphore::new(0),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
 
     forwarder.resolve_outcome(&query).await.expect("initial");
     let cached = forwarder.resolve_outcome(&query).await.expect("cache hit");
@@ -643,7 +647,11 @@ async fn held_refresh_does_not_overwrite_a_newer_foreground_nxdomain() {
         refresh_release: tokio::sync::Semaphore::new(0),
     });
     let cache = test_cache();
-    let forwarder = DnsForwarder::new(upstream.clone(), cache.clone(), test_router());
+    let forwarder = DnsForwarder::new(
+        Arc::clone(&upstream) as _,
+        Arc::clone(&cache),
+        test_router(),
+    );
 
     forwarder.resolve_outcome(&query).await.expect("initial");
     forwarder.resolve_outcome(&query).await.expect("cache hit");
@@ -692,7 +700,7 @@ async fn held_refresh_does_not_overwrite_a_newer_foreground_positive() {
             refresh_release: tokio::sync::Semaphore::new(0),
         });
         let cache = test_cache();
-        let forwarder = DnsForwarder::new(upstream.clone(), cache, test_router());
+        let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, cache, test_router());
 
         forwarder.resolve_outcome(&query).await.expect("initial");
         forwarder.resolve_outcome(&query).await.expect("cache hit");
@@ -742,7 +750,7 @@ async fn refresh_servfail_keeps_the_stale_positive() {
         refresh_entered: tokio::sync::Notify::new(),
         refresh_release: tokio::sync::Semaphore::new(0),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), test_router());
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), test_router());
 
     forwarder.resolve_outcome(&query).await.expect("initial");
     forwarder.resolve_outcome(&query).await.expect("cache hit");

@@ -942,7 +942,7 @@ async fn tcp_pool_reuses_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let accepts2 = accepts.clone();
+    let accepts2 = Arc::clone(&accepts);
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         accepts2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1111,7 +1111,7 @@ async fn forwarder_cache_hit_all_protocols_udp() {
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = udp.local_addr().unwrap();
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hits2 = hits.clone();
+    let hits2 = Arc::clone(&hits);
     tokio::spawn(async move {
         let mut buf = [0u8; 512];
         loop {
@@ -1282,12 +1282,12 @@ async fn live_google_doh_request_path() {
         .unwrap(),
     );
     let pool = Arc::new(
-        UpstreamPool::new(&[upstream], router.clone())
+        UpstreamPool::new(&[upstream], Arc::clone(&router))
             .unwrap()
             .with_timeouts(Duration::from_secs(5), Duration::from_secs(10)),
     );
     let cache = Arc::new(Mutex::new(DnsCache::new(64)));
-    let forwarder = DnsForwarder::new(pool.clone(), cache.clone(), router)
+    let forwarder = DnsForwarder::new(Arc::clone(&pool) as _, Arc::clone(&cache), router)
         .with_strategy(honk_config::dns::DnsStrategy::Both)
         .with_cache_ttl(0); // keep answer TTL for inspection
 

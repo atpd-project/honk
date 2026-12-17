@@ -306,7 +306,7 @@ async fn receive_task_last_arc_releases_blocked_creator() {
 
         start_tx.send(()).unwrap();
         let a_task = tokio::spawn({
-            let a_weak = a_weak.clone();
+            let a_weak = std::sync::Weak::clone(&a_weak);
             async move {
                 let result = a_query.await;
                 let receive_references = a_weak.strong_count();

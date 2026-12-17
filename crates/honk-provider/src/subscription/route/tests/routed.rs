@@ -225,7 +225,7 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
             config.groups.clone(),
         )
         .unwrap()
-        .with_group_manager_snapshot(routing.group_manager.read().clone());
+        .with_group_manager_snapshot(Arc::clone(&routing.group_manager.read()));
         dns.set_runtime_generation(generation).unwrap();
         let query = build_dns_query("control.example", 1);
         let (answer, ()) = tokio::join!(dns.query("dns", &query), async {

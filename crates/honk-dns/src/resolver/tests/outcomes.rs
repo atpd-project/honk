@@ -127,7 +127,7 @@ async fn strategies_issue_exact_eligible_branches_and_preserve_prefer_semantics(
         (DnsStrategy::Ipv6Only, [0, 1], [0, 1]),
     ] {
         let pool = ScriptedPool::new(Reply::Address(300), Reply::Address(90));
-        let resolved = resolver_with_strategy(pool.clone(), strategy)
+        let resolved = resolver_with_strategy(Arc::clone(&pool) as _, strategy)
             .resolve("example.com")
             .await
             .expect("strategy result");
@@ -143,7 +143,7 @@ async fn strategies_issue_exact_eligible_branches_and_preserve_prefer_semantics(
 #[tokio::test]
 async fn one_usable_family_survives_sibling_failure_or_nxdomain() {
     let ipv6_pool = ScriptedPool::new(Reply::Failure, Reply::Address(90));
-    let ipv6 = resolver_with_strategy(ipv6_pool.clone(), DnsStrategy::Both)
+    let ipv6 = resolver_with_strategy(Arc::clone(&ipv6_pool) as _, DnsStrategy::Both)
         .resolve("example.com")
         .await
         .expect("AAAA partial success");
@@ -153,7 +153,7 @@ async fn one_usable_family_survives_sibling_failure_or_nxdomain() {
     assert_eq!(ipv6_pool.counts(), [1, 1]);
 
     let ipv4_pool = ScriptedPool::new(Reply::Address(300), Reply::Nxdomain);
-    let ipv4 = resolver_with_strategy(ipv4_pool.clone(), DnsStrategy::Both)
+    let ipv4 = resolver_with_strategy(Arc::clone(&ipv4_pool) as _, DnsStrategy::Both)
         .resolve("example.com")
         .await
         .expect("A partial success");
@@ -240,14 +240,14 @@ async fn packet_rejection_survives_no_fallback_and_source_resolution() {
 #[tokio::test]
 async fn shared_packet_rejection_skips_bootstrap_fallback() {
     let pool = ScriptedPool::blocked_rejection();
-    let service = service(DnsStrategy::Both, pool.clone());
+    let service = service(DnsStrategy::Both, Arc::clone(&pool) as _);
     let flights = service.forwarder().singleflight().clone();
     let fallback_calls = Arc::new(AtomicUsize::new(0));
     let both_entered = pool.entered.notified();
     tokio::pin!(both_entered);
 
     let first_service = service.clone();
-    let first_calls = fallback_calls.clone();
+    let first_calls = Arc::clone(&fallback_calls);
     let first = tokio::spawn(async move {
         first_service
             .resolve_name_with_fallback("example.com", move |_| async move {
@@ -260,7 +260,7 @@ async fn shared_packet_rejection_skips_bootstrap_fallback() {
         .await
         .expect("both family exchanges entered");
 
-    let second_calls = fallback_calls.clone();
+    let second_calls = Arc::clone(&fallback_calls);
     let second = tokio::spawn(async move {
         service
             .resolve_name_with_fallback("example.com", move |_| async move {
@@ -316,7 +316,7 @@ async fn source_specific_resolution_is_strict_and_uses_sip() {
         action: honk_config::dns::DnsRequestAction::Upstream("default".into()),
     }];
     config.routing.request.fallback = honk_config::dns::DnsRequestAction::Reject;
-    let resolver = resolver_with_config(pool.clone(), &config);
+    let resolver = resolver_with_config(Arc::clone(&pool) as _, &config);
 
     let resolved = resolver
         .resolve_for_source("example.com", "192.0.2.10:12345".parse().unwrap())
@@ -334,7 +334,7 @@ async fn source_specific_resolution_is_strict_and_uses_sip() {
     config.routing.request.fallback =
         honk_config::dns::DnsRequestAction::Upstream("default".into());
     let asis_pool = ScriptedPool::new(Reply::Address(300), Reply::Failure);
-    let asis = resolver_with_config(asis_pool.clone(), &config)
+    let asis = resolver_with_config(Arc::clone(&asis_pool) as _, &config)
         .resolve_for_source("example.com", "192.0.2.10:12345".parse().unwrap())
         .await;
     assert!(asis.is_err());
@@ -364,7 +364,7 @@ async fn source_resolution_rejects_asis_from_either_family() {
     config.routing.request.fallback =
         honk_config::dns::DnsRequestAction::Upstream("default".into());
 
-    let error = resolver_with_config(pool.clone(), &config)
+    let error = resolver_with_config(Arc::clone(&pool) as _, &config)
         .resolve_for_source("example.com", "192.0.2.10:12345".parse().unwrap())
         .await
         .expect_err("A asis without an original destination must fail the whole lookup");
@@ -378,7 +378,7 @@ async fn parent_cancellation_drops_both_flights_and_waiters() {
     let pool = ScriptedPool::blocked();
     let both_entered = pool.entered.notified();
     tokio::pin!(both_entered);
-    let service = service(DnsStrategy::Both, pool.clone());
+    let service = service(DnsStrategy::Both, Arc::clone(&pool) as _);
     let flights = service.forwarder().singleflight().clone();
     let lookup_service = service.clone();
     let lookup = tokio::spawn(async move { lookup_service.resolve_name("example.com").await });
@@ -397,7 +397,7 @@ async fn literal_ip_skips_dns_and_fallback() {
     let pool = ScriptedPool::new(Reply::Failure, Reply::Failure);
     let fallback_calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&fallback_calls);
-    let resolved = service(DnsStrategy::Both, pool.clone())
+    let resolved = service(DnsStrategy::Both, Arc::clone(&pool) as _)
         .resolve_name_with_fallback("192.0.2.44", move |_| async move {
             observed.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
@@ -454,9 +454,9 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).expect("router"));
     let forwarder = Arc::new(
         DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(Mutex::new(DnsCache::new(32))),
-            router.clone(),
+            Arc::clone(&router),
         )
         .with_strategy(config.strategy)
         .with_node_hosts(
@@ -490,12 +490,12 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
             )),
             outbound_runtime: None,
             transport: Arc::new(
-                crate::upstream_pool::UpstreamPool::new(&[], router.clone()).unwrap(),
+                crate::upstream_pool::UpstreamPool::new(&[], Arc::clone(&router)).unwrap(),
             ),
         })
     };
     let provider = Arc::new(DnsServiceProvider::new(runtime(1, forwarder)));
-    let service = DnsService::with_provider(provider.clone());
+    let service = DnsService::with_provider(Arc::clone(&provider));
     #[cfg(feature = "native-api")]
     let pinned = service.pin_name_resolution(None).unwrap();
 
@@ -533,9 +533,9 @@ async fn node_host_lookup_uses_its_subtag_upstream_without_response_requery_or_c
     let pending = service.resolve_node_host("node.private.example");
     let replacement = Arc::new(
         DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(Mutex::new(DnsCache::new(32))),
-            router.clone(),
+            Arc::clone(&router),
         )
         .with_strategy(config.strategy)
         .with_node_hosts(
@@ -626,7 +626,7 @@ async fn claimed_node_host_keeps_both_families_under_a_prefer_strategy() {
     .dns;
     let pool = ScriptedPool::new(Reply::Address(300), Reply::Address(300));
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(Mutex::new(DnsCache::new(32))),
         Arc::new(DnsRouter::new_from_dns_config(&config).expect("router")),
     )

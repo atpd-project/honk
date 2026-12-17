@@ -66,10 +66,10 @@ async fn diagnostic_force_precedes_reject_and_bypass_preserves_cached_answer() {
     let (address, worker, mut calls) = loopback_dns().await;
     let config = config_for(address);
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
     let forwarder =
         Arc::new(DnsForwarder::new(pool, test_cache(), router).with_configured_upstreams(&config));
-    let service = crate::DnsService::with_forwarder(forwarder.clone());
+    let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
     let normal = ResolveOptions {
         cache: CacheAccess::Normal,
         forced_upstream: Some(UpstreamTag::new("unreferenced").unwrap()),
@@ -139,13 +139,13 @@ async fn diagnostic_bypass_and_force_propagate_to_preferred_sibling() {
     let mut config = config_for(address);
     config.strategy = DnsStrategy::PreferIpv4;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(
         DnsForwarder::new(pool, test_cache(), router)
             .with_strategy(config.strategy)
             .with_configured_upstreams(&config),
     );
-    let service = crate::DnsService::with_forwarder(forwarder.clone());
+    let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
     let options = ResolveOptions {
         cache: CacheAccess::Bypass,
         forced_upstream: Some(UpstreamTag::new("unreferenced").unwrap()),
@@ -187,13 +187,13 @@ async fn source_resolution_logs_real_ipv6_client_but_diagnostic_does_not() {
     config.strategy = DnsStrategy::Ipv4Only;
     config.routing.request.fallback = DnsRequestAction::Upstream("unreferenced".into());
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(
         DnsForwarder::new(pool, test_cache(), router)
             .with_strategy(config.strategy)
             .with_configured_upstreams(&config),
     );
-    let service = crate::DnsService::with_forwarder(forwarder.clone());
+    let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
     let recorder = Arc::new(crate::observe::DnsRecorder::new(
         "client-resolution".into(),
         std::sync::Weak::new(),
@@ -231,10 +231,10 @@ async fn diagnostic_bypass_ignores_negative_without_replacing_it_or_joining_flig
     let mut config = config_for(address);
     config.routing.request.fallback = DnsRequestAction::AsIs;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
     let forwarder =
         Arc::new(DnsForwarder::new(pool, test_cache(), router).with_configured_upstreams(&config));
-    let service = crate::DnsService::with_forwarder(forwarder.clone());
+    let service = crate::DnsService::with_forwarder(Arc::clone(&forwarder));
     let query = build_dns_query("example.com", 1);
     let parsed =
         crate::query::QueryContext::parse_with_profile(&query, IngressProfile::Api).unwrap();

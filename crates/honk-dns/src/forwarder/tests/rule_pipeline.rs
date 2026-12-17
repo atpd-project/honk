@@ -52,7 +52,7 @@ async fn test_response_requery_stops_at_depth_limit() {
     let upstream = Arc::new(RecordingUpstream {
         calls: std::sync::Mutex::new(Vec::new()),
     });
-    let forwarder = DnsForwarder::new(upstream.clone(), test_cache(), router);
+    let forwarder = DnsForwarder::new(Arc::clone(&upstream) as _, test_cache(), router);
 
     let response = forwarder.resolve(&make_a_query()).await.unwrap();
 
@@ -72,7 +72,7 @@ async fn test_optimistic_cache_ttl_overrides_answer_ttl() {
     let cache = test_cache();
     let forwarder = DnsForwarder::new(
         mock as Arc<dyn DnsUpstreamPool>,
-        cache.clone(),
+        Arc::clone(&cache),
         test_router(),
     )
     .with_cache_ttl(600);
@@ -122,7 +122,7 @@ async fn test_request_reject_skips_upstream() {
         .unwrap(),
     );
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         router,
     );
@@ -184,7 +184,7 @@ async fn test_qtype_routes_to_named_upstream() {
         .unwrap(),
     );
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         router,
     )
@@ -250,7 +250,7 @@ async fn test_response_requery_switches_upstream() {
         .unwrap(),
     );
     let forwarder = DnsForwarder::new(
-        mock.clone() as Arc<dyn DnsUpstreamPool>,
+        Arc::clone(&mock) as Arc<dyn DnsUpstreamPool>,
         test_cache(),
         router,
     );

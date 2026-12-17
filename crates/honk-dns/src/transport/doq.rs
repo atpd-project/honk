@@ -364,13 +364,13 @@ mod tests {
                     .iter()
                     .find(|step| step["stage"] == "dns" && step["data"]["status"] == "succeeded")
                     .unwrap();
-                let physical: Vec<_> = steps
+                let physical_count = steps
                     .iter()
                     .filter(|step| {
                         step["stage"] == "outbound" && step["data"]["kind"] == "transport"
                     })
-                    .collect();
-                assert_eq!(physical.len(), if index == 0 { 2 } else { 0 }, "{view:#}");
+                    .count();
+                assert_eq!(physical_count, if index == 0 { 2 } else { 0 }, "{view:#}");
                 let attached: Vec<_> = steps
                     .iter()
                     .filter(|step| step["data"]["reason"] == "dns_transport_attached")

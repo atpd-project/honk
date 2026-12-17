@@ -109,7 +109,7 @@ fn runtime_with_outbound(
         forwarder,
         routing_projection: Arc::new(RoutingProjectionSnapshot::new(generation, router)),
         outbound_runtime,
-        transport: transport.clone(),
+        transport: Arc::clone(&transport) as _,
     });
     (runtime, transport)
 }
@@ -405,7 +405,7 @@ fn prefetch_runtime(transport: Arc<BlockingTransport>) -> Arc<DnsRuntime> {
         forwarder,
         routing_projection: Arc::new(RoutingProjectionSnapshot::new(1, router)),
         outbound_runtime: None,
-        transport: transport.clone(),
+        transport,
     })
 }
 

@@ -292,7 +292,7 @@ async fn refresh_queue_refusal_wakes_idempotent_waiters_and_shutdown_settles_acc
         );
         let record = Arc::new(Recorded::default());
         state.refresh(
-            authorized.subscription.clone(),
+            authorized.subscription,
             Box::new(MockReport(Arc::clone(&record))),
         );
         if index == MAX_REFRESH_QUEUE {

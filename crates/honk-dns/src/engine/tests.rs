@@ -231,7 +231,7 @@ async fn typed_outcome_tracks_positive_requery_and_caller_rendering() {
     let forwarder = DnsForwarder::new(
         exchange(
             [("first", Ok(first)), ("second", Ok(second))],
-            Some(cache.clone()),
+            Some(Arc::clone(&cache)),
         ),
         cache,
         router("first", rules, None),
@@ -388,7 +388,7 @@ async fn compatibility_only_cycle_response_is_not_reused_by_strict_lookup() {
     }];
     let upstream = exchange([("first", Ok(answer.clone())), ("first", Ok(answer))], None);
     let forwarder = DnsForwarder::new(
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
         Arc::new(Mutex::new(DnsCache::new(8))),
         router("first", cycle_rules, None),
     );
@@ -482,8 +482,8 @@ async fn stale_outcome_covers_upstream_error_and_servfail_without_sleeping() {
         .insert_expired_exact_for_test(cache_key, cached, 30);
     let error_forwarder = DnsForwarder::new(
         exchange([("first", Err(anyhow::anyhow!("offline")))], None),
-        cache.clone(),
-        routing.clone(),
+        Arc::clone(&cache),
+        Arc::clone(&routing),
     );
     let mut servfail = response(&query, [1, 1, 1, 1], 30);
     servfail[3] = 0x82;
@@ -552,8 +552,8 @@ async fn packet_rejection_does_not_serve_expired_positive() {
             );
             let forwarder = DnsForwarder::new(
                 exchange([("first", Err(source.into()))], None),
-                cache.clone(),
-                routing.clone(),
+                Arc::clone(&cache),
+                Arc::clone(&routing),
             );
             let error = if strict {
                 anyhow::Error::from(
@@ -619,7 +619,7 @@ async fn strict_asis_without_destination_errors_but_raw_wrapper_uses_default() {
     };
     let pool = exchange([("default", Ok(response(&query, [1, 2, 3, 4], 30)))], None);
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(Mutex::new(DnsCache::new(8))),
         Arc::new(DnsRouter::new(&routing).expect("router")),
     );
@@ -651,7 +651,7 @@ async fn ineligible_queries_bypass_cache_while_eligible_queries_reuse_it() {
             None,
         );
         let forwarder = DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(Mutex::new(DnsCache::new(8))),
             router("first", Vec::new(), None),
         );
@@ -673,7 +673,7 @@ async fn ineligible_queries_bypass_cache_while_eligible_queries_reuse_it() {
     let eligible = build_dns_query("example.com", 1);
     let eligible_pool = exchange([("first", Ok(response(&eligible, [3, 3, 3, 3], 30)))], None);
     let eligible_forwarder = DnsForwarder::new(
-        eligible_pool.clone(),
+        Arc::clone(&eligible_pool) as _,
         Arc::new(Mutex::new(DnsCache::new(8))),
         router("first", Vec::new(), None),
     );
@@ -735,7 +735,7 @@ async fn negative_outcome_expiry_matches_insert_and_cache_hit_lifetime() {
     let nxdomain = crate::forwarder::make_nxdomain_response(&query, 30, 20);
     let pool = exchange([("first", Ok(nxdomain))], None);
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(Mutex::new(DnsCache::new(8))),
         router("first", Vec::new(), None),
     )
@@ -812,7 +812,7 @@ async fn fakeip_rule_allocates_persistent_addresses_without_upstream_or_cache() 
         inet6_range: None,
     };
     let forwarder = DnsForwarder::new(
-        pool.clone(),
+        Arc::clone(&pool) as _,
         Arc::new(Mutex::new(DnsCache::new(8))),
         Arc::new(DnsRouter::new(&routing).expect("router")),
     )

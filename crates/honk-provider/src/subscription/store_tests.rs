@@ -280,7 +280,7 @@ async fn a_disabled_legacy_body_is_imported_when_a_later_start_enables_it() {
     // Restart without network, with the subscription enabled again.
     off.enabled = true;
     let store = SubscriptionStore::in_dir(temp.path());
-    LegacySubscriptionStore::import(store.state(), [root.clone()], &[on.clone(), off.clone()])
+    LegacySubscriptionStore::import(store.state(), [root.clone()], &[on, off.clone()])
         .unwrap()
         .remove();
     assert_eq!(

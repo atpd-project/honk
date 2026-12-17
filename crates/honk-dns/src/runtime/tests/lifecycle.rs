@@ -26,7 +26,7 @@ fn wire_runtime(
     }];
     let dns_router = Arc::new(DnsRouter::new_from_dns_config(&config.dns).unwrap());
     let pool = Arc::new(UpstreamPool::new(&config.dns.upstream, Arc::clone(&dns_router)).unwrap());
-    let forwarder = Arc::new(DnsForwarder::new(pool.clone(), cache, dns_router));
+    let forwarder = Arc::new(DnsForwarder::new(Arc::clone(&pool) as _, cache, dns_router));
     let router = Arc::new(Router::new(&[], "direct").unwrap());
     (
         DnsRuntime::new(DnsRuntimeParts {
@@ -34,7 +34,7 @@ fn wire_runtime(
             forwarder,
             routing_projection: Arc::new(RoutingProjectionSnapshot::new(generation, router)),
             outbound_runtime: None,
-            transport: pool.clone(),
+            transport: Arc::clone(&pool) as _,
         }),
         pool,
     )
@@ -324,9 +324,9 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
 async fn pinned_probe_fallback_ends_when_its_dns_lease_is_cancelled() {
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let (_file, current) = node_host_runtime(1);
-    let provider = Arc::new(DnsServiceProvider::new(current.clone()));
+    let provider = Arc::new(DnsServiceProvider::new(Arc::clone(&current)));
     provider.enable_lifecycle();
-    let service = DnsService::with_provider(provider.clone());
+    let service = DnsService::with_provider(Arc::clone(&provider));
     let resolver = BootstrapResolver::parse(&server.local_addr().unwrap().to_string());
     let pinned = service.pin_name_resolution(resolver).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {

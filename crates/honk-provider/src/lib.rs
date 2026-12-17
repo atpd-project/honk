@@ -1,16 +1,5 @@
 #![recursion_limit = "256"]
 #![cfg_attr(not(unix), allow(dead_code))]
-// Allocation-hygiene lints guard production paths; test fixtures share Arcs freely.
-// ponytail: deferred debt W-5 (~180 test sites) — fix sites, then delete this allow.
-#![cfg_attr(
-    test,
-    allow(
-        clippy::clone_on_ref_ptr,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect
-    )
-)]
 
 //! Subscription/provider fetching, SQLite runtime state database (`state`),
 //! marked/routed HTTP download client (`marked_http`, `download_route`), and

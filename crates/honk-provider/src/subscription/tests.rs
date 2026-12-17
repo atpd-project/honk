@@ -546,7 +546,7 @@ async fn subscription_store_loads_pre_default_user_agent_key() {
     let restored = store.load_nodes(&sub).await.unwrap().unwrap();
     assert_eq!(restored[0].name, "stored");
 
-    let mut explicit_empty = sub.clone();
+    let mut explicit_empty = sub;
     explicit_empty.user_agent = Some(String::new());
     assert!(store.load_nodes(&explicit_empty).await.unwrap().is_some());
 }

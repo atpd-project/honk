@@ -30,7 +30,7 @@ async fn fixture() -> (
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     let gate = Arc::new(Semaphore::new(0));
-    let send_gate = gate.clone();
+    let send_gate = Arc::clone(&gate);
     let (calls, received) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let mut wire = [0; 512];
@@ -74,7 +74,7 @@ async fn fixture() -> (
     ];
     config.routing.request.fallback = DnsRequestAction::Upstream("loopback".into());
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
     let forwarder = Arc::new(DnsForwarder::new(
         pool,
         Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
@@ -136,12 +136,12 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
     .unwrap()
     .dns;
     let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-    let pool = Arc::new(UpstreamPool::new(&[], router.clone()).unwrap());
+    let pool = Arc::new(UpstreamPool::new(&[], Arc::clone(&router)).unwrap());
     let (compile_flow, compile_observation) = observer(&store);
     let forwarder = compile_observation.sync_scope(|| {
         Arc::new(
             DnsForwarder::new(
-                pool.clone(),
+                Arc::clone(&pool) as _,
                 Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
                 router,
             )
@@ -168,7 +168,7 @@ async fn node_subtag_selection_marks_only_executed_predicates_partial() {
         transport: pool,
     });
     let provider = Arc::new(DnsServiceProvider::new(runtime));
-    let service = DnsService::with_provider(provider.clone());
+    let service = DnsService::with_provider(Arc::clone(&provider));
     let pinned = service.pin_name_resolution(None).unwrap();
     let hook = crate::node_host::resolver(&service);
 
@@ -243,7 +243,7 @@ async fn node_hosts_without_subtag_rules_keep_complete_evidence() {
             let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
             DnsService::with_forwarder(Arc::new(
                 DnsForwarder::new(
-                    Arc::new(UpstreamPool::new(&[], router.clone()).unwrap()),
+                    Arc::new(UpstreamPool::new(&[], Arc::clone(&router)).unwrap()),
                     Arc::new(tokio::sync::Mutex::new(DnsCache::new(8))),
                     router,
                 )
@@ -579,7 +579,7 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
     scope_api(
         Arc::downgrade(&api),
         scope_catalog(
-            Some(consumed.clone()),
+            Some(Arc::clone(&consumed)),
             observer.scope(async {
                 let plan = observer.sync_scope(|| {
                     manager.selection_plan_for_target_with_health_fallback(
@@ -671,12 +671,12 @@ async fn tcp_wire_retry_keeps_distinct_lookup_ids_and_physical_parentage() {
         config.routing.request.fallback = DnsRequestAction::Upstream("retry".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let pool = Arc::new(
-            UpstreamPool::new(&config.upstream, router.clone())
+            UpstreamPool::new(&config.upstream, Arc::clone(&router))
                 .unwrap()
                 .with_timeouts(Duration::from_secs(2), Duration::from_secs(2)),
         );
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));
@@ -904,7 +904,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
         let pool = Arc::new(
             UpstreamPool::new_with_proxy(
                 &config.upstream,
-                router.clone(),
+                Arc::clone(&router),
                 Some(Arc::new(
                     honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
                 )),
@@ -917,7 +917,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             pool.set_group_manager_snapshot(manager);
         }
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));
@@ -935,7 +935,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
             let response = tokio::time::timeout(
                 Duration::from_secs(3),
                 scope_catalog(
-                    Some(catalog.clone()),
+                    Some(Arc::clone(&catalog)),
                     observation.scope(service.resolve(&query, IngressProfile::Internal)),
                 ),
             )
@@ -1085,9 +1085,9 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
         };
         config.routing.request.fallback = DnsRequestAction::Upstream("truncated".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
-        let pool = Arc::new(UpstreamPool::new(&config.upstream, router.clone()).unwrap());
+        let pool = Arc::new(UpstreamPool::new(&config.upstream, Arc::clone(&router)).unwrap());
         let service = DnsService::with_forwarder(Arc::new(DnsForwarder::new(
-            pool.clone(),
+            Arc::clone(&pool) as _,
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(64))),
             router,
         )));

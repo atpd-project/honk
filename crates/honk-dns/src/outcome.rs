@@ -291,7 +291,7 @@ impl DnsOutcome {
     ) -> Self {
         let query = crate::forwarder::build_dns_query("example.com", 1);
         let context = crate::query::QueryContext::parse(&query).expect("valid test query");
-        let mut response = query.clone();
+        let mut response = query;
         response[2] |= 0x80;
         let template =
             ResponseTemplate::validate(&context, &response).expect("valid test response");

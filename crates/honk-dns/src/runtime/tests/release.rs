@@ -31,7 +31,7 @@ fn pooled_runtime(
             .with_traffic_router_snapshot(Arc::clone(&traffic_router)),
     );
     let cache = Arc::new(Mutex::new(DnsCache::new(32)));
-    let forwarder = Arc::new(DnsForwarder::new(pool.clone(), cache, dns_router));
+    let forwarder = Arc::new(DnsForwarder::new(Arc::clone(&pool) as _, cache, dns_router));
     let projection = Arc::new(RoutingProjectionSnapshot::new(
         generation,
         Arc::new(Router::new(&[], "direct").unwrap()),

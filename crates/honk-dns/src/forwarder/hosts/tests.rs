@@ -478,7 +478,7 @@ async fn alias_answers_a_and_aaaa_with_cname_and_hosts_target_records() {
     let forwarder = rules_forwarder(
         "full:alias.test target.test\nfull:target.test 192.0.2.50 2001:db8::50\n",
         Default::default(),
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
 
     let mut query = build_dns_query("ALIAS.test", 1);
@@ -517,7 +517,7 @@ async fn alias_target_resolves_through_upstream_and_only_the_target_is_cached() 
     let forwarder = rules_forwarder(
         "domain:corp.test upstream.test\n",
         Default::default(),
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
     let query = build_dns_query("www.corp.test", 1);
 
@@ -581,11 +581,12 @@ async fn alias_target_nodata_nxdomain_and_failure() {
 }
 
 fn chain(hops: usize) -> String {
+    use std::fmt::Write as _;
     let mut rules = String::new();
     for hop in 0..hops {
-        rules.push_str(&format!("full:n{hop}.test n{}.test\n", hop + 1));
+        let _ = writeln!(rules, "full:n{hop}.test n{}.test", hop + 1);
     }
-    rules.push_str(&format!("full:n{hops}.test 192.0.2.60\n"));
+    let _ = writeln!(rules, "full:n{hops}.test 192.0.2.60");
     rules
 }
 
@@ -670,7 +671,7 @@ fn has_aliases_follows_the_final_definitions() {
 async fn alias_chains_follow_eight_hops_and_fail_beyond_or_on_a_loop() {
     let upstream = Arc::new(CountingUpstream::default());
 
-    let two = rules_forwarder(&chain(2), Default::default(), upstream.clone());
+    let two = rules_forwarder(&chain(2), Default::default(), Arc::clone(&upstream) as _);
     let outcome = two
         .resolve_outcome(&build_dns_query("n0.test", 1))
         .await
@@ -684,14 +685,14 @@ async fn alias_chains_follow_eight_hops_and_fail_beyond_or_on_a_loop() {
         ]
     );
 
-    let eight = rules_forwarder(&chain(8), Default::default(), upstream.clone());
+    let eight = rules_forwarder(&chain(8), Default::default(), Arc::clone(&upstream) as _);
     let outcome = eight
         .resolve_outcome(&build_dns_query("n0.test", 1))
         .await
         .expect("eight hops");
     assert_eq!(answers(outcome.rendered()).len(), 9);
 
-    let nine = rules_forwarder(&chain(9), Default::default(), upstream.clone());
+    let nine = rules_forwarder(&chain(9), Default::default(), Arc::clone(&upstream) as _);
     assert!(
         nine.resolve_outcome(&build_dns_query("n0.test", 1))
             .await
@@ -701,7 +702,7 @@ async fn alias_chains_follow_eight_hops_and_fail_beyond_or_on_a_loop() {
     let looped = rules_forwarder(
         "full:a.test b.test\nfull:b.test a.test\n",
         Default::default(),
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
     assert!(
         looped
@@ -718,7 +719,7 @@ async fn alias_leaves_other_qtypes_and_hard_filtered_families_alone() {
     let forwarder = rules_forwarder(
         "full:alias.test target.test\nfull:target.test 192.0.2.70 2001:db8::70\n",
         honk_config::dns::DnsStrategy::Ipv4Only,
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
 
     let txt = forwarder
@@ -763,7 +764,7 @@ async fn alias_rejects_unsupported_query_sections_before_io() {
     let forwarder = rules_forwarder(
         "full:a.test longer.example\n",
         Default::default(),
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
     for (section, owner) in [
         (6, vec![0]),
@@ -794,7 +795,7 @@ async fn alias_target_query_preserves_opt_options_flags_and_question_fields() {
     let forwarder = rules_forwarder(
         "full:a.test longer.example\n",
         Default::default(),
-        upstream.clone(),
+        Arc::clone(&upstream) as _,
     );
     for qtype in [1, 28] {
         for compressed in [false, true] {
@@ -1002,7 +1003,7 @@ async fn alias_keeps_target_request_and_response_rejections_without_target_ident
         }
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
         let mut forwarder = DnsForwarder::new(
-            upstream.clone(),
+            Arc::clone(&upstream) as _,
             Arc::new(Mutex::new(DnsCache::new(100))),
             router,
         )

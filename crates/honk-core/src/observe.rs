@@ -159,6 +159,33 @@ macro_rules! scope_pin {
 pub(crate) use scope_pin;
 
 #[cfg(test)]
+pub(crate) struct TestOwner {
+    flows: Arc<FlowStore>,
+}
+
+#[cfg(test)]
+impl TestOwner {
+    pub(crate) fn for_observation(obs: &Observation) -> Arc<dyn Owner> {
+        Arc::new(Self {
+            flows: Arc::clone(&obs.flows),
+        })
+    }
+}
+
+#[cfg(test)]
+impl Owner for TestOwner {
+    fn activate(&self, config: &Config) {
+        self.flows.set_recording(
+            config.experimental.native_api.enabled && config.experimental.native_api.record_flows,
+        );
+    }
+
+    fn pause_probes(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestEvents {
     kinds: parking_lot::Mutex<Vec<&'static str>>,

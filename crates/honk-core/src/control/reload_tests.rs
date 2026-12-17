@@ -1252,18 +1252,13 @@ fn source_update(content: &str) -> crate::configuration::SourceUpdate {
 #[tokio::test]
 async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
-    let native = Arc::new(crate::native_api::observation::NativeObservation::new(
-        &Config::default(),
-    ));
-    cp.native = Some(Arc::clone(&native.core));
-    cp.native_owner = Some(Arc::clone(&native) as _);
+    let core = crate::observe::Observation::for_test(&Config::default());
+    cp.native = Some(Arc::clone(&core));
+    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (observer, witness) = (Arc::clone(&native), Arc::clone(&seen));
+    let (observer, witness) = (Arc::clone(&core), Arc::clone(&seen));
     let _hook_guard = cp.set_pre_dns_publication_hook(move |_| {
-        witness.store(
-            observer.core.reloading(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        witness.store(observer.reloading(), std::sync::atomic::Ordering::SeqCst);
     });
     assert!(
         cp.apply_runtime_config(
@@ -1275,9 +1270,9 @@ async fn native_generation_is_reloading_until_the_activation_returns() {
         .accepted()
     );
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!native.core.reloading());
+    assert!(!core.reloading());
     let generation = cp.diagnostics.read().generation;
-    assert!(native.core.activated_at(generation).is_some());
+    assert!(core.activated_at(generation).is_some());
 }
 
 #[cfg(feature = "native-api")]
@@ -4794,7 +4789,13 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
 
     assert!(!tracing(&plane(native_config(80))), "startup");
     let mut cp = plane(native_config(1));
-    let _native = crate::native_api::observation::NativeObservation::attach(&mut cp).await;
+    let cfg = Arc::clone(&*cp.config.read().await);
+    let core = crate::observe::Observation::for_test(&cfg);
+    cp.attach_observation(
+        Arc::clone(&core),
+        crate::observe::TestOwner::for_observation(&core),
+    )
+    .await;
     assert!(tracing(&cp));
     cp.set_mode_state(Arc::new(parking_lot::RwLock::new(
         crate::mode::ModeState::new("Rule", "Proxy"),

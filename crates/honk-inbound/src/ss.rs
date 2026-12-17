@@ -89,6 +89,15 @@ pub async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
+    if cfg.managed {
+        let initial: Vec<(String, String)> = cfg
+            .effective_users()
+            .into_iter()
+            .map(|u| (u.name, u.credential))
+            .collect();
+        let handle = Arc::new(crate::ss_managed::ManagedShadowsocksHandle::new(initial));
+        crate::ss_managed::managed_registry().register(cfg.name.clone(), handle);
+    }
     let password = cfg
         .password
         .as_deref()

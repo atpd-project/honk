@@ -186,3 +186,46 @@ fn test_sing_box_listable_scalar_and_rule_semantics() {
     assert_eq!(config.routing.rules[2].outbound.as_str(), "block");
     assert_eq!(config.dns.routing.request.rules.len(), 2);
 }
+
+#[test]
+fn services_api_accepts_sing_box_listen_split_form() {
+    for (entry, expected) in [
+        (
+            r#"{ "type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": 9091 }"#,
+            "127.0.0.1:9091",
+        ),
+        (
+            r#"{ "type": "api", "listen": "::1", "listen_port": 9091 }"#,
+            "[::1]:9091",
+        ),
+        (
+            r#"{ "type": "api", "listen_port": 9091 }"#,
+            "127.0.0.1:9091",
+        ),
+        (
+            r#"{ "type": "api", "listen": "127.0.0.1:9091", "listen_port": 9091 }"#,
+            "127.0.0.1:9091",
+        ),
+    ] {
+        let json = format!(r#"{{ "services": [{entry}] }}"#);
+        let config = Config::from_json_str(&json).expect("parse services api entry");
+        assert!(config.experimental.native_api.enabled);
+        assert_eq!(config.experimental.native_api.listen, expected);
+    }
+}
+
+#[test]
+fn services_api_rejects_conflicting_or_invalid_listen_port() {
+    for entry in [
+        r#"{ "type": "api", "listen": "127.0.0.1:9090", "listen_port": 9091 }"#,
+        r#"{ "type": "api", "listen": "127.0.0.1", "listen_port": 0 }"#,
+        r#"{ "type": "api", "listen": "127.0.0.1", "listen_port": 65536 }"#,
+        r#"{ "type": "api", "listen": "127.0.0.1", "listen_port": "9091" }"#,
+    ] {
+        let json = format!(r#"{{ "services": [{entry}] }}"#);
+        assert!(
+            Config::from_json_str(&json).is_err(),
+            "entry should be rejected: {entry}"
+        );
+    }
+}

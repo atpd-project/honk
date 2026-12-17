@@ -13,10 +13,10 @@ path = "src/lib.rs"
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
-honk-netstack.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-router.workspace = true
+honk-service = { workspace = true, default-features = false }
 honk-inbound = { workspace = true, default-features = false, optional = true }
 honk-endpoint = { workspace = true, optional = true }
 honk-mcp = { workspace = true, optional = true }
@@ -100,7 +100,7 @@ default = ["clash-api", "jemalloc", "native-api", "rprx", "tailscale"]
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-outbound/tailscale", "dep:honk-tailscale"]
 # Cross-platform userspace InboundRouter (Router + GroupManager + OutboundRuntimeRegistry)
-userspace = ["dep:honk-inbound", "dep:honk-endpoint"]
+userspace = ["dep:honk-inbound", "dep:honk-endpoint", "honk-service/ssmapi"]
 # Enable multi-protocol proxy server inbounds (mixed, ss, vless, hysteria2)
 server = ["userspace", "honk-inbound/server-inbounds"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)

@@ -1,5 +1,5 @@
 //! Cross-platform Clash/Zashboard REST API [`Lifecycle`] component backed by
-//! [`crate::userspace::UserspaceRouter`].
+//! [`honk_core::userspace::UserspaceRouter`].
 //!
 //! Runs identically on Windows, macOS, Android, and Linux without pulling in
 //! Unix-only eBPF/control-plane modules.
@@ -23,14 +23,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 
-use crate::userspace::UserspaceRouter;
+use honk_core::userspace::UserspaceRouter;
 
 struct ApiState {
     userspace: Arc<UserspaceRouter>,
     secret: String,
 }
 
-/// Cross-platform Clash REST API hosted inside [`crate::box_runtime::BoxRuntime`].
+/// Cross-platform Clash REST API hosted inside [`honk_core::box_runtime::BoxRuntime`].
 pub struct UserspaceClashApiComponent {
     listen: String,
     secret: String,
@@ -162,7 +162,7 @@ async fn hello() -> impl IntoResponse {
 
 async fn version() -> impl IntoResponse {
     axum::Json(json!({
-        "version": crate::VERSION,
+        "version": honk_core::VERSION,
         "meta": true,
     }))
 }

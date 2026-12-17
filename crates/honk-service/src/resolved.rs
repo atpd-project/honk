@@ -82,11 +82,8 @@ impl Service for ResolvedService {
                         let query = buf[..n].to_vec();
                         let sock = Arc::clone(&sock);
                         tokio::spawn(async move {
-                            if let Ok(resp) = crate::dns::transport::special::query_local(
-                                &query,
-                                Duration::from_secs(3),
-                            )
-                            .await
+                            if let Some(resp) =
+                                answer_local_dns_query(&query, Duration::from_secs(3)).await
                             {
                                 let _ = sock.send_to(&resp, peer).await;
                             }
@@ -108,6 +105,77 @@ impl Service for ResolvedService {
         }
         Ok(())
     }
+}
+
+async fn answer_local_dns_query(query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut labels = Vec::new();
+    while pos < query.len() {
+        let len = query[pos] as usize;
+        pos += 1;
+        if len == 0 {
+            break;
+        }
+        if len > 63 || pos + len > query.len() {
+            return None;
+        }
+        labels.push(std::str::from_utf8(&query[pos..pos + len]).ok()?);
+        pos += len;
+    }
+    if pos + 4 > query.len() || labels.is_empty() {
+        return None;
+    }
+    let qtype = u16::from_be_bytes([query[pos], query[pos + 1]]);
+    let question_end = pos + 4;
+    let host = labels.join(".");
+
+    let addrs: Vec<std::net::IpAddr> =
+        match tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), 0))).await {
+            Ok(Ok(iter)) => iter
+                .map(|sa| sa.ip())
+                .filter(|ip| match qtype {
+                    1 => ip.is_ipv4(),
+                    28 => ip.is_ipv6(),
+                    _ => false,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+    let mut resp = Vec::with_capacity(question_end + addrs.len() * 28);
+    resp.extend_from_slice(&query[..2]); // TXID
+    let rd = query[2] & 0x01;
+    resp.push(0x81 | rd); // QR=1, RD
+    resp.push(0x80); // RA=1, NOERROR
+    resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    resp.extend_from_slice(&(addrs.len() as u16).to_be_bytes()); // ANCOUNT
+    resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    resp.extend_from_slice(&query[12..question_end]);
+
+    for ip in addrs {
+        resp.extend_from_slice(&0xC00Cu16.to_be_bytes()); // name pointer to offset 12
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
+                resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+                resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+                resp.extend_from_slice(&4u16.to_be_bytes());
+                resp.extend_from_slice(&v4.octets());
+            }
+            std::net::IpAddr::V6(v6) => {
+                resp.extend_from_slice(&28u16.to_be_bytes()); // TYPE AAAA
+                resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+                resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+                resp.extend_from_slice(&16u16.to_be_bytes());
+                resp.extend_from_slice(&v6.octets());
+            }
+        }
+    }
+    Some(resp)
 }
 
 #[cfg(test)]

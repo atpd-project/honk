@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "honk-box unified cross-platform CLI entrypoint (Linux eBPF, Android, Windows Wintun, and standalone server)"
+description = "honk-box unified cross-platform CLI entrypoint (Linux eBPF, Android, Windows TUN, and standalone server)"
 
 [lib]
 name = "honk_box"
@@ -33,14 +33,15 @@ core = [
 server = ["core", "honk-core/server"]
 ebpf = ["core", "honk-core/ebpf"]
 rprx = ["core", "honk-core/rprx"]
-clash-api = ["honk-core/clash-api"]
-native-api = ["honk-core/native-api"]
+clash-api = ["honk-core/clash-api", "dep:honk-api", "honk-api/clash-api"]
+native-api = ["honk-core/native-api", "dep:honk-api", "honk-api/native-api"]
 native-ui = ["honk-core/native-ui"]
 tailscale = ["honk-core/tailscale"]
 mcp = ["honk-core/mcp"]
 dns-syslog = ["core", "honk-core/dns-syslog"]
 
 [dependencies]
+honk-api = { workspace = true, default-features = false, optional = true }
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
 honk-endpoint.workspace = true

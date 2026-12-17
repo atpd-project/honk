@@ -1,0 +1,39 @@
+[package]
+name = "honk-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Orthogonal ecosystem services (oomkiller, ssmapi, derp, resolved, certificate providers) aligned with sing-box/service"
+
+[lib]
+name = "honk_service"
+path = "src/lib.rs"
+
+[features]
+default = ["ssmapi"]
+ssmapi = ["dep:honk-inbound", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-inbound = { workspace = true, default-features = false, optional = true }
+honk-netstack.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+boring.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio.workspace = true
+tokio-boring.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

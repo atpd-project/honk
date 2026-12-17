@@ -1836,6 +1836,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "honk-adapter",
+ "honk-config",
+ "honk-core",
+ "honk-outbound",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
+]
+
+[[package]]
 name = "honk-box"
 version = "0.1.0"
 dependencies = [
@@ -1844,6 +1863,7 @@ dependencies = [
  "boring",
  "chrono",
  "clap",
+ "honk-api",
  "honk-config",
  "honk-core",
  "honk-ebpf-common",
@@ -1930,11 +1950,11 @@ dependencies = [
  "honk-endpoint",
  "honk-inbound",
  "honk-mcp",
- "honk-netstack",
  "honk-nfqueue",
  "honk-outbound",
  "honk-platform",
  "honk-router",
+ "honk-service",
  "honk-tailscale",
  "http",
  "hyper",
@@ -2182,6 +2202,28 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "honk-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "boring",
+ "honk-adapter",
+ "honk-config",
+ "honk-inbound",
+ "honk-netstack",
+ "libc",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-boring",
+ "tracing",
+ "url",
 ]
 
 [[package]]

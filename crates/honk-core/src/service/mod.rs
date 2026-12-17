@@ -8,16 +8,10 @@ pub use honk_adapter::{Service, ServiceManager, StartStage};
 #[cfg(all(unix, feature = "native-api"))]
 pub mod api;
 
-#[cfg(all(feature = "userspace", feature = "native-api"))]
-pub mod userspace_native_api;
-
 #[cfg(feature = "mcp")]
 pub mod mcp;
 
-pub mod cert_provider;
-pub mod derp;
-pub mod oomkiller;
-pub mod resolved;
+pub use honk_service::{cert_provider, derp, oomkiller, resolved};
 
 #[cfg(feature = "userspace")]
-pub mod ssmapi;
+pub use honk_service::ssmapi;

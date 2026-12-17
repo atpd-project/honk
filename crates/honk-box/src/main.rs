@@ -200,7 +200,7 @@ mod userspace_entry {
         }
         #[cfg(feature = "clash-api")]
         if let Some(clash_api) =
-            honk_core::experimental::userspace_clash_api::UserspaceClashApiComponent::from_config(
+            honk_api::userspace_clash_api::UserspaceClashApiComponent::from_config(
                 &cfg,
                 Arc::clone(&userspace),
             )
@@ -209,7 +209,7 @@ mod userspace_entry {
         }
         #[cfg(feature = "native-api")]
         if let Some(native_api) =
-            honk_core::service::userspace_native_api::UserspaceNativeApiComponent::from_config(
+            honk_api::userspace_native_api::UserspaceNativeApiComponent::from_config(
                 &cfg,
                 Arc::clone(&userspace),
             )

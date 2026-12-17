@@ -4,9 +4,6 @@
 #[cfg(all(unix, feature = "clash-api"))]
 pub mod clash_api;
 
-#[cfg(all(feature = "userspace", feature = "clash-api"))]
-pub mod userspace_clash_api;
-
 pub mod mode;
 
 #[cfg(unix)]

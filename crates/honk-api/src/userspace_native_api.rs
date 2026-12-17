@@ -1,5 +1,5 @@
 //! Cross-platform Native REST API & Streamable HTTP MCP [`Lifecycle`] component
-//! backed by [`crate::userspace::UserspaceRouter`].
+//! backed by [`honk_core::userspace::UserspaceRouter`].
 //!
 //! Runs identically on Windows, macOS, Android, and Linux userspace without
 //! depending on Unix-only eBPF or `ControlPlane` internals.
@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 
-use crate::userspace::UserspaceRouter;
+use honk_core::userspace::UserspaceRouter;
 
 struct NativeApiState {
     userspace: Arc<UserspaceRouter>,
@@ -191,7 +191,7 @@ fn build_router(state: Arc<NativeApiState>, mcp_path: &str) -> Router {
 async fn get_health() -> impl IntoResponse {
     axum::Json(json!({
         "status": "ok",
-        "version": crate::VERSION,
+        "version": honk_core::VERSION,
         "platform": std::env::consts::OS,
     }))
 }
@@ -200,7 +200,7 @@ fn runtime_status_json(u: &UserspaceRouter) -> Value {
     let mode = u.mode_state().read().mode.clone();
     let tracker = u.connection_tracker();
     json!({
-        "version": crate::VERSION,
+        "version": honk_core::VERSION,
         "platform": std::env::consts::OS,
         "mode": mode,
         "dns_enabled": u.dns_resolver().is_some(),
@@ -352,7 +352,7 @@ async fn handle_mcp_post(State(s): State<Arc<NativeApiState>>, body: Bytes) -> R
         "initialize" => json!({
             "protocolVersion": "2025-03-26",
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "honk-box", "version": crate::VERSION }
+            "serverInfo": { "name": "honk-box", "version": honk_core::VERSION }
         }),
         "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
         "tools/list" => {

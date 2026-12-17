@@ -6,9 +6,15 @@ NFQUEUE 以 fail-closed 方式保留語意尚未明確的 LAN 轉送 UDP 原始�
 
 這條路徑由 `global.nfqueue_enable` 控制，預設開啟。設為 `false` 即關閉：
 
-```dae
-global {
-    nfqueue_enable: false
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "nfqueue_enable": false
+    }
+  ]
 }
 ```
 

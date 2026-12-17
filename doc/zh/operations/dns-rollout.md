@@ -21,7 +21,7 @@
    just dns-smoke
    ```
 
-   该命令构建 debug 版 `honk-core`，并用 `--mock-ebpf` 启动真实进程。它分别通过 UDP 和一条持久 TCP 连接，在配置不变的 SIGHUP 前后各验证一次配置中的 loopback listener。命令返回前会停止进程并清除全部临时资源。
+   该命令构建 debug 版 `honk-box`，并用 `--mock-ebpf` 启动真实进程。它分别通过 UDP 和一条持久 TCP 连接，在配置不变的 SIGHUP 前后各验证一次配置中的 loopback listener。命令返回前会停止进程并清除全部临时资源。
 3. 用常规服务管理器暂停已安装的服务，把当前二进制和配置复制到带时间戳的只读回滚路径。
 4. 服务暂停期间备份持久化状态（`<data_dir>/state/` 或 `cache.db`），并保留所有权和权限模式。启用 `global.store_subscribe` 时，还要备份旧订阅存储，也就是 `<data_dir>/.sub`、`/var/share/honk/.sub` 与 `./.sub` 里第一个找到的私有 `.sub` 目录。带状态数据库的候选版本首次启动时会导入并删除其中的 `*.sub` 正文。记录二进制、配置、状态和 `.sub` 备份的校验和。不要删除、改写、压缩整理或迁移数据库。
 5. 重启旧版本，做完 UDP 和 TCP 的 DNS 冒烟检查，确认回滚文件可用后再继续。
@@ -34,7 +34,7 @@
 
    ```bash
    just build-ebpf
-   cargo build --release -p honk-core --features ebpf
+   cargo build --release -p honk-box --features ebpf
    ```
 
    确认 eBPF 目标文件含 `.BTF`，并保留构建日志。

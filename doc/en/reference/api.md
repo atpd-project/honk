@@ -12,11 +12,11 @@ Enable the opt-in `native-api` Cargo feature with `--features native-api` (or `n
 | `-native-api` | Yes | No | No |
 | `-clash-api` | No | No | Yes |
 
-The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is still `.dae`: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
+The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
 The native contract covers authentication, node and provider management, geodata and automatic-policy overrides. It follows [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f) and adds local extensions such as `read_only_reason` and geodata cron schedules. The locally tested contract is `crates/honk-core/tests/fixtures/native_api_openapi.yaml`. Native runtime mode stays gated, and honk does not advertise `full_transparency`.
 
-Source administration needs a captured `.dae` startup. Writes also need `config_write` and either a nonempty secret or `password_auth`. Check current capabilities and source permissions instead of inferring availability from route names.
+Source administration needs a captured JSON startup. Writes also need `config_write` and either a nonempty secret or `password_auth`. Check current capabilities and source permissions instead of inferring availability from route names.
 
 | Method | Path | Meaning |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ Source administration needs a captured `.dae` startup. Writes also need `config_
 | GET | `/api/v1/config`, `/api/v1/config/sources/{source_id}` | Authenticated accepted source metadata and content, with listener-secret values masked. |
 | POST | `/api/v1/config/validate` | Offline `syntax` or `full` candidate validation, without writing or activation. |
 | PUT | `/api/v1/config/sources/{source_id}` | Authorized whole-source replacement with RFC 9110 `If-Match`, then a real reload operation. |
-| POST | `/api/v1/config/sources` | Create one new `.dae` file that an include pattern loads, then a real reload operation. |
+| POST | `/api/v1/config/sources` | Create one new `.json` file that an include pattern loads, then a real reload operation. |
 | POST | `/api/v1/operations/reload` | Queue a reload from disk; accepts an empty body or JSON `{}`. |
 | POST | `/api/v1/operations/suspend`, `/api/v1/operations/resume` | Registered but unavailable; return `404 capability_not_supported`. |
 | GET | `/api/v1/operations/{id}` | Actual queued/running/succeeded/failed state and safe result/error for admitted operations. |
@@ -323,7 +323,7 @@ If the commit or rollback fails, the row's durability is uncertain. The process 
 
 Once setup claims the credential state, discovery reports `setup_required:false`, even while durability is indeterminate. Such a write returns 503 with `durability_confirmed:false` and no `Retry-After`, and does not claim `written:true`. Restart honk to establish the stored account state.
 
-There is no HTTP password reset. To recover access, stop honk, run `honk-core admin reset`, restart, and run setup again. Moving `<data_dir>/state` aside also works but discards every other persisted state.
+There is no HTTP password reset. To recover access, stop honk, run `honk-box admin reset`, restart, and run setup again. Moving `<data_dir>/state` aside also works but discards every other persisted state.
 
 Reset takes the exclusive state-directory lock before checking whether the database exists, so it cannot race a first startup that is creating it.
 
@@ -531,7 +531,7 @@ Only URLTest groups report or accept `tolerance`. Other policies report null and
 
 `remove` is accepted. A patch that switches the policy to URLTest may set `tolerance`.
 
-Removing a field or setting it to null restores its dae default. If the source omits `tolerance` or `interrupt_connections`, GET reports null. The engine still applies `global.check_tolerance` or the default `interrupt_connections: false`.
+Removing a field or setting it to null restores its default. If the source omits `tolerance` or `interrupt_connections`, GET reports null. The engine still applies `global.check_tolerance` or the default `interrupt_connections: false`.
 
 | Failure | HTTP status |
 | --- | --- |
@@ -632,9 +632,9 @@ An unlimited `memory.max` also has a null limit. Cgroup scope is `unknown`. Proc
 
 ### Accepted configuration and reload operations
 
-The source manager requires a genuine `.dae` startup captured by the file loader. Programmatic configurations and compatibility serde loaders do not provide lossless sources. For those loaders, the configuration, validation and reload capabilities stay unavailable.
+The source manager requires a genuine JSON startup captured by the file loader. Programmatic configurations and compatibility serde loaders do not provide lossless sources. For those loaders, the configuration, validation and reload capabilities stay unavailable.
 
-`GET /config` describes the accepted snapshot, not a fresh disk scan. It reports opaque source IDs, exact-byte SHA-256 hashes, main and include kinds, write permissions and safe diagnostics. Source `path` and rule `file` keep canonical entry-directory-relative names, such as `config.d/routing.dae`. Source `absolute_path` also exposes the canonical absolute path.
+`GET /config` describes the accepted snapshot, not a fresh disk scan. It reports opaque source IDs, exact-byte SHA-256 hashes, main and include kinds, write permissions and safe diagnostics. Source `path` and rule `file` keep canonical entry-directory-relative names, such as `config.d/routing.json`. Source `absolute_path` also exposes the canonical absolute path.
 
 `GET /config` returns `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`. Each source has `id`, `path`, `kind` (`main` or `include`), `content_sha256`, `content`, `bytes`, `line_count`, `writable` and `loaded_at`. A read-only source adds `read_only_reason`. File mode adds `absolute_path`. `GET /config/sources/{source_id}` returns one source object without `writable`, `read_only_reason` and `loaded_at`.
 
@@ -653,7 +653,7 @@ A value shorter than eight bytes is neither masked nor refused. It can be writte
 
 Native settings and listener credentials cannot be changed or moved through this API. Edit them locally and restart. To make a main file editable, first place listener credentials in a dedicated read-only include locally.
 
-With `config_write: true` and either a nonempty secret or `password_auth`, the accepted main source and all accepted includes are writable unless credential-bearing. Only accepted source IDs authorize replacement, and creation accepts only a new `.dae` path that an include pattern loads. Caller-supplied paths do not authorize arbitrary file writes.
+With `config_write: true` and either a nonempty secret or `password_auth`, the accepted main source and all accepted includes are writable unless credential-bearing. Only accepted source IDs authorize replacement, and creation accepts only a new `.json` path that an include pattern loads. Caller-supplied paths do not authorize arbitrary file writes.
 
 Subscription and generated sources are not writable. Ordinary include glob ordering, entry-root confinement, duplicate or cycle rejection and no-match semantics remain unchanged. Saving does not flatten or reformat other files.
 
@@ -709,9 +709,9 @@ An omitted `sources[].id` defaults to `source-1`, `source-2` and so on. IDs are 
 
 A native diagnostic is `{level,source_id,line,column,span,code,message}`. `level` is `error`, `warning` or `info`. `line` and byte `column` are null when the diagnostic cannot be placed exactly in a source. `span` is null.
 
-Full mode overlays the first document on the configured entry file, resolves additional `.dae` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts and ECH material. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
+Full mode overlays the first document on the configured entry file, resolves additional `.json` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts and ECH material. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
 
-Other missing or invalid dependencies are errors. A full-mode first `path` other than the entry file, a non-`.dae` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
+Other missing or invalid dependencies are errors. A full-mode first `path` other than the entry file, a non-`.json` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
 
 A completed invalid candidate returns HTTP 200 with `valid:false` and safe diagnostics. This offline admission is not a promise that later runtime activation will succeed.
 
@@ -752,10 +752,10 @@ If rename succeeds but directory sync fails, the 503 reports `written:true,durab
 
 `POST /api/v1/config/sources` creates one new source file. Capabilities advertise `config.create` only when `config.writable` is true. An unavailable or read-only configuration answers as for PUT, and a writable configuration whose `config.create` is false returns `404 capability_not_supported`.
 
-The body is `{"path":"config.d/proxies.dae","content":"..."}`. `path` must meet these requirements:
+The body is `{"path":"config.d/proxies.json","content":"..."}`. `path` must meet these requirements:
 
 - Relative to the entry directory, using only normal segments.
-- Ends in `.dae`.
+- Ends in `.json`.
 - At most 1024 bytes, with no control characters.
 - Its parent stays inside the entry root, including through symlinks.
 
@@ -813,13 +813,13 @@ When a configured secret or password login protects the listener, all sessions u
 
 ### Configuration db (`--store db`)
 
-`honk-core --store db` keeps the administered `.dae` sources as revisions in the state db, `<data_dir>/state/honk.db`. `data_dir` is `--data-dir` (default `/var/lib/honk`) and must equal `global.data_dir`. There is no working-directory fallback.
+`honk-box --store db` keeps the administered JSON sources as revisions in the state db, `<data_dir>/state/honk.db`. `data_dir` is `--data-dir` (default `/var/lib/honk`) and must equal `global.data_dir`. There is no working-directory fallback.
 
-The `state` directory is 0700 and the file 0600, both owned by the daemon user and neither a symlink. At startup or `honk-core admin reset`, honk checks the mode. If the daemon user owns the path and it has only extra group or other read or execute bits, honk removes those bits and logs a warning. Any other mode, including group-writable or other-writable, is refused.
+The `state` directory is 0700 and the file 0600, both owned by the daemon user and neither a symlink. At startup or `honk-box admin reset`, honk checks the mode. If the daemon user owns the path and it has only extra group or other read or execute bits, honk removes those bits and logs a warning. Any other mode, including group-writable or other-writable, is refused.
 
 `config export` and other offline reads refuse any mode other than 0700 and 0600 and never change permissions. The db uses WAL, so `honk.db-wal` and `honk.db-shm` sit beside it with the same mode. On a filesystem that cannot hold WAL, for example one without shared memory, honk falls back to a rollback journal (`honk.db-journal`) with a warning.
 
-Only the `.dae` sources move into the db. Subscription bodies are there in both modes. Hosts, ECH and geodata stay on disk and resolve against `data_dir`.
+Only the JSON sources move into the db. Subscription bodies are there in both modes. Hosts, ECH and geodata stay on disk and resolve against `data_dir`.
 
 The directory of the imported tree grants no authority.
 
@@ -843,7 +843,7 @@ Activating the `head` revision re-activates it without a new row and clears the 
 
 JSON escaping can make a revision larger than its sources, and a revision whose JSON alone exceeds 16 MiB is refused.
 
-Between publishing new accepted sources and completing their durable record, `store.recorded` is false and export uses `honk.dae`. `revision` and `parent` still describe the durable head. Reads of unchanged old accepted sources can remain recorded.
+Between publishing new accepted sources and completing their durable record, `store.recorded` is false and export uses `honk.json`. `revision` and `parent` still describe the durable head. Reads of unchanged old accepted sources can remain recorded.
 
 The coordinator awaits blocking SQLite promotion before finishing the operation, processing its next mutation or acknowledging shutdown.
 
@@ -851,7 +851,7 @@ These routes and fields are honk extensions, so they live under `x-honk` (contra
 
 Admitted discovery links these extensions, including `datapath_diagnostics`, in `links.x-honk`. The paths below are under `/api/v1/x-honk`.
 
-- `GET /config/export` returns the accepted sources as one inlined document. The response is `text/plain; charset=utf-8` with `Content-Disposition: attachment; filename="honk-r<n>.dae"` (`honk.dae` in file mode), a strong `ETag` over the body and `Cache-Control: no-store`. Listener secrets are left out. When any were omitted, the body starts with `# listener secrets omitted`; add them back before running the file. Available in both modes.
+- `GET /config/export` returns the accepted sources as one inlined document. The response is `text/plain; charset=utf-8` with `Content-Disposition: attachment; filename="honk-r<n>.json"` (`honk.json` in file mode), a strong `ETag` over the body and `Cache-Control: no-store`. Listener secrets are left out; add them back before running the file. Available in both modes.
 - `POST /config/import` (db mode, writable) takes strict JSON `{"replace":bool}` and a required `Idempotency-Key`. It re-reads the `-c` tree and records it through a reload operation as a new revision with origin `import`. Startup always records revision 1, so `replace:true` is required and anything else returns `409 state_conflict`. A secret copy that survives stripping returns `422 unsupported_value`. The tree must keep the entry path, listener secrets, `native_api` settings and `data_dir`. Otherwise the request returns 403.
 - `GET /config/revisions` (db mode) returns `{active, max_revisions, revisions:[{revision, parent, created_at, principal, origin, content_sha256, bytes, sources:[{path, sha256}]}]}`, newest first and without content. `active` and rows share one database snapshot. `parent` becomes null if retention removes that parent revision.
 - `POST /config/revisions/{n}/activate` (db mode, writable) takes an empty body or `{}` and an optional `Idempotency-Key`. It validates revision `n`, activates it and records it as a new revision with origin `activate`. Activating the active revision is a no-op unless `store.recorded` is false. An unknown `n` returns `404 resource_not_found`.
@@ -862,7 +862,7 @@ In file mode, import and the revision routes return `404 capability_not_supporte
 
 ### Tailscale status (`x-honk`)
 
-`GET /api/v1/x-honk/tailscale` requires caller authentication and rejects unknown query parameters. It returns `{"instances": [...]}` (or `{"instances": []}` when `honk-core` is built without the `tailscale` feature or no `tailscale { ... }` instance is configured). Each object in `instances` contains:
+`GET /api/v1/x-honk/tailscale` requires caller authentication and rejects unknown query parameters. It returns `{"instances": [...]}` (or `{"instances": []}` when `honk-box` is built without the `tailscale` feature or no `tailscale { ... }` instance is configured). Each object in `instances` contains:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -885,23 +885,23 @@ In file mode, import and the revision routes return `404 capability_not_supporte
 - `PUT /api/v1/x-honk/tailscale/{name}/exit-node` takes strict JSON `{"exit_node": string | null}` (`Content-Type: application/json`), requires a running engine, and returns the updated instance snapshot (`200 OK`). Unknown instances return `404 resource_not_found`, selecting an exit node while `advertise_exit_node` is active returns `409 state_conflict`, and unknown/ambiguous selectors against an already-loaded peer map return `422 unsupported_value` without disturbing the active `exit_node`.
 - `POST /api/v1/x-honk/tailscale/{name}/reauth` requires a running engine and signals the live TS2021 session to rotate `NodeKey` (sending `OldNodeKey`) and re-register, returning `{"name": "<name>", "reauth_requested": true}` (`200 OK`), or `404 resource_not_found` if unknown.
 
-When `honk-core` is built without the `tailscale` feature, both mutation endpoints return `404 capability_not_supported`.
+When `honk-box` is built without the `tailscale` feature, both mutation endpoints return `404 capability_not_supported`.
 
 See [Tailscale configuration reference](./tailscale.md) and [Tailscale architecture design](../design/tailscale.md).
 
 To return to file mode:
 
-1. Run `honk-core config export --out /etc/honk/config.dae`.
+1. Run `honk-box config export --out /etc/honk/config.json`.
 2. Restart without `--store db`.
 
 A later database-mode start resumes from `head`. File edits reach the database only through import with `replace:true`.
 
 To recover from a damaged database:
 
-1. Run `honk-core config export --out exported.dae`. Export checks only the application ID and schema version, so it may still read a damaged file.
+1. Run `honk-box config export --out exported.json`. Export checks only the application ID and schema version, so it may still read a damaged file.
 2. Stop honk.
 3. Move the whole directory aside with `mv <data_dir>/state <data_dir>/state.bad`, keeping `honk.db-wal` with the main file.
-4. Start with `--store db -c exported.dae`.
+4. Start with `--store db -c exported.json`.
 
 ### Bounded probes
 
@@ -1084,9 +1084,9 @@ Rule IDs use the same generation-scoped identity as the trace and captured users
 
 An editor must use that source ID and its content permission, and must never derive a filesystem path from the display label. Edit rules through source PUT, not PATCH `/rules`.
 
-For accepted `.dae` rules, `/rules` and `/routing/trace` rule `expression` retain the authored condition values, including geosite and geoip names, negation and quoted arguments. This includes rules in credential-bearing sources. Comments and the outbound clause are removed.
+For accepted JSON rules, `/rules` and `/routing/trace` rule `expression` retain the authored condition values, including geosite and geoip names, negation and quoted arguments. This includes rules in credential-bearing sources. Comments and the outbound clause are removed.
 
-Trace condition expressions show configured values as unquoted dae text, in actual compiled predicate order. Ordinary domain alternatives and geosite in one `domain(...)` call form one union condition. Negation applies to the whole union.
+Trace condition expressions show configured values as unquoted text, in actual compiled predicate order. Ordinary domain alternatives and geosite in one `domain(...)` call form one union condition. Negation applies to the whole union.
 
 Destination IP and geoip alternatives likewise share one condition. Listener-secret values remain masked. Ordinary condition text is visible without write permission.
 
@@ -1548,7 +1548,7 @@ The API has no TLS. Bind it to localhost or place a TLS reverse proxy in front o
 
 The Clash listener allows any CORS origin and has none of the native API's Host or Origin checks.
 
-The shipped `config.dae` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` emits a startup warning but is still allowed. The warning and the allowance cover wildcard and assigned addresses, regardless of firewall configuration.
+The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` emits a startup warning but is still allowed. The warning and the allowance cover wildcard and assigned addresses, regardless of firewall configuration.
 
 ## Endpoint map
 
@@ -1566,7 +1566,7 @@ The table follows the router in `crates/honk-core/src/experimental/clash_api.rs`
 | PUT | `/proxies/{name}` | Select a direct member of a Selector group with `{"name":"member"}`; also mutates the synthetic `GLOBAL` selector. Automatic groups, including Score, reject writes. |
 | GET | `/proxies/{name}/delay` | Run an on-demand proxied delay test against the caller's `?url=` for a node or group. Already-warm transports are reused; every cold reusable session or QUIC client is warmed in a throwaway runtime before timing. |
 | GET | `/group/{name}/delay` | Test all group members against the caller's `?url=` with up to `URLTEST_MAX_CONCURRENT` (10) proxied dials, returning successful member delays with the same timing semantics. |
-| GET | `/rules` | Return one row per route. Simple matchers use native Clash rule types; compound, negated and `must` rules use `complex` with the full dae statement. |
+| GET | `/rules` | Return one row per route. Simple matchers use native Clash rule types; compound, negated and `must` rules use `complex` with the full statement. |
 | GET | `/connections` | Return a connection snapshot, or stream snapshots after a WebSocket upgrade. |
 | DELETE | `/connections` | Close all tracked connections. |
 | DELETE | `/connections/{id}` | Close one tracked connection. |

@@ -1,46 +1,59 @@
 # Global configuration reference
 
-`global { ... }` configures process-wide settings.
+Process-wide settings live in the JSON configuration under the top-level `log` object and in the `inbounds` entry with `"type": "ebpf"`; the internal model still calls them `global.*` (`GlobalConfig`), and this page lists them by their internal field names. Log fields map to `log` (`log_level` → `log.level`, `log_file` → `log.output`, `syslog_*` → `log.syslog_*`). Interface, dial-mode, health-check and runtime-path fields shown in `config.json` / `config.min.json` map to the eBPF inbound (`check_interval` → `check_interval_secs`, `check_tolerance` → `check_tolerance_ms`; list fields are JSON arrays). Fields with no counterpart in those example JSON configs keep their internal names below; their JSON placement is not verified here, so do not guess a path for them.
 
 ## Example
 
-```dae
-global {
-    tproxy_port: 12345
-    log_level: info
-    log_file: 'honk.log'
-    data_dir: '/var/lib/honk'
-    store_subscribe: true
-    nfqueue_enable: true
-
-    lan_interface: br0
-    wan_interface: auto
-
-    tcp_check_url: 'https://www.gstatic.com/generate_204'
-    tcp_check_http_method: HEAD
-    # List targets explicitly to authorize routed UDP recovery.
-    # udp_check_dns: 'dns.google:53', '8.8.8.8', '2001:4860:4860::8888'
-    check_interval: 30s
-    check_tolerance: 50ms
-
-    dial_mode: domain++
-    bootstrap_resolver: '223.5.5.5:53'
-
-    preconnect_node_count: 'auto'
-    udp_warm_node_count: 0
-    max_concurrent_dials: 64
+```json
+{
+  "log": {
+    "level": "info",
+    "output": "honk.log"
+  },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "lan_interface": [
+        "br0"
+      ],
+      "wan_interface": [
+        "auto"
+      ],
+      "data_dir": "/var/lib/honk",
+      "store_subscribe": true,
+      "nfqueue_enable": true,
+      "tcp_check_url": [
+        "https://www.gstatic.com/generate_204"
+      ],
+      "tcp_check_http_method": "HEAD",
+      "udp_check_dns": [
+        "dns.google:53",
+        "8.8.8.8",
+        "2001:4860:4860::8888"
+      ],
+      "check_interval_secs": 30,
+      "check_tolerance_ms": 50,
+      "dial_mode": "domain++",
+      "bootstrap_resolver": "223.5.5.5:53",
+      "preconnect_node_count": "auto",
+      "udp_warm_node_count": 0
+    }
+  ]
 }
 ```
 
+List `udp_check_dns` targets explicitly to authorize routed UDP recovery. Internal fields with no verified JSON placement (such as `tproxy_port` and `max_concurrent_dials`) are not shown in this example; see the field table.
+
 ## Fields
 
-The dae parser accepts some keys only for dae compatibility. honk stores these in `GlobalConfig`, but the current runtime does not consume them; the Meaning cell or the linked section says so for each such key.
+The internal model retains some keys only for compatibility with legacy dae configuration. honk stores these in `GlobalConfig`, but the current runtime does not consume them; the Meaning cell or the linked section says so for each such key. The legacy `.dae` DSL parser has been removed; configuration is JSON (see the [configuration guide](../configuration.md)).
 
 Every field is optional and uses the default in the table when omitted. `syslog_addr` becomes required when DNS audit is enabled.
 
 A restart is required to change `tproxy_port`, `tproxy_port_protect`, `pprof_port`, `so_mark_from_dae`, `log_level`, `log_file` (when its resolved destination changes), `syslog_addr`, `syslog_dns_enabled`, `syslog_cee_enabled`, `syslog_hostname`, `syslog_app_name`, `lan_interface`, `wan_interface`, `auto_config_kernel_parameter`, `nfqueue_enable` (except after an actual startup downgrade), `data_dir`, `store_subscribe`, or one of the health-check inputs in [Reloading health checks and TLS mode](#reloading-health-checks-and-tls-mode). A reload that changes a health-check input is rejected and keeps the active configuration.
 
-The five rows whose Key is `— (not settable in dae syntax)` are internal fields that dae syntax cannot set.
+The five rows whose Key is `— (internal only)` are internal fields with no configuration key.
 
 | Key | Internal field | Default | Meaning |
 | --- | -------------- | ------- | ------- |
@@ -57,8 +70,8 @@ The five rows whose Key is `— (not settable in dae syntax)` are internal field
 | `syslog_app_name` | `syslog_app_name` | `"honk"` | Application name in the RFC 5424 header only: 1–48 printable ASCII bytes without spaces. |
 | `disable_waiting_network` | `disable_waiting_network` | `false` | Compatibility key; the current startup path does not read it. Unresolved `auto` interfaces already remain pending without blocking startup. |
 | `shutdown_wait_connections` | `shutdown_wait_connections` | `false` | Opt-in business-connection grace on shutdown; see [Shutdown](#shutdown). |
-| `lan_interface` | `lan_interface` | `[]` | Comma-separated LAN interfaces whose hooks intercept forwarded traffic; see [Interface semantics](#interface-semantics). |
-| `wan_interface` | `wan_interface` | `[]` | Comma-separated WAN interfaces whose hooks intercept host-originated TCP and UDP; see [Interface semantics](#interface-semantics). |
+| `lan_interface` | `lan_interface` | `[]` | LAN interfaces (JSON array) whose hooks intercept forwarded traffic; see [Interface semantics](#interface-semantics). |
+| `wan_interface` | `wan_interface` | `[]` | WAN interfaces (JSON array) whose hooks intercept host-originated TCP and UDP; see [Interface semantics](#interface-semantics). |
 | `vpn_server_ip` | `vpn_server_ip` | `[]` | Destination IPs or CIDRs of VPN servers for host-originated bypass; see [VPN server bypass](#vpn-server-bypass). |
 | `vpn_server_port` | `vpn_server_port` | `[]` | Destination ports or ranges for VPN server bypass; see [VPN server bypass](#vpn-server-bypass). |
 | `vpn_server_l4proto` | `vpn_server_l4proto` | `[]` (`tcp`, `udp`) | L4 protocols for VPN server bypass (`tcp`, `udp`); see [VPN server bypass](#vpn-server-bypass). |
@@ -83,32 +96,32 @@ The five rows whose Key is `— (not settable in dae syntax)` are internal field
 | `mptcp` | `mptcp` | `false` | Compatibility MPTCP switch; the current dial path does not read it. |
 | `bootstrap_resolver` | `bootstrap_resolver` | `""` | Marked resolver for node hostnames and control-plane dials; see [`bootstrap_resolver`](#bootstrap_resolver). |
 | `fallback_resolver` | `fallback_resolver` | `"8.8.8.8:53"` | Compatibility fallback-resolver value; the current runtime does not read it. |
-| `bandwidth_max_tx` | `bandwidth_max_tx` | `""` | Compatibility transmit-bandwidth hint, such as `'200 mbps'`; the current runtime does not read it. |
+| `bandwidth_max_tx` | `bandwidth_max_tx` | `""` | Compatibility transmit-bandwidth hint, such as `"200 mbps"`; the current runtime does not read it. |
 | `bandwidth_max_rx` | `bandwidth_max_rx` | `""` | Compatibility receive-bandwidth hint; the current runtime does not read it. |
 | `preconnect_node_count` | `preconnect_node_count` | `"auto"` | Startup bare-TCP warm-up node count; see [`preconnect_node_count`](#preconnect_node_count). |
 | `udp_warm_node_count` | `udp_warm_node_count` | `0` | Per-group UDP warm-candidate count; see [`udp_warm_node_count`](#udp_warm_node_count). |
 | `max_concurrent_dials` | `max_concurrent_dials` | `64` | Per-generation cap on proxied connects and handshakes; see [`max_concurrent_dials`](#max_concurrent_dials). |
-| — (not settable in dae syntax) | `tproxy_mark` | `0x08000000` | Fixed fwmark shared by userspace policy routing and the compiled eBPF datapath. |
-| — (not settable in dae syntax) | `udphop_interval_secs` | `30s` | Legacy global UDP-hop interval. The current dialers do not read it; protocol-specific hopping uses node fields. |
-| — (not settable in dae syntax) | `connect_timeout_ms` | `3000ms` | Stage timeout used by proxy connects, protocol preparation, preconnect, health probes, and control-plane dials. Transparent TCP candidate races and UDP transport preparation also share an absolute budget of `max(10s, 4 × connect_timeout)`; this adds no configuration key. |
-| — (not settable in dae syntax) | `dns_resolve_timeout_ms` | `2000ms` | Timeout for control-plane DNS resolution, including targets that must be converted to an IP before dialing. |
-| — (not settable in dae syntax) | `relay_idle_timeout_secs` | `300s` | Legacy relay-idle timeout field. The current relay path does not read it. |
+| — (internal only) | `tproxy_mark` | `0x08000000` | Fixed fwmark shared by userspace policy routing and the compiled eBPF datapath. |
+| — (internal only) | `udphop_interval_secs` | `30s` | Legacy global UDP-hop interval. The current dialers do not read it; protocol-specific hopping uses node fields. |
+| — (internal only) | `connect_timeout_ms` | `3000ms` | Stage timeout used by proxy connects, protocol preparation, preconnect, health probes, and control-plane dials. Transparent TCP candidate races and UDP transport preparation also share an absolute budget of `max(10s, 4 × connect_timeout)`; this adds no configuration key. |
+| — (internal only) | `dns_resolve_timeout_ms` | `2000ms` | Timeout for control-plane DNS resolution, including targets that must be converted to an IP before dialing. |
+| — (internal only) | `relay_idle_timeout_secs` | `300s` | Legacy relay-idle timeout field. The current relay path does not read it. |
 
 ### tproxy_port
 
 Programs the TCP and UDP transparent-listener port into the userspace listeners and the eBPF datapath.
 
-Takes a decimal port. For other text, including hexadecimal, honk warns with `legacy-config-warning` and falls back to `12345`.
+Takes a port number. An invalid value warns with `legacy-config-warning` and falls back to `12345`.
 
 ### pprof_port
 
 Compatibility pprof HTTP port; `0` means disabled. honk currently starts no pprof server and does not read this field.
 
-A value that is not a decimal port warns and falls back to `0`.
+An invalid port value warns and falls back to `0`.
 
 ### log_level
 
-Sets the startup log filter in `RUST_LOG` syntax, such as `info` or `'info,honk_core=debug'`. Blank text means `info`.
+Sets the startup log filter in `RUST_LOG` syntax, such as `"info"` or `"info,honk_core=debug"`. Blank text means `info`.
 
 A valid `RUST_LOG` takes precedence, followed by `--debug`, then this value.
 
@@ -186,7 +199,7 @@ In `0.1.0-beta.4` and earlier, an actual startup downgrade did not relax the res
 
 ### tcp_check_url
 
-Sets the comma-separated TCP/HTTP health-check URLs. The health loop uses the first value; a missing or empty first value falls back to a plain TCP check.
+Sets the TCP/HTTP health-check URLs (a JSON array of strings). The health loop uses the first value; a missing or empty first value falls back to a plain TCP check.
 
 Only `http://`, `https://` and schemeless URLs work. Another scheme or port `0` still loads, but every HTTP probe then fails as an invalid request.
 
@@ -196,15 +209,23 @@ Explicit HTTP/HTTPS targets default to ports 80/443. Schemeless health targets u
 
 The first URL is also the Score QUIC probe target; see [Reloading health checks and TLS mode](#reloading-health-checks-and-tls-mode).
 
-```dae
-global {
-    tcp_check_url: 'https://www.gstatic.com/generate_204'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "tcp_check_url": [
+        "https://www.gstatic.com/generate_204"
+      ]
+    }
+  ]
 }
 ```
 
 ### udp_check_dns
 
-Sets the comma-separated DNS targets for UDP health checks. Bare IPv4/IPv6, `[IPv6]` and hostnames default to port `53`; explicit ports must be numeric and in `1..65535`.
+Sets the DNS targets for UDP health checks (a JSON array of strings). Bare IPv4/IPv6, `[IPv6]` and hostnames default to port `53`; explicit ports must be numeric and in `1..65535`.
 
 Malformed brackets or ports fail validation with a located diagnostic.
 
@@ -212,35 +233,57 @@ For ordinary node checks, the first IP literal wins over domain entries. Otherwi
 
 For [routed UDP recovery](./groups.md#exit-liveness), list the DNS servers you authorize honk to query over the affected chain or group exit. An omitted or empty list authorizes no recovery query. Recovery prefers the first configured IP literal in the affected health address family. Otherwise it looks for a same-family address for a configured hostname using the configured DNS service, without bootstrap DNS fallback. The destination port must be allowed by the hop that frames UDP.
 
-```dae
-global {
-    udp_check_dns: 'dns.google:53', '8.8.8.8', '2001:4860:4860::8888'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "udp_check_dns": [
+        "dns.google:53",
+        "8.8.8.8",
+        "2001:4860:4860::8888"
+      ]
+    }
+  ]
 }
 ```
 
 ### check_interval
 
-Sets the global health-check interval in whole seconds. Takes an integer, bare or with `s`, `m` or `h`; `ms` values round up to a whole second (`500ms` becomes `1s`), and `1.5s` is invalid.
+Sets the global health-check interval in whole seconds, as the JSON number `check_interval_secs` on the eBPF inbound.
 
-The value must be positive. A value that fails to parse becomes zero and is rejected at validation.
+The value must be positive; zero is rejected at validation.
 
 The UDP warm coordinator also uses this interval, with an effective minimum of 10 seconds.
 
-```dae
-global {
-    check_interval: 30s
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "check_interval_secs": 30
+    }
+  ]
 }
 ```
 
 ### check_tolerance
 
-Sets the latency improvement URLTest requires before it changes its selected member, in whole milliseconds. Accepts bare milliseconds, an integer with `ms`, or `s`, including zero.
+Sets the latency improvement URLTest requires before it changes its selected member, in whole milliseconds, as the JSON number `check_tolerance_ms` on the eBPF inbound, including zero.
 
-Fractions of a millisecond are truncated, so `0.0005s` becomes `0ms`; `0.5ms` is invalid. Any other value keeps the default `50ms` and logs a warning.
+An invalid value keeps the default `50ms` and logs a warning.
 
-```dae
-global {
-    check_tolerance: 50ms
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "check_tolerance_ms": 50
+    }
+  ]
 }
 ```
 
@@ -250,9 +293,15 @@ Selects the destination-domain discovery and routing mode: `ip`, `domain`, `doma
 
 Unknown names reject validation with `invalid-config-value`. Each mode is described in [Dial modes](#dial-modes).
 
-```dae
-global {
-    dial_mode: domain++
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "dial_mode": "domain++"
+    }
+  ]
 }
 ```
 
@@ -264,7 +313,7 @@ Certificate skipping is configured per node in its share link.
 
 ### sniffing_timeout
 
-Compatibility sniffing timeout; the current control plane does not use it. Duration syntax and invalid-value handling match [`check_tolerance`](#check_tolerance); an invalid value keeps the default `30ms` and logs a warning.
+Compatibility sniffing timeout; the current control plane does not use it. Invalid-value handling matches [`check_tolerance`](#check_tolerance); an invalid value keeps the default `30ms` and logs a warning.
 
 ### utls_imitate
 
@@ -284,9 +333,15 @@ The same address, without its scheme, is the target of the periodic `direct` hea
 
 A DNS [`subtag()` rule](./dns.md#node-server-hosts) can claim a subscription's node hostnames instead.
 
-```dae
-global {
-    bootstrap_resolver: '223.5.5.5:53'
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "bootstrap_resolver": "223.5.5.5:53"
+    }
+  ]
 }
 ```
 
@@ -314,9 +369,9 @@ Ready-pool hits, logical streams on warm transports and `direct`/`block` traffic
 
 ## List values
 
-`[]` in the Default column means an empty list. dae has no list literal, and `lan_interface: []` creates an interface named `[]`; clear an interface list with `lan_interface: ''` or `wan_interface: ''`. `tcp_check_url: ''` keeps one empty item, which disables HTTP probing.
+`[]` in the Default column means an empty JSON array. Clear an interface list with `"lan_interface": []` or `"wan_interface": []`. `"tcp_check_url": [""]` keeps one empty item, which disables HTTP probing.
 
-Quote `tcp_check_url` and `udp_check_dns` items one by one or leave them bare. Quoting the whole list, as in `'dns.google:53,8.8.8.8'`, still works but warns with `legacy-quoted-list`.
+`tcp_check_url` and `udp_check_dns` are JSON arrays of strings, one item per element; a single comma-joined string is one item, not several.
 
 ## Removed keys
 
@@ -340,9 +395,9 @@ This is neither a graceful restart nor a total exit deadline: [owned cleanup and
 
 ## Socket marks
 
-`so_mark_from_dae: 0` (or omission) retains the historical effective mark `0x100`. A nonzero value replaces `0x100` instead of OR-ing with it. honk applies the mark exactly before connect/send, including proxy carriers, bootstrap/DNS traffic, health checks, subscriptions and UI downloads. The datapath bypass compares this exact configured value: merely containing bit `0x100` is not an exemption. Transparent listeners use the same mark for socket recognition; accepted TCP client sockets have it cleared. Standalone `dns.bind` ingress stays an ordinary unmarked local service.
+`so_mark_from_dae` set to `0` (or omitted) retains the historical effective mark `0x100`. A nonzero value replaces `0x100` instead of OR-ing with it. honk applies the mark exactly before connect/send, including proxy carriers, bootstrap/DNS traffic, health checks, subscriptions and UI downloads. The datapath bypass compares this exact configured value: merely containing bit `0x100` is not an exemption. Transparent listeners use the same mark for socket recognition; accepted TCP client sockets have it cleared. Standalone `dns.bind` ingress stays an ordinary unmarked local service.
 
-The dae global scalar keeps honk's hexadecimal-first lexical parsing: `10` and `0x10` both mean 16. Malformed or overflowing text produces a diagnostic and falls back to raw `0`, hence effective `0x100`. Prefer explicit `0x` notation. This differs from [direct rule marks](./routing.md#policy-routing-marks), where unprefixed values are decimal and malformed values reject the configuration.
+Write the mark as a plain number (for example `256` for `0x100`); JSON has no hexadecimal literal. This differs from [direct rule marks](./routing.md#policy-routing-marks), where malformed values reject the configuration.
 
 Validation rejects the reserved bits `0xc0000000` for both global and rule marks. For the global mark it also rejects the TPROXY bit `0x08000000`, which daens routes to its local listeners; the global mark therefore reserves `0xc8000000`.
 
@@ -358,7 +413,7 @@ honk captures these inputs at startup. It rejects a reload that changes their ef
 - The effective `udp_check_dns` target for ordinary node probes. Selection trims whitespace, ignores empty entries and takes the first IP literal, the first domain, or ultimately `8.8.8.8:53`. Admission compares configured addresses or domain names and ports without resolving DNS. Domain names compare case-insensitively and ignore one trailing dot, so `dns.example:53` and `DNS.EXAMPLE.:53` are the same target. A reload that preserves this effective target can change the explicit list used for route recovery.
 - Switching `tls_implementation` between native TLS and uTLS. The `utls` comparison is case-insensitive.
 
-DAE `check_tolerance` still updates URLTest group tolerances on reload. Group-specific check URLs and direct checks retain their existing live-update paths. Reloading `utls_imitate` stores the compatibility value but does not change the fingerprint.
+`check_tolerance_ms` still updates URLTest group tolerances on reload. Group-specific check URLs and direct checks retain their existing live-update paths. Reloading `utls_imitate` stores the compatibility value but does not change the fingerprint.
 
 Score groups also run a QUIC handshake probe against the first `tcp_check_url`. It needs a URL starting with lowercase `https://`; otherwise the probe is off, Score uses its other probes, and the `quic_probe` degradation reports it. The QUIC target is built only at startup, so a reload that adds the first Score group reports reason `restart_required` until the next restart.
 
@@ -379,7 +434,7 @@ honk has no TUN inbound, no `mixed-port`, no `redir-port`, and no HTTP or SOCKS 
 
 An empty `lan_interface` is literal: honk installs no LAN TC hooks and never substitutes `lo`. A WAN-only gateway therefore uses only `wan_interface`; host-originated TCP and UDP that traverse those WAN hooks are still proxied, while no synthetic LAN interception is added.
 
-Use `lan_interface: 'eth0', 'eth1'` for multiple interfaces; the same syntax applies to `wan_interface`. Quoting the entire comma-separated list, as in `lan_interface: 'eth0,eth1'`, creates one interface name, not two.
+Use a JSON array for multiple interfaces, as in `"lan_interface": ["eth0", "eth1"]`; the same applies to `wan_interface`. A single comma-joined string such as `"eth0,eth1"` is one interface name, not two.
 
 On an Ethernet parent, frames with a non-zero VLAN ID belong to the VLAN device; list `eth1.20` (or `br0.N` on a VLAN-aware bridge) to manage that subnet. The VLAN-aware bridge topology has not been verified by the real-traffic tests. See [Interface hook sets](../design/datapath.md#interface-hook-sets).
 
@@ -389,7 +444,7 @@ With an Android VPN (for example Google VPN on `ipsec1`), `auto` stays on the un
 
 On Android, honk binds its own bypass-marked sockets (proxy, DNS, probe, download and Tailscale dials) to the interface `auto` resolves to with `SO_BINDTODEVICE`, whatever `wan_interface` names, and binds new sockets to the new interface after a network change. netd's VPN rules capture root sockets by uid range, and fwmarkd rewrites their mark on connect, so an unbound socket would enter the VPN, or hit netd's `unreachable` rules while the VPN connects; a bound socket meets netd's per-interface `oif` rule first. Sockets to loopback and `direct(mark: ...)` sockets stay unbound. Without a resolved interface, sockets stay unbound.
 
-The `auto` keyword is trimmed and ASCII case-insensitive in every consumer, so `AUTO`, ` auto ` and a whitespace-only entry all count. The `.dae` list parser drops a truly empty item, so an empty list still means no interfaces. If no such route exists, that entry stays pending (never `lo`) until a default route appears. Explicitly named interfaces in the same list continue to work. honk reads the routing table and rules only when an entry is `auto`. An unreadable table is an error, not "no default route": it fails startup, and a failure later in the run leaves the bindings as they were.
+The `auto` keyword is trimmed and ASCII case-insensitive in every consumer, so `AUTO`, ` auto ` and a whitespace-only entry all count. A truly empty item is dropped, so an empty list still means no interfaces. If no such route exists, that entry stays pending (never `lo`) until a default route appears. Explicitly named interfaces in the same list continue to work. honk reads the routing table and rules only when an entry is `auto`. An unreadable table is an error, not "no default route": it fails startup, and a failure later in the run leaves the bindings as they were.
 
 honk binds an interface as soon as it exists; `IFF_UP` is not required. Roles are per interface (see [Interface hook sets](../design/datapath.md#interface-hook-sets)), so a shared LAN/WAN interface does not change the hooks of the other LAN interfaces. A member of a bond, bridge or other master is bound through that master, except `vrf` and `openvswitch` members, which stay themselves. A LAN bridge also binds its ports in the LAN role. Bond hooks stay on the logical master, never its members.
 
@@ -420,12 +475,23 @@ Real LAN bindings also receive an advisory [self-protection coverage check](./ro
 
 For a VPN app running on the same host; readiness only recognizes `tun*` and `ipsec*` interfaces (for example an Android VpnService app or OpenVPN), so Linux `wg*` WireGuard interfaces and IPsec setups without an `ipsec*` XFRM interface are never detected as ready. Host-originated traffic on `wan_interface` whose destination is in `vpn_server_ip` **and** whose protocol and destination port are in `vpn_server_l4proto`/`vpn_server_port` is a VPN server flow.
 
-```dae
-global {
-    wan_interface: wlan0
-    vpn_server_ip: 203.0.113.0/24
-    vpn_server_port: 500, 4500
-    vpn_interface_address: 10.8.0.0/16
+The `vpn_server_*` / `vpn_interface_address` fields are internal-model fields; the fragment below shows their names and values without a verified JSON path (`wan_interface` belongs on the eBPF inbound):
+
+```json
+{
+  "wan_interface": [
+    "wlan0"
+  ],
+  "vpn_server_ip": [
+    "203.0.113.0/24"
+  ],
+  "vpn_server_port": [
+    500,
+    4500
+  ],
+  "vpn_interface_address": [
+    "10.8.0.0/16"
+  ]
 }
 ```
 

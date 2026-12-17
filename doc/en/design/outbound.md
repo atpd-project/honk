@@ -196,7 +196,7 @@ replay state is committed only after the address decodes. The outer socket stays
 connected to the server, so the server's own NAT behavior decides whether an
 unsolicited peer can reach the client.
 
-`honk-core` and `honk-tool` enable `rprx` by default. Without it, VMess and VLESS nodes still parse.
+`honk-box` enables `rprx` by default. Without it, VMess and VLESS nodes still parse.
 Ordinary UDP group selection skips these leaves. Dialing one directly returns `MissingProtocolHandler`.
 Feature-off builds allocate no VLESS runtime pools or carrier semaphores. `cfg(test)` keeps backend unit coverage.
 The feature-boundary integration test links the normal library.
@@ -467,7 +467,7 @@ setup and QUIC protocol setup and authentication run only on the winning
 transport; QUIC TLS handshakes participate in address racing. Errors are
 reported deterministically in original address order.
 
-`crates/honk-outbound/src/util.rs` holds `connect_marked` / `connect_outbound` (TCP `SO_MARK`, keepalive, timeout) and `udp_marked_bind`. `marked_udp_socket` requests 8 MiB `SO_RCVBUF`/`SO_SNDBUF`. Linux clamps each request to `rmem_max`/`wmem_max` respectively and reports twice the accounting value. Non-mock honk-core startup attempts to raise `net.core.rmem_max`/`wmem_max` to 16 MiB and only warns on failure: the 208 KiB default caps QUIC at ~2 Gbps/ms RTT. Follow the runtime Bypass mark invariant; otherwise `wan_egress` loops sockets into `daens`.
+`crates/honk-outbound/src/util.rs` holds `connect_marked` / `connect_outbound` (TCP `SO_MARK`, keepalive, timeout) and `udp_marked_bind`. `marked_udp_socket` requests 8 MiB `SO_RCVBUF`/`SO_SNDBUF`. Linux clamps each request to `rmem_max`/`wmem_max` respectively and reports twice the accounting value. Non-mock honk-box startup attempts to raise `net.core.rmem_max`/`wmem_max` to 16 MiB and only warns on failure: the 208 KiB default caps QUIC at ~2 Gbps/ms RTT. Follow the runtime Bypass mark invariant; otherwise `wan_egress` loops sockets into `daens`.
 
 ## TLS, fingerprinting, ECH, and pins
 

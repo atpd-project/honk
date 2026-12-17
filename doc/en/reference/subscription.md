@@ -1,58 +1,49 @@
 # Subscription reference
 
-`subscription {}` configures remote node lists.
+`providers[]` entries (`"type": "remote"`) configure remote node lists (subscriptions) in the JSON configuration.
 
-```dae
-subscription {
-    primary: 'https://example.com/sub'
-    'https://example.com/no_tag_link'
-    detailed: 'https://example.org/sub' {
-        ua: 'honk/1.0'
-        interval: 6h
-        cache: false
-        route: direct
-    }
+```json
+{
+  "providers": [
+    { "tag": "primary", "type": "remote", "url": "https://example.com/sub" },
+    { "tag": "example.com", "type": "remote", "url": "https://example.com/no_tag_link" },
+    { "tag": "detailed", "type": "remote", "url": "https://example.org/sub", "user_agent": "honk/1.0", "update_interval": 21600, "cache": false, "download_detour": "direct" }
+  ]
 }
 ```
 
 ## Fields
 
-To set options for one subscription, add a block after the quoted URL, one key per line. None is required. An omitted option takes the matching `assets.subscription` default, or `assets.route` for `route`, before the built-in default. See the [assets reference](./assets.md).
+Each subscription is one `providers[]` object with `tag`, `type: "remote"` and `url`; the options below are further keys on the same object. None is required. An omitted option takes the matching `assets.subscription` default, or `assets.route` for `route`, before the built-in default. See the [assets reference](./assets.md).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ua` | `honk/<version>` | Override the request `User-Agent`; see [`ua`](#ua). |
-| `interval` | `86400s` | Set the periodic refresh interval; see [`interval`](#interval). |
+| `user_agent` | `honk/<version>` | Override the request `User-Agent`; see [`ua`](#ua). |
+| `update_interval` | `86400` | Set the periodic refresh interval; see [`interval`](#interval). |
 | `cache` | `true` | Keep this subscription's body in the subscription store; see [`cache`](#cache). |
-| `route` | `routing` | Select the fetch route; see [`route`](#route). |
+| `download_detour` | `routing` | Select the fetch route; see [`route`](#route). |
 
 ### `ua`
 
 Send this value as the request `User-Agent`. It defaults to `honk/<version>`.
 
-`ua: ''` resets an inherited `assets.subscription.ua` to `honk/<version>`; it does not remove the `User-Agent` header. A value that is not a valid HTTP header value fails the fetch.
+`"user_agent": ""` resets an inherited `assets.subscription.ua` to `honk/<version>`; it does not remove the `User-Agent` header. A value that is not a valid HTTP header value fails the fetch.
 
 ### `interval`
 
-Set the refresh interval. It defaults to `86400s`; `0` disables periodic refresh and failure retries.
-
-The value is whole seconds, either bare or with a lowercase `s`, `m` or `h` suffix. `ms` values are milliseconds and round up to whole seconds. `d`, compound values such as `1h30m`, and fractions such as `0.5s` are invalid.
-
-An invalid value warns and becomes `0`. It does not fall back to the inherited value.
+Set the refresh interval as `update_interval`, in whole seconds (for example `21600` for six hours). It defaults to `86400`; `0` disables periodic refresh and failure retries.
 
 ### `cache`
 
 With `global.store_subscribe`, keep this subscription's fetched body in the subscription store for offline startup. It defaults to `true`.
 
-`cache` accepts `true`, `yes`, `1`, `on`, `false`, `no`, `0` and `off`, in any case.
-
-`false` neither stores nor restores the body, and maintenance deletes a body kept earlier. An invalid value warns and becomes `true`.
+`cache` is a JSON boolean. `false` neither stores nor restores the body, and maintenance deletes a body kept earlier.
 
 Changing `global.store_subscribe` requires a restart; SIGHUP rejects the change.
 
 ### `route`
 
-Select the route that fetches this subscription's URL. It defaults to `routing`.
+Select the route that fetches this subscription's URL, as `download_detour`. It defaults to `routing`.
 
 | Route | Behavior |
 | --- | --- |
@@ -60,60 +51,28 @@ Select the route that fetches this subscription's URL. It defaults to `routing`.
 | Group name | Force that group. |
 | `direct` | Use the bootstrap resolver and bypass mark to connect directly to the host, without routing. This retains the previous direct transport. |
 
-An empty `route` follows routing in every build. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
+An empty `download_detour` follows routing in every build. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
 
 ## Entry syntax
 
-Declare the URL on the entry line. Two legacy forms still parse without a warning:
+Each subscription is a `providers[]` object: `tag` names it, `type` is `"remote"`, and `url` is the HTTP(S) fetch URL. `file://`, `http-file://`, and `https-file://` URLs remain unsupported. The legacy `.dae` entry syntax (bare or quoted URLs, `(UA)` suffixes, embedded tags) has been removed; the [dialect reference](./dialect.md) is now a stub pointing at the JSON configuration docs.
 
-| Form | Example |
-| --- | --- |
-| `(UA)` suffix after a quoted URL | `compatible: 'https://example.net/sub'(honk/1.0 like)` |
-| URL inside a block | `detailed: { url: '…' ua: '…' }` |
-
-Only the URL-inside-a-block form accepts `download_detour` as an alias for `route`; setting both fails with `conflicting-subscription-route`. After a URL on the entry line, `download_detour` is an unknown key and is ignored with a warning. The suffix and joined-comment rules below apply to the `(UA)` form.
-
-Tags are optional. Tags and URLs may use matching single or double quotes.
-
-| Entry form | Tag parsing |
-| --- | --- |
-| Bare entry | Text before the first `:` is the tag, unless that colon begins `://`. Later URL colons do not split a tag. |
-| Quoted tag followed by `:` | Explicit tag. |
-| Quoted URL without an explicit tag | Remove the enclosing quotes, then apply the first-colon rule. `'paid:https://example.com/sub'` has tag `paid`; `'https://example.com/sub'` is tagless. |
-
-The whole-quoted form `'paid:https://example.com/sub'` warns with `legacy-embedded-tag`; write `paid: 'https://example.com/sub'` instead.
-
-The `(UA)` suffix requires a quoted URL, so parentheses in bare URLs remain unambiguous. Both forms retain `sub_type: simple`, which automatically detects the supported body formats below.
-
-The link suffix is parsed before embedded-tag normalization: `'paid:https://example.com/sub'(agent)` and `'paid:https://example.com/sub'#note` retain tag `paid`. Diagnostic entry ordinals count both block and inline declarations in source order, including skipped entries.
-For a quoted head, only a colon immediately after the closing quote (allowing whitespace) declares an explicit tag. Colons in an unquoted User-Agent or glued comment suffix remain suffix data: `'https://example.com/sub'(agent:1)` is still tagless.
-
-A tagless entry uses its URL host as its name: `'https://example.com/sub'` becomes `example.com`. A URL without a parseable host leaves the name empty and fails validation. Name uniqueness is not enforced: an explicit `example.com` tag and a tagless URL on that host share the same `subtag(example.com)` filter, which selects nodes from both subscriptions. Host-derived naming applies only to dae; JSON, YAML, and TOML still require `name`.
-
-Tagless text without `://` is ignored. Explicitly tagged entries still reach validation, which requires a non-empty name and an HTTP(S) URL. `file://`, `http-file://`, and `https-file://` remain unsupported.
-
-On entry lines, `#` starts a comment outside matching quotes at the start of the statement or immediately after an ASCII space or tab. In a bare URL, a glued `#` remains data, including after parentheses: `https://example.com/sub?filter=(hk)#token`. Quote a User-Agent containing a spaced `#`: `'https://example.com/sub'('agent # build')`; without UA quotes, the comment cuts off the suffix.
-
-After a quoted URL, a glued `#` immediately after the closing quote or one balanced `(UA)` suffix is accepted as a comment, with `legacy-glued-hash` at that byte and the guidance “put whitespace before a comment”. `'http://q'#c` and `'http://q'(ua)#c` keep URL `http://q`, with UA `ua` only in the second form. Parentheses inside matching quotes do not affect nesting. A glued `#` inside the suffix remains UA data, including in `(Mozilla/5.0 (X11; (Linux)#build))`. Other trailing text, including `(ua)(x)` or `(agent) junk`, skips the entry with `trailing-entry-text` or `legacy-ua-boundary`.
-
-The glued-tail compatibility handling runs after block recognition. It does not treat the `#` as a lexical comment. In `sub: 'http://q'(ua)# }`, the separated `}` still closes the subscription block, so subsequent entries can fall outside it. Write `(ua) # }` to make the brace comment data instead.
-
-Quote-error and block rules are listed in the [dialect reference](./dialect.md).
+Name uniqueness is not enforced: two providers sharing a `tag` share the same `subtag('<tag>')` filter string, which selects nodes from both subscriptions.
 
 ## Internal model
 
-| Field | Type | Default | Settable in dae | Meaning |
+| Field | Type | Default | JSON field | Meaning |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | random UUID | No | Runtime subscription identity; SIGHUP preserves it when the fetch identity (URL + configured `ua` + headers) matches an existing subscription. A structured configuration that sets `id` needs a non-nil value unique across all entries. |
-| `name` | string | `""` | Yes, as the tag; otherwise the URL host | Display tag and the value used by group `subtag(...)` filters and DNS `subtag(...)` rules. |
-| `url` | string | `""` | Yes | HTTP(S) fetch URL. |
+| `name` | string | `""` | `tag` | Display tag and the value used by group `subtag('...')` filter strings and DNS `subtag(...)` rules. |
+| `url` | string | `""` | `url` | HTTP(S) fetch URL. |
 | `sub_type` | enum | `simple` | No | Body parser: `simple`, `clash`, `sip008`, or `custom`. |
-| `update_interval` | u64 | `86400` | Yes, as `interval` | Periodic refresh interval in seconds; `0` disables periodic refresh. |
-| `user_agent` | string or null | null | Yes, as `ua` | Optional `User-Agent` override; null or empty sends `honk/<version>`. |
+| `update_interval` | u64 | `86400` | `update_interval` | Periodic refresh interval in seconds; `0` disables periodic refresh. |
+| `user_agent` | string or null | null | `user_agent` | Optional `User-Agent` override; null or empty sends `honk/<version>`. |
 | `headers` | `{key,value}[]` | `[]` | No | Ordered extra request headers; a repeated name is sent repeatedly. An invalid header name or value fails the fetch. |
-| `download_detour` | string | `""` | Yes, as `route` | Fetch route; see [`route`](#route). |
+| `download_detour` | string | `""` | `download_detour` | Fetch route; see [`route`](#route). |
 | `enabled` | bool | `true` | No | Disabled subscriptions are not restored, fetched, or refreshed. |
-| `cache` | bool | `true` | Yes, as `cache` | Body caching for offline startup; see [`cache`](#cache). |
+| `cache` | bool | `true` | `cache` | Body caching for offline startup; see [`cache`](#cache). |
 | `last_updated` | datetime or null | null | No | Model metadata; the current core runtime does not update it. |
 | `node_count` | u32 | `0` | No | Model metadata; the current core runtime does not update it. |
 | `created_at` | datetime | construction time | No | Model construction time. |
@@ -127,7 +86,7 @@ Body parser selection:
 | `sip008` | SIP008 `servers` objects or a bare server array; not a share-link list. |
 | `custom` | The same format detection as `simple`. |
 
-`honk-tool sub` uses the same parser for downloaded bodies and local files.
+The `providers` loading path parses downloaded bodies with this same parser.
 
 ## Fetch, persistence, and recovery
 
@@ -153,9 +112,9 @@ Unreadable bodies, bodies over 8 MiB, and bodies that would exceed the 32 MiB to
 
 The previous process has exited before import, so its final body writes are copied like the others. An older binary started afterward finds only the bodies left behind and fetches the others again.
 
-Subscription bodies and their nodes remain runtime state. Neither is written back into the dae configuration.
+Subscription bodies and their nodes remain runtime state. Neither is written back into the JSON configuration.
 
-Subscription fetches follow routing unless the entry's [`route`](#route) or `assets.route` overrides it. This matches other downloads honk initiates.
+Subscription fetches follow routing unless the entry's [`download_detour`](#route) or `assets.route` overrides it. This matches other downloads honk initiates.
 
 Routed requests share route decisions and tunnels with geodata and external UI downloads. They retain the same `User-Agent`, headers and download constraints:
 
@@ -170,7 +129,7 @@ Routed requests share route decisions and tunnels with geodata and external UI d
 
 Builds without `native-api` fetch subscriptions over the same route.
 
-A subscription can route through nodes it provides itself, for example when the rules send its URL to a group made only of its own nodes. On a fresh install those nodes do not exist yet. honk never falls back to direct. When the chosen route has no usable node, the fetch fails with an error that names the subscription and the outbound. The error says the route cannot carry the download yet, and suggests `route: direct` for that subscription. The provider status in the native API reports `last_error.code` as `route_unavailable`. Nodes restored from the stored body stay in service throughout.
+A subscription can route through nodes it provides itself, for example when the rules send its URL to a group made only of its own nodes. On a fresh install those nodes do not exist yet. honk never falls back to direct. When the chosen route has no usable node, the fetch fails with an error that names the subscription and the outbound. The error says the route cannot carry the download yet, and suggests `"download_detour": "direct"` for that subscription. The provider status in the native API reports `last_error.code` as `route_unavailable`. Nodes restored from the stored body stay in service throughout.
 
 Startup restores nodes before refreshing subscriptions:
 
@@ -197,25 +156,19 @@ The last valid body is the last body accepted by the current import policy, not 
 
 ## First start when the subscription URL is blocked
 
-If the subscription URL is blocked or its domain is poisoned, add a reachable static proxy node and set the subscription's `route` to a group containing only that node.
+If the subscription URL is blocked or its domain is poisoned, add a reachable static proxy node and set the subscription's `download_detour` to a group containing only that node.
 This group is available at first start and does not depend on nodes from any subscription.
 Replace the SOCKS5 address below with a proxy that can reach the provider, and replace the subscription URL with your own.
 
-```dae
-node {
-    bootstrap: 'socks5://192.168.1.2:1080'
-}
-
-group {
-    Bootstrap {
-        filter: name(bootstrap)
-    }
-}
-
-subscription {
-    provider: 'https://example.com/sub' {
-        route: Bootstrap
-    }
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
+    { "type": "selector", "tag": "Bootstrap", "filters": ["name('bootstrap')"] }
+  ],
+  "providers": [
+    { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }
+  ]
 }
 ```
 
@@ -438,14 +391,7 @@ Effective Quantumult X `tls-cert-sha256` and `tls-pubkey-sha256` pins are reject
 
 ## Offline parsing and probes
 
-`honk-tool sub` accepts a fetched subscription URL or a local file in any supported body format. A local file avoids the subscription download and is useful for offline parsing, but the command then performs its configured connectivity and latency probes:
-
-```console
-honk-tool sub ./share-links.txt --limit 10
-honk-tool sub https://example.com/sub --ua honk-tool
-```
-
-Downloaded bodies and local files use the same automatic detection. Passing `-` reads one HTTP(S) subscription URL from standard input. It does not read a subscription body from standard input. See the [CLI reference](./cli.md) for probe flags and output.
+The old `honk-tool sub` command, which fetched a subscription URL or parsed a local file offline and then ran connectivity and latency probes, was retired together with the `honk-tool` crate. There is no current equivalent subcommand in `honk-box`: subscription bodies are parsed by the `providers` loading path when the engine fetches or restores them, as described above.
 
 ## Related docs
 

@@ -390,8 +390,8 @@ fn oversized_dictionary_reports_only_executed_evidence_loss() {
 
 #[test]
 fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
-    use crate::observe::TestEvents as EventHub;
-    use crate::observe::flows::{
+    use honk_dns::observe::TestEvents as EventHub;
+    use honk_dns::observe::flows::{
         FlowStore,
         record::{EvaluationInput, StepData},
     };
@@ -434,7 +434,7 @@ fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
     ));
     let flow = store
         .begin(
-            crate::observe::vocab::Network::Tcp,
+            honk_dns::observe::vocab::Network::Tcp,
             (capture.input.src_ip, capture.input.src_port).into(),
             (capture.input.dst_ip, capture.input.dst_port).into(),
         )
@@ -444,7 +444,7 @@ fn cached_unicode_source_truncation_remains_a_visible_flow_gap() {
         StepData::Route {
             evaluation_id: capture.evaluation_id,
             chain: "traffic",
-            plane: crate::observe::vocab::Plane::Kernel,
+            plane: honk_dns::observe::vocab::Plane::Kernel,
             rule_id: capture.rule_id,
             outbound: capture.outbound,
             must: Some(capture.must),

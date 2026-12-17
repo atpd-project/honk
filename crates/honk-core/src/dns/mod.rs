@@ -3,5 +3,7 @@
 
 pub use honk_dns::*;
 
+#[cfg(all(unix, feature = "dns-bench"))]
+pub mod bench_support;
 #[cfg(unix)]
 pub use honk_ebpf_runtime::projection;

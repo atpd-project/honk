@@ -1,11 +1,11 @@
 //! Frozen source-owned dictionaries; decoding never evaluates a router or reads current policy.
 
-use super::record::RouteInput;
-use crate::observe::rules::{RuleCondition, RuleEvaluation, rule_id};
 use crate::{
-    control::routing_matcher::{KernelTraceDisposition, KernelTraceLayout, RoutingPushPlan},
-    routing::Router,
+    honk_router::Router,
+    routing_matcher::{KernelTraceDisposition, KernelTraceLayout, RoutingPushPlan},
 };
+use honk_dns::observe::flows::record::RouteInput;
+use honk_dns::observe::rules::{RuleCondition, RuleEvaluation, rule_id};
 use honk_ebpf_common::*;
 use std::{
     collections::VecDeque,
@@ -15,7 +15,7 @@ use std::{
 
 const MAX_DICTIONARIES: usize = 16;
 const MAX_DICTIONARY_BYTES: usize = 128 * 1024;
-pub(super) const MAX_RETAINED_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RETAINED_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct KernelRouteReference {
@@ -52,7 +52,7 @@ pub struct KernelTraceDictionary {
 }
 
 impl KernelTraceDictionary {
-    pub(crate) fn prepare(
+    pub fn prepare(
         instance: &str,
         generation: u64,
         router: &Router,
@@ -126,8 +126,7 @@ impl KernelTraceDictionary {
         }
         let bytes = size_of::<Self>()
             + instance.len()
-            + layout.slots.capacity()
-                * size_of::<crate::control::routing_matcher::KernelTraceSlot>()
+            + layout.slots.capacity() * size_of::<crate::routing_matcher::KernelTraceSlot>()
             + rules.capacity() * size_of::<(Option<u32>, RuleEvaluation)>()
             + rules.iter().map(|(_, row)| row.heap_bytes()).sum::<usize>()
             + outbounds.capacity() * size_of::<(u8, String)>()
@@ -152,11 +151,7 @@ impl KernelTraceDictionary {
     /// Whether a dictionary for `plan` fits under any instance and generation
     /// that later binds it: instance IDs are hyphenated UUIDs, and the largest
     /// generation has the longest rule IDs.
-    pub(crate) fn fits(
-        router: &Router,
-        config: &honk_config::Config,
-        plan: &RoutingPushPlan,
-    ) -> bool {
+    pub fn fits(router: &Router, config: &honk_config::Config, plan: &RoutingPushPlan) -> bool {
         Self::prepare(
             &uuid::Uuid::nil().to_string(),
             u64::MAX,
@@ -295,36 +290,31 @@ fn ip(bytes: [u8; 16]) -> IpAddr {
 
 #[derive(Debug, Clone)]
 pub struct CapturedKernelRoute {
-    pub(crate) generation: u64,
-    pub(crate) evaluation_id: String,
-    pub(crate) input: RouteInput,
-    pub(crate) rules: Vec<RuleEvaluation>,
-    pub(crate) rule_id: Option<String>,
-    pub(crate) outbound: Option<String>,
-    pub(crate) effective_outbound: Option<String>,
-    pub(crate) must: bool,
-    pub(crate) mark: u32,
-    pub(crate) truncated: bool,
-    pub(crate) ambiguous: bool,
-    pub(crate) gap: Option<&'static str>,
-    pub(crate) fact_state: u32,
-    pub(crate) domain_bitmap: [u32; 8],
+    pub generation: u64,
+    pub evaluation_id: String,
+    pub input: RouteInput,
+    pub rules: Vec<RuleEvaluation>,
+    pub rule_id: Option<String>,
+    pub outbound: Option<String>,
+    pub effective_outbound: Option<String>,
+    pub must: bool,
+    pub mark: u32,
+    pub truncated: bool,
+    pub ambiguous: bool,
+    pub gap: Option<&'static str>,
+    pub fact_state: u32,
+    pub domain_bitmap: [u32; 8],
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct KernelTraceDictionaries {
+pub struct KernelTraceDictionaries {
     owners: VecDeque<(u32, KernelTraceDictionary)>,
     bytes: usize,
     highest_bound_policy: u32,
 }
 
 impl KernelTraceDictionaries {
-    pub(crate) fn bind(
-        &mut self,
-        policy: u32,
-        fingerprint: [u8; 32],
-        dictionary: KernelTraceDictionary,
-    ) {
+    pub fn bind(&mut self, policy: u32, fingerprint: [u8; 32], dictionary: KernelTraceDictionary) {
         if policy == 0
             || policy == u32::MAX
             || policy <= self.highest_bound_policy
@@ -345,7 +335,7 @@ impl KernelTraceDictionaries {
         self.owners.push_back((policy, dictionary));
     }
 
-    pub(crate) fn capture(
+    pub fn capture(
         &self,
         witness: &KernelRouteWitness,
         key: &TuplesKey,

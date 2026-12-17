@@ -13,6 +13,8 @@ pub mod routing_matcher;
 pub mod daens;
 #[cfg(unix)]
 pub mod ebpf;
+#[cfg(all(unix, feature = "native-api"))]
+pub mod kernel;
 #[cfg(all(unix, feature = "ebpf"))]
 pub mod netlink;
 #[cfg(unix)]

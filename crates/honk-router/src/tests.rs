@@ -966,7 +966,7 @@ fn terminal_direct_mark_indexes_are_deduplicated_and_generation_owned() {
     let replacement = Router::new(&changed, "direct").unwrap();
     assert_eq!(replacement.direct_mark(0), Some(1));
     assert_eq!(router.direct_mark(0), Some(512));
-    assert_eq!(router.clone().direct_mark(1), Some(0x3fff_ffff));
+    assert_eq!(router.direct_mark(1), Some(0x3fff_ffff));
 }
 
 #[test]

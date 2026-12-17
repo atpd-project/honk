@@ -101,7 +101,7 @@ pub struct RealEbpfBackend {
     routing_generation_sequence: AyaArray<AyaMapData, u64>,
     next_trace_policy: u32,
     #[cfg(feature = "native-api")]
-    trace_dictionaries: honk_dns::observe::flows::kernel::KernelTraceDictionaries,
+    trace_dictionaries: crate::kernel::KernelTraceDictionaries,
     udp_staging_quiesce_incomplete: bool,
     aux_deletes: AuxDeleteTally,
     delivery_link_kind: Option<crate::netlink::LinkPairKind>,
@@ -1210,10 +1210,7 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     #[cfg(feature = "native-api")]
-    fn bind_kernel_trace_dictionary(
-        &mut self,
-        dictionary: honk_dns::observe::flows::kernel::KernelTraceDictionary,
-    ) {
+    fn bind_kernel_trace_dictionary(&mut self, dictionary: crate::kernel::KernelTraceDictionary) {
         if let Some(owner) = &self.routing_generation {
             self.trace_dictionaries
                 .bind(owner.trace_policy, owner.fingerprint, dictionary);
@@ -1224,8 +1221,8 @@ impl EbpfBackend for RealEbpfBackend {
     fn capture_kernel_route(
         &self,
         key: &TuplesKey,
-        reference: honk_dns::observe::flows::kernel::KernelRouteReference,
-    ) -> Result<honk_dns::observe::flows::kernel::CapturedKernelRoute, &'static str> {
+        reference: crate::kernel::KernelRouteReference,
+    ) -> Result<crate::kernel::CapturedKernelRoute, &'static str> {
         if reference.trace_id == 0 {
             return Err("kernel_trace_not_captured");
         }

@@ -22,11 +22,21 @@ pub mod digest {
 }
 
 pub(crate) mod logging {
+    macro_rules! warn_on_entry {
+        ($enter:expr, $($arg:tt)+) => {
+            if $enter {
+                tracing::warn!($($arg)+);
+            } else {
+                tracing::debug!($($arg)+);
+            }
+        };
+    }
     macro_rules! warn_throttled {
         ($($arg:tt)*) => {
             tracing::warn!($($arg)*);
         };
     }
+    pub(crate) use warn_on_entry;
     pub(crate) use warn_throttled;
 }
 
@@ -41,8 +51,6 @@ pub mod observe;
 
 pub mod stats;
 
-#[cfg(all(unix, feature = "dns-bench"))]
-pub mod bench_support;
 pub mod cache;
 pub mod ecs;
 pub mod endpoint;

@@ -109,11 +109,11 @@ jemalloc-stats = ["jemalloc"]
 rprx = ["honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.
 dns-syslog = ["honk-dns/dns-syslog"]
-dns-bench = ["honk-dns/dns-bench"]
+dns-bench = ["honk-dns/dns-bench", "honk-ebpf-runtime/dns-bench"]
 udp-bench = []
 reload-bench = []
 reload-alloc-bench = ["reload-bench"]
-reload-bench-counters = ["reload-bench"]
+reload-bench-counters = ["reload-bench", "honk-ebpf-runtime/reload-bench-counters"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
 test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support", "honk-provider/test-support"]
 

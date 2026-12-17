@@ -2,60 +2,29 @@
 
 安装步骤以及仅直连、代理、界面/API 的起步配置见[启动指南](./how-to-start.md#最小配置)，各字段的含义见参考文档。
 
-honk 使用 dae 配置语法的方言，与 dae 的已知差异见[方言参考](./reference/dialect.md)。下表列出运行时配置段和 CLI 入口。`include {}` 用于把配置拆到多个文件。
+honk-box 配置使用 JSON：同时接受标准 `honk` JSON 与原生 `sing-box` JSON。旧 `.dae` DSL 解析器已移除，见仓库根目录的 `changes/sing-box-alignment.md`。下表列出顶层 JSON 键和 CLI 入口。多个文件可用重复的 `-c`/`--config` 与 `-C`/`--config-directory` 组合（深合并：数组拼接、对象递归合并、后写标量覆盖），也可先用 `honk-box merge` 合并。
 
-| 配置段 | 用途 | 参考 |
+| 键 | 用途 | 参考 |
 | --- | --- | --- |
-| `global` | 选择接口、拨号行为、健康检查与运行时路径。 | [Global 参考](./reference/global.md) |
-| `node` | 用分享链接声明静态代理节点。 | [节点参考](./reference/nodes.md) |
-| `group` | 在节点与嵌套代理组之间选择。 | [代理组参考](./reference/groups.md) |
-| `routing` | 应用有序流量规则与默认出站。 | [路由参考](./reference/routing.md) |
-| `dns` | 配置 listener、上游、请求/响应策略与缓存行为。 | [DNS 参考](./reference/dns.md) |
-| `subscription` | 获取远程节点列表。 | [订阅参考](./reference/subscription.md) |
-| `assets` | 为 geodata、外部 UI 和订阅设置下载默认值。 | [Assets 参考](./reference/assets.md) |
-| `experimental` | 启用独立原生 API、Clash API 或持久化缓存。 | [Experimental 参考](./reference/experimental.md) |
+| `log` | 日志级别与输出。 | [Global 参考](./reference/global.md) |
+| `inbounds` | 流量接管与代理服务器入站；`ebpf` 入站承载接口、拨号模式、健康检查与运行时路径设置。 | [Global 参考](./reference/global.md) |
+| `outbounds` | 代理节点、代理组（selector/urltest/loadbalance/fallback/score）、`direct` 与 `block`。 | [节点参考](./reference/nodes.md)、[代理组参考](./reference/groups.md) |
+| `providers` | 远程订阅 provider。 | [订阅参考](./reference/subscription.md) |
+| `route` | 有序流量规则（`route.rules`）与默认出站（`route.final`）。 | [路由参考](./reference/routing.md) |
+| `dns` | DNS 服务器（包括 `"type": "fakeip"`）、请求/响应规则与缓存行为。 | [DNS 参考](./reference/dns.md) |
+| `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 参考](./reference/tailscale.md) |
+| `experimental` | 原生 API、Clash API 与持久化缓存设置。 | [Experimental 参考](./reference/experimental.md) |
 | CLI | 选择配置、后端、目标文件或本地命令。 | [CLI 参考](./reference/cli.md) |
 
-内置出站 `direct` 和 `block` 在启动时注入，可以用在组和路由规则里。
+`direct` 和 `block` 是内置出站，可用在组和路由规则里，不要把它们重新声明为代理节点。
 
 ## 配置格式
 
-入口文件和被包含的 `.dae` 文件必须使用 UTF-8，其他编码会被拒绝。
-
-- 配置项放在 `section { ... }` 块中，每行一个 `key: value`。也接受 `global { log_level: debug }` 这样的单行块，以及嵌套的单行块。
-- URL、含空白的值，以及含 `:`、`+`、`#` 这类语法字符的值，建议加引号。标量值以及 `include`、`node`、`subscription` 条目都接受单引号或双引号。
-- 引号内的文本按字面读取：不解码 `\n` 等转义，反斜杠只防止下一个引号结束字符串。引号必须在同一行闭合。`filter: name(regex: '^edge\.example$')` 向正则引擎传入 `^edge\.example$`。
-- 在 matcher 参数和过滤、路由表达式里，成对的单引号或双引号内的逗号、右圆括号、`&&` 和 `->` 都按字面值保留；不过 `group(...)` 和 `qtype(...)` 仍会把带引号的逗号分隔文本当成列表。
-- 配置项或 matcher 接受列表时，用逗号分隔：`lan_interface: eth0, eth1` 或 `dport(80, 443)`。
-- `check_interval`、订阅 `interval` 这类以秒为单位的时长只接受整秒，可以不加后缀，也可以加 `s`、`m`、`h`；`1.5s` 无效。`ms` 值向上取整到整秒，`500ms` 就是 `1s`。无效值会产生 warning 并变成 `0`，而 `check_interval` 为 `0` 时会报错 `check_interval must be a positive duration`。
-- `check_tolerance` 这类毫秒配置项接受裸毫秒数、带 `ms` 的整数或带 `s` 的秒数，`1.5s` 就是 1500 ms。不足 1 ms 的小数部分会舍去；`1.5ms` 和 `m`、`h` 后缀无效。无效值会产生 warning 并保留默认值。
-- 引号外、词法单元开头的 `#` 开始注释；值内部的 `#` 按数据保留。链接的结束引号或订阅 `(UA)` 后缀后面紧贴的 `#` 也算注释，但会产生 `legacy-glued-hash` warning，所以注释前要留空白。词法单元开头的注释里，花括号不会闭合配置块。
-- 成对单引号或双引号内的花括号按数据处理。多余的右花括号 `}` 会被忽略，并报告一条诊断；有未闭合的块时，整个文档都会被拒绝。解析器能定位时，诊断会附上物理行号；错误文本不会回显任意输入内容。
-- 解析器遇到未知的标量 key 会报告诊断并忽略。未知嵌套块整棵子树跳过，不会把里面的内容当成父块内容读取；只有文档列出的 `node` 和 `subscription` 包装块保留兼容遍历。以下情况都是错误：未知的 `experimental` 外层设置、`experimental.native_api` 里的未知内容、旧版 NFQUEUE 中不支持的内容，以及用 `tolerance` 这类组标量命名的块。见[方言参考](./reference/dialect.md)。
-
-### 使用 `include {}` 拆分配置
-
-```dae
-include {
-    config.d/*.dae
-    config.d/*/*.dae
-    'config.d/extra config.dae'
-}
-```
-
-`include` 条目是文件模式，不加引号或加引号都行，支持 `*`、`?`、`[]` glob。空路径、嵌套块和无效 glob 都是配置错误。模式按声明顺序依次执行，每个模式的匹配项按字典序加载；没有匹配的模式、目录，以及扩展名不是 `.dae` 的文件都会被跳过。路径分量 `**` 和 `*` 一样只匹配一层目录，不会递归，所以示例用 `config.d/*/*.dae` 加载 `config.d` 下一级目录里的文件。
-
-被包含的空文件或纯注释 `.dae` 文件不提供配置段；dae 入口文档必须含块的要求不适用于这些片段。
-
-只有顶层 `include` 允许起始花括号另起一行，并会产生 `legacy-include-opener` warning；建议在同一行写 `include {`。`include` 的注释按词法单元规则处理：`path.dae # note` 加载 `path.dae`，而 `path.dae#note` 是字面 glob 模式，并产生 `legacy-include-hash` warning。字面 `#` 可以加引号，以免触发迁移 warning。字符串解析只检查 `include` 结构，不打开被包含的文件；`include` 也不能把片段拼接到尚未闭合的块里。
-
-所有相对 include 都相对传给 `--config` 的入口配置所在目录解析，嵌套 include 文件里的也一样。加载器会规范化入口目录和每个匹配项的路径；指向该目录之外的绝对路径或符号链接会被拒绝。同一个规范路径的文件，不管是直接重复加载还是循环加载，都会被拒绝。
-
-入口文件自身的配置段始终最先合并，不受 `include` 块位置影响；之后依次合并每个被包含文件及其后代。后出现的标量 key 覆盖先前的值。节点、订阅、组、DNS 上游、固定 TTL 和路由规则这类集合条目，按合并顺序追加。
+配置文件是 UTF-8 JSON。部署前用 `honk-box check -c config.json` 校验，用 `honk-box format` / `honk-box merge` 格式化或合并片段。从仓库示例 `config.min.json`（最小）与 `config.json`（完整）开始，按需修改接口、端点与凭据。
 
 ## 运行时数据目录
 
-`global.data_dir` 是运行时状态和相对运行时资源的进程级根目录，默认 `/var/lib/honk`，必须是非空绝对路径。修改后要重启。
+the ebpf inbound's `data_dir` 是运行时状态和相对运行时资源的进程级根目录，默认 `/var/lib/honk`，必须是非空绝对路径。修改后要重启。
 
 启动时，honk 递归创建目录，然后新建并删除一个私有文件，检查目录能不能用。`data_dir` 不可用时，只有通过同一检查的工作目录才能作为回退；`--store db` 和启用的原生 API 密码登录不允许这种回退。
 
@@ -75,64 +44,34 @@ Geo 资源独立按普通文件查找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
 
 部署前要替换 `eth0` 和示例节点地址。
 
-```dae
-# 设置拦截基线。
-global {
-    # 跟随 IPv4 默认路由接口。
-    wan_interface: auto
-    # 拦截来自该 LAN 接口的转发流量。
-    lan_interface: eth0
-    # 输出常规运行日志。
-    log_level: info
-    # 同时追加写入 <data_dir>/honk.log。
-    log_file: 'honk.log'
-    # 嗅探域名并校验目的 IP。
-    dial_mode: domain
-    # 为兼容 dae 而保留；honk 按固定规则设置 sysctl。
-    auto_config_kernel_parameter: true
-    # 解析代理主机名时避免自拦截。
-    bootstrap_resolver: '1.1.1.1:53'
-}
-
-# 声明一个静态代理节点。
-node {
-    # 将 SOCKS5 分享链接命名为 `edge`。
-    edge: 'socks5://192.0.2.2:1080'
-}
-
-# 将节点组成可选择的出站。
-group {
-    proxy {
-        # 只包含指定节点。
-        filter: name('edge')
-        # 固定第一个匹配成员。
-        policy: fixed(0)
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["eth0"],
+      "dial_mode": "domain",
+      "auto_config_kernel_parameter": true,
+      "bootstrap_resolver": "1.1.1.1:53",
+      "data_dir": "/var/lib/honk"
     }
-}
-
-# 私网目的地直连，Web 流量经过代理组。
-routing {
-    # 私网目的地不经过代理。
-    # 此规则也会绕过私网 DNS；需保留接管时显式加上 && !dport(53)。
-    dip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) -> direct(must)
-    # 代理常用 Web 端口。
-    dport(80, 443) -> proxy
-    # 其余流量直连。
-    fallback: direct
-}
-
-# 用直连路径保持 DNS 可用。
-dns {
-    upstream {
-        # 使用普通直连 DNS 服务器。
-        public: 'udp://1.1.1.1:53' -> direct
-    }
-    routing {
-        request {
-            # 未匹配问题发送到 `public`。
-            fallback: public
-        }
-    }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "edge", "server": "192.0.2.2", "server_port": 1080 },
+    { "type": "selector", "tag": "proxy", "outbounds": ["edge"] },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rules": [
+      { "ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], "outbound": "direct", "must": true },
+      { "port": ["80", "443"], "outbound": "proxy" }
+    ],
+    "final": "direct"
+  }
 }
 ```
 
@@ -140,85 +79,59 @@ dns {
 
 本例组合了订阅、静态后备节点、`subtag` 过滤、Geo 路由、经代理的 DoH、Clash API 与持久化状态。
 
-```dae
-global {
-    wan_interface: auto
-    lan_interface: br-lan
-    log_level: info
-    log_file: 'honk.log'
-    dial_mode: domain++
-    auto_config_kernel_parameter: true
-    data_dir: '/var/lib/honk'
-    bootstrap_resolver: '1.1.1.1:53'
-    store_subscribe: true
-}
-
-node {
-    backup: 'socks5://192.0.2.2:1080'
-}
-
-subscription {
-    paid: 'https://subscription.example/sub' {
-        interval: 3600s
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["br-lan"],
+      "dial_mode": "domain++",
+      "auto_config_kernel_parameter": true,
+      "data_dir": "/var/lib/honk",
+      "bootstrap_resolver": "1.1.1.1:53",
+      "store_subscribe": true
     }
-}
-
-assets {
-    subscription {
-        ua: 'clash.meta'
-    }
-    ui {
-        url: 'https://example.com/dashboard.zip'
-        route: proxy
-    }
-}
-
-group {
-    proxy {
-        filter: subtag('paid') && !name(keyword: 'ExpireAt-')
-        filter: name('backup')
-        policy: fallback
-        final: block
-    }
-}
-
-routing {
-    # 此规则也会绕过私网 DNS；需保留接管时显式加上 && !dport(53)。
-    dip(geoip: private) -> direct(must)
-    domain(geosite: geolocation-cn) -> direct
-    domain(geosite: geolocation-!cn) -> proxy
-    fallback: proxy
-}
-
-dns {
-    ipversion_prefer: 4
-    # client_subnet: auto  # 可选：为命名上游推断公网路径上的一个 /24。
-    upstream {
-        direct_dns: 'udp://1.1.1.1:53' -> direct
-        proxy_doh: 'https://dns.google/dns-query' -> proxy
-    }
-    routing {
-        request {
-            qname(geosite: geolocation-cn) -> direct_dns
-            fallback: proxy_doh
-        }
-        response {
-            fallback: accept
-        }
-    }
-}
-
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        external_ui: 'ui'
-        secret: 'replace-me'
-        default_mode: 'Rule'
-    }
-    cache_file {
-        enabled: true
-        store_dns: true
-    }
+  ],
+  "providers": [
+    { "tag": "paid", "type": "remote", "url": "https://subscription.example/sub", "user_agent": "clash.meta" }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "backup", "server": "192.0.2.2", "server_port": 1080 },
+    { "type": "fallback", "tag": "proxy", "filters": ["subtag('paid')", "name('backup')"] },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rules": [
+      { "geoip": ["private"], "outbound": "direct", "must": true },
+      { "geosite": ["geolocation-cn"], "outbound": "direct" },
+      { "geosite": ["geolocation-!cn"], "outbound": "proxy" }
+    ],
+    "final": "proxy"
+  },
+  "dns": {
+    "servers": [
+      { "tag": "direct_dns", "type": "udp", "server": "1.1.1.1", "server_port": 53 },
+      { "tag": "proxy_doh", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" },
+      { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+    ],
+    "rules": [
+      { "geosite": ["geolocation-cn"], "server": "direct_dns" }
+    ],
+    "final": "proxy_doh"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "ui",
+      "secret": "<a long random string>",
+      "default_mode": "Rule"
+    },
+    "cache_file": { "enabled": true, "store_dns": true }
+  }
 }
 ```
 
@@ -261,19 +174,18 @@ experimental {
 
 组声明块头，以及 `->`、`fallback:` 后面的组名，即使含空格也不要加引号。这些位置的引号会成为名称的一部分，所以 `fallback: 'proxy'` 找不到组 `proxy`。`group(...)`、`final` 和 `default` 会去掉引号。子组和节点选择要放在不同的过滤行：
 
-```dae
-group {
-    Hong Kong {
-        filter: name(regex: '^edge\.example$')
-    }
-    proxy {
-        filter: group('Hong Kong')
-        filter: name('edge')
-    }
-}
-routing {
-    dport(443) -> Hong Kong
-    fallback: Hong Kong
+```json
+{
+  "outbounds": [
+    { "type": "selector", "tag": "Hong Kong", "filters": ["name(regex: '^edge\\.example$')"] },
+    { "type": "selector", "tag": "proxy", "filters": ["group('Hong Kong')", "name('edge')"] }
+  ],
+  "route": {
+    "rules": [
+      { "port": ["443"], "outbound": "Hong Kong" }
+    ],
+    "final": "Hong Kong"
+  }
 }
 ```
 
@@ -297,19 +209,18 @@ Selector 的 TCP 和 UDP 都跟随已选成员，不会因健康状态切到同�
 
 上游可以只写 `host:port`，默认走 UDP，也可以用 `udp://`、`tcp://`、`tcp+udp://`/`udp+tcp://`、`tls://`、`https://`、`quic://`，以及 `h3://` 或其别名 `http3://`。加上 `-> node-or-group` 可以强制拨号路径；只要所选叶节点具备对应 capability，上面这些 transport 都能走代理出站。DoQ 和 DoH3 要求叶节点提供 UDP-capable `PacketTransport`；缺少代理 registry 或 packet capability 时会 fail-closed。请求路由选择 `reject`、`asis` 或某个命名上游；响应路由选择 `accept`、`reject`，或用于有界重查询的命名上游：
 
-```dae
-dns {
-    upstream {
-        home: 'udp://223.5.5.5:53' -> direct
-        lan_proxy: 'https://dns.google/dns-query' -> proxy
-    }
-    routing {
-        request {
-            sip(192.168.50.0/24, 100.64.0.0/10) -> lan_proxy
-            sip(127.0.0.0/8, ::1/128) && qname(suffix: example-isp.cn) -> asis
-            fallback: home
-        }
-    }
+```json
+{
+  "dns": {
+    "servers": [
+      { "tag": "home", "type": "udp", "server": "223.5.5.5", "server_port": 53, "detour": "direct" },
+      { "tag": "lan_proxy", "type": "https", "server": "dns.google", "path": "/dns-query", "detour": "proxy" }
+    ],
+    "rules": [
+      { "source_ip_cidr": ["192.168.50.0/24", "100.64.0.0/10"], "server": "lan_proxy" }
+    ],
+    "final": "home"
+  }
 }
 ```
 
@@ -370,23 +281,23 @@ dns {
 
 ```bash
 # 使用内嵌目标文件的真实 eBPF。
-sudo ./target/release/honk-core --config /etc/honk/config.dae
+sudo ./target/release/honk-box --config /etc/honk/config.json
 
 # 使用外部目标文件的真实 eBPF。
-sudo ./target/release/honk-core \
-  --config /etc/honk/config.dae \
+sudo ./target/release/honk-box \
+  --config /etc/honk/config.json \
   --bpf-object /etc/honk/honk-ebpf.o
 
 # 使用 mock 后端进行非特权开发。
-cargo run --release -p honk-core -- \
-  --config config.min.dae --mock-ebpf --debug
+cargo run --release -p honk-box --features core,ebpf -- \
+  --config config.min.json --mock-ebpf --debug
 ```
 
 详见 [CLI 参考](./reference/cli.md)。
 
 ## 校验建议
 
-1. 从仓库的 `config.min.dae` 或 `config.dae` 开始，替换其中的接口、endpoint 和凭据。
+1. 从仓库的 `config.min.json` 或 `config.json` 开始，替换其中的接口、endpoint 和凭据。
 2. 确认每条路由规则和 `fallback`、DNS `fallback`、组 `final`，以及 `->` 后面的代理目标，都按场景指向已有的组、节点、`direct` 或 `block`。
 3. 对首连域名规则使用 `dial_mode: domain`/`domain++`，或者确保客户端 DNS 经过 honk，填充域名路由 map。
 4. 修改组或策略后，SIGHUP 会重建 `GroupManager`；仍有效的 Selector 选择会迁移到新的运行时 generation。

@@ -1,6 +1,6 @@
 [Unit]
 Description=honk Service
-Documentation=https://github.com/daeuniverse/honk
+Documentation=https://github.com/atpd-project/honk-box
 After=network-online.target docker.service systemd-sysctl.service
 Wants=network-online.target
 # dae attaches to the same interfaces, so starting one stops the other.

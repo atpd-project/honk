@@ -1,6 +1,6 @@
 # AGENTS.md — honk
 
-Agent guide to understanding, building, testing, and modifying honk. Repository layout/conventions last verified against the tree on 2026-08-09.
+Agent guide to understanding, building, testing, and modifying honk. Repository layout/conventions last verified against the tree on 2026-12-17.
 
 A rule is in force only while it is in context: re-read this file and the routed rules file when a conversation grows long or context is trimmed. Claims rest on current code and command output, not on memory or resemblance.
 
@@ -10,7 +10,7 @@ A rule is in force only while it is in context: re-read this file and the routed
 | Doing | Read first |
 |---|---|
 | any change | this file; also `.agents/skills/honk-change/SKILL.md` (the loop every PR here follows) |
-| honk-config, honk-tool, `doc/*/reference`, `dialect.md`, or a core/outbound consumer of `Config`, `Node`, `derive_id`, group filters, DNS routing | `.agents/rules/configuration.md`; skill [`honk-config-change`](.agents/skills/honk-config-change/SKILL.md) |
+| honk-config, the `honk-box` CLI (`crates/honk-box/src/cli/`), `doc/*/reference`, `dialect.md`, or a core/outbound consumer of `Config`, `Node`, `derive_id`, group filters, DNS routing | `.agents/rules/configuration.md`; skill [`honk-config-change`](.agents/skills/honk-config-change/SKILL.md) |
 | outbound protocols and transports (gRPC, XHTTP, VLESS runtime, shared UDP sources), TCP/UDP connection establishment | `.agents/rules/outbound.md` |
 | group policy, Score, health or traffic feedback into Score | `.agents/rules/score.md` |
 | native API server, observation (`crate::observe`), log targets | `.agents/rules/native-api.md` |
@@ -27,12 +27,12 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 
 ## Project overview
 
-`honk` is a Rust transparent-proxy engine for Linux, **inspired by** [dae](https://github.com/daeuniverse/dae) (eBPF datapath and configuration surface) and [sing-box](https://github.com/SagerNet/sing-box) (outbound groups, multi-protocol dialers, Clash-compatible API). It is not a line-for-line port of either: the kernel path uses TC hooks with a restricted native-BPF routing policy compiled from userspace, while the userspace outbound/control stack follows sing-box-oriented designs.
+`honk-box` is a Rust transparent-proxy platform for Linux/Android (eBPF), Windows (Wintun userspace TUN), and standalone userspace server deployments, **inspired by** [dae](https://github.com/daeuniverse/dae) (eBPF datapath) and [sing-box](https://github.com/SagerNet/sing-box) (JSON configuration, outbound groups, multi-protocol dialers, Clash-compatible API). It is not a line-for-line port of either: the kernel path uses TC hooks with a restricted native-BPF routing policy compiled from userspace, while the userspace outbound/control stack follows sing-box-oriented designs.
 
-- `honk-core` intercepts via TC redirect and userspace proxy relay. Ambiguous LAN UDP uses default-on NFQUEUE 320 when prerequisites pass (`global.nfqueue_enable: false` disables; see `.agents/rules/configuration.md`). Its owned nftables table/chain installs no global `iptables` TPROXY rules.
+- The `honk-box` binary is the unified entrypoint: on Unix with the `core` feature it runs the `honk-core` gateway engine, which intercepts via TC redirect and userspace proxy relay; otherwise it runs the userspace router with inbound/endpoint/Wintun components. Ambiguous LAN UDP uses default-on NFQUEUE 320 when prerequisites pass (`global.nfqueue_enable: false` disables; see `.agents/rules/configuration.md`). Its owned nftables table/chain installs no global `iptables` TPROXY rules.
 - `honk-config` provides shared types and pure JSON configuration loaders supporting both canonical `honk` JSON and native `sing-box` JSON.
 - Status: **experimental alpha**. Expect breaking changes.
-- License: **GPL-3.0-only**. Repository: <https://github.com/daeuniverse/honk>
+- License: **GPL-3.0-only**. Repository: <https://github.com/atpd-project/honk-box>
 - Docs: `README.md` / `README.zh.md` (bilingual overview, feature checklist, TODO list); matching `doc/en/` / `doc/zh/` / `doc/zh-TW/` trees under `doc/`, indexed by `doc/README.md`. Each has `configuration.md`, `design/` (overview/datapath/routing/nfqueue/control-plane/dns/dns-syslog/outbound/tailscale/groups; `tailscale` is English-only), `reference/` (global/nodes/groups/routing/dns/tailscale/subscription/assets/experimental/api/cli/dialect), and `operations/` runbooks; per-release configuration changes that affect an existing configuration live in `doc/migration/{en,zh}/<tag>.md` (one file per release tag). Lab benchmark tooling, evidence, and bilingual docs live only on `bench`.
 
 ## Repository layout
@@ -50,14 +50,22 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 ├── doc/                      # en/ + zh/ doc trees: guide, design/, reference/, operations/; migration/{en,zh}/<tag>.md
 ├── ci/                       # musl-builder.Dockerfile + build-musl.sh (alpine:3.24 static musl builds), fetch-doona.sh, CI gates and smoke scripts
 ├── .github/workflows/        # release.yml: tag-triggered test + native x86_64/aarch64 builds + GitHub Release
-└── crates/
-    ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links (workspace member)
-    ├── honk-ebpf-common      # no_std shared eBPF/userspace types (workspace member)
-    ├── honk-nfqueue          # Raw-netlink NFQUEUE 320 + owned nftables table/chain (workspace member)
-    ├── honk-tailscale        # Pure-Rust Tailscale/Headscale client engine (workspace member)
-    ├── honk-outbound         # Proxy handlers, groups, health checks (workspace member)
-    ├── honk-core             # eBPF proxy engine, library + `honk-core` binary (workspace member)
-    ├── honk-tool             # `honk-tool` CLI toolbox: `sub` subscription/node probing (workspace member)
+└── crates/                   # 15 workspace members + honk-ebpf (excluded)
+    ├── honk-box              # Unified cross-platform CLI entrypoint binary: run/check/format/merge/schema/rule-set/generate/geoip/geosite/api/tools
+    ├── honk-core             # Gateway/userspace engine library (eBPF/NFQUEUE runtime, control plane, DNS, APIs); no standalone binary
+    ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links
+    ├── honk-router           # Routing rule compilation and matching
+    ├── honk-outbound         # Proxy handlers, groups, health checks
+    ├── honk-inbound          # Multi-protocol proxy server inbounds
+    ├── honk-endpoint         # WireGuard / MASQUE / Tailscale L3 endpoints
+    ├── honk-tun              # Cross-platform TUN devices (Linux/Android, Windows Wintun), routes, stack driver
+    ├── honk-netstack         # Userspace TCP/IP stack
+    ├── honk-adapter          # sing-box/adapter-style lifecycle and service interfaces
+    ├── honk-platform         # Platform helpers: interface detection, instance lock, runtime dirs, Android constraints
+    ├── honk-ebpf-common      # no_std shared eBPF/userspace types
+    ├── honk-nfqueue          # Raw-netlink NFQUEUE 320 + owned nftables table/chain
+    ├── honk-tailscale        # Pure-Rust Tailscale/Headscale client engine
+    ├── honk-mcp              # MCP stdio server for diagnosing/controlling instances
     └── honk-ebpf             # Kernel eBPF programs (EXCLUDED from workspace, own Cargo.lock)
 ```
 
@@ -107,7 +115,7 @@ The root `rust-toolchain.toml` pins the host compiler; `crates/honk-ebpf/rust-to
 | `outbound-ci` / `outbound-ci-e2e`                                               | honk-outbound gate (`ci/outbound-ci.sh`: fmt + clippy + honk-config & honk-outbound suites; `...-e2e` adds live hy2 e2e via `HONK_HY2_SERVER=`) — run after every outbound change                                                            |
 | `dns-ci`                                                                        | DNS subsystem gate (`ci/dns-ci.sh`: fmt + clippy + honk-config + honk-core dns/control + honk-outbound suites) — run after every DNS-path change                                                                                             |
 | `build-core` / `build-core-ebpf`                                                | honk-core with `ebpf` feature                                                                                                                                                                                                                |
-| `build-musl` / `build-musl-native` / `build-musl-embedded-ui` / `build-musl-tool` | Static host-arch (`x86_64`/`aarch64`) musl builds via `ci/build-musl.sh` (`alpine:3.24`, needs `docker`/`podman`; checks zero `INTERP`/`NEEDED` and `--version`). `build-musl` takes `features` (default `ebpf,native-api`, running `build-ebpf` if `ebpf` is set); `-native` builds exact `ebpf,native-api,rprx,jemalloc`; `-embedded-ui` fetches doona unless `HONK_DOONA_DIR` is set (`ebpf,native-ui`); `-tool` builds `honk-tool` |
+| `build-musl` / `build-musl-native` / `build-musl-embedded-ui` | Static host-arch (`x86_64`/`aarch64`) musl builds via `ci/build-musl.sh` (`alpine:3.24`, needs `docker`/`podman`; checks zero `INTERP`/`NEEDED` and `--version`). `build-musl` takes `features` (default `ebpf,native-api`, running `build-ebpf` if `ebpf` is set); `-native` builds exact `ebpf,native-api,rprx,jemalloc`; `-embedded-ui` fetches doona unless `HONK_DOONA_DIR` is set (`ebpf,native-ui`) |
 | `build-ebpf`                                                                    | eBPF object standalone (nightly, `bpfel-unknown-none`) — warns when `RUSTFLAGS` is set (it overrides the crate's `--btf` rustflags) and verifies the object actually has `.BTF` (aya refuses BTF-less objects)                               |
 | `run-debug`                                                                     | Build with ebpf, clean previous state, run with `config.json` + external object                                                                                                                                                              |
 | `run-mock`                                                                      | Run with `config.json` + `--mock-ebpf`                                                                                                                                                                                                       |
@@ -262,7 +270,7 @@ Behaviour that looks like a defect but is deliberate. Reviewers skip these unles
 
 ## Notes for agents
 
-Configuration contracts (settings, dialect, `honk-tool`): `.agents/rules/configuration.md`. Deployment and security-sensitive paths: `.agents/rules/deployment.md`, `.agents/rules/security.md`.
+Configuration contracts (settings, dialect, `honk-box` CLI): `.agents/rules/configuration.md`. Deployment and security-sensitive paths: `.agents/rules/deployment.md`, `.agents/rules/security.md`.
 
 - Choose commands for the owning crate: workspace `cargo` skips `honk-ebpf`, which has separate `Cargo.lock` and nightly-only target.
 

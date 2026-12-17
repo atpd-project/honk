@@ -101,50 +101,37 @@ bpf /sys/fs/bpf bpf defaults 0 0
 
 ### Prebuilt binaries
 
-Download the package matching the device architecture from [GitHub Releases](https://github.com/daeuniverse/honk/releases). Every package name ends with its variant suffix; older releases name the full build without a suffix.
+Download the archive matching the platform from [GitHub Releases](https://github.com/atpd-project/honk-box/releases):
 
-| Variant | Package suffix | Release label | Contents |
-|---|---|---|---|
-| full | `-full` | `fullapi` | Clash API, native API and the embedded doona UI (`x86_64`/`aarch64`, gnu and musl) |
-| clash-api | `-clash-api` | `clashapi` | Clash API only; no native API and no embedded UI (musl only) |
-| native-api | `-native-api` | `nativeapi` | Native API only; no Clash API and no embedded UI (musl only) |
-
-The musl packages are static binaries intended for gateways. A GNU build that reports a missing `GLIBC_*` version needs a newer glibc than the host provides; use the musl build for the same architecture.
-
-| Allocator variant | Release label | Intended use |
-| --- | --- | --- |
-| No `-stock` suffix: jemalloc | `jemalloc` | Prioritize throughput. |
-| `-stock`: system allocator | `stockalloc` | Small devices where the RSS high-water mark matters more than throughput. |
-
-Each release's Downloads section lists every archive with its `{allocator}-{API}-{arch}-{libc}` label.
-
-The lean variants fail closed. Enabling `experimental.native_api` on `-clash-api` fails startup, as does `ui: embedded` or `ui: embedded-lite` without `native-ui`. `--store db` and native configuration administration require `native-api`. `embedded-lite` selects the lighter doona lite edition (preview).
+| Archive | Contents |
+| --- | --- |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build: static musl `honk-box` with embedded eBPF, example `config.json`/`config.min.json` |
+| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
+| `honk-box-windows-x86_64.zip` | Windows Wintun build (`honk-box.exe`) |
+| `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
 ```shell
-pkg=honk-core-<version>-<target>-full   # or -stock-full, -clash-api, -stock-native-api, as downloaded
+pkg=honk-box-linux-x86_64-musl   # or honk-box-linux-aarch64-musl
 awk -v file="$pkg.tar.gz" '$2 == file' SHA256SUMS | sha256sum -c -   # SHA256SUMS comes from the same release
 tar -xzf "$pkg.tar.gz"
-sudo install -m 0755 "$pkg/honk-core" /usr/local/bin/honk-core
-honk-core --version
+sudo install -m 0755 "$pkg/honk-box" /usr/local/bin/honk-box
+honk-box --version
 ```
 
-With the GitHub CLI installed, `gh attestation verify "$pkg.tar.gz" -R daeuniverse/honk` also confirms that the package was built by this repository's release workflow.
+With the GitHub CLI installed, `gh attestation verify "$pkg.tar.gz" -R atpd-project/honk-box` also confirms that the package was built by this repository's release workflow, when the release carries attestations.
 
 Release binaries embed the eBPF object, so `honk-ebpf` does not need to be installed separately. At runtime, the engine does not invoke `ip`, `nft`, `iptables`, or `nsenter` subprocesses.
 
 ### Distribution packages
 
-Formal releases also attach packages of the static musl full build for `x86_64` and `aarch64`: `.deb` for Debian and Ubuntu, `.rpm` for Fedora and RHEL, and `.pkg.tar.zst` for Arch Linux. Each installs `/usr/bin/honk-core`, the `honk-core.service` unit and `/etc/honk/example.dae`, so [Run with systemd](#run-with-systemd) does not apply.
+Releases attach a Debian package of the standalone server build for `x86_64` and `aarch64`: `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb`. It installs `/usr/bin/honk-box`, the `honk-box-server.service` unit, and `/etc/honk-box/server.json`.
 
 ```shell
-sudo apt install ./honk-core-<version>-x86_64.deb       # Debian, Ubuntu
-sudo dnf install ./honk-core-<version>-x86_64.rpm       # Fedora, RHEL
-sudo pacman -U ./honk-core-<version>-x86_64.pkg.tar.zst # Arch Linux
-sudo cp /etc/honk/example.dae /etc/honk/config.dae      # then edit it
-sudo systemctl enable --now honk-core
+sudo apt install ./honk-box-server-linux-x86_64.deb   # Debian, Ubuntu; edit /etc/honk-box/server.json first
+sudo systemctl enable --now honk-box-server
 ```
 
-Upgrading the package restarts a running `honk-core.service`; removing it stops and disables the service. honk and dae attach to the same interfaces and cannot run at the same time. The unit declares `Conflicts=dae.service`, so starting either service stops the other. When switching from dae, also run `sudo systemctl disable dae` so that dae does not start at boot.
+The gateway (eBPF) deployment uses the Linux musl archive above with [Run with systemd](#run-with-systemd). honk and dae attach to the same interfaces and cannot run at the same time.
 
 ### OpenWrt
 
@@ -158,20 +145,22 @@ apk add honk@daeuniverse luci-app-honk@daeuniverse
 
 honk needs Linux `6.12+`. Official OpenWrt images also need the `vmlinux-btf` package.
 
-Without the feed, install a musl release at `/usr/bin/honk-core`, then set `global.data_dir` to a persistent directory:
+Without the feed, install a musl release at `/usr/bin/honk-box`, then set `global.data_dir` to a persistent directory:
 
 ```shell
-install -m 0755 honk-core /usr/bin/honk-core
-/usr/bin/honk-core --version
+install -m 0755 honk-box /usr/bin/honk-box
+/usr/bin/honk-box --version
 ```
 
-```dae
-global {
-    data_dir: '/etc/honk/data'
+```json
+{
+  "inbounds": [
+    { "type": "ebpf", "tag": "ebpf-in", "data_dir": "/etc/honk/data" }
+  ]
 }
 ```
 
-`/var` is volatile on OpenWrt: keep the configuration under `/etc/honk/` and the data directory at `/etc/honk/data`. The rest of this page uses `/usr/local/bin/honk-core` and `/var/lib/honk`; substitute the OpenWrt paths.
+`/var` is volatile on OpenWrt: keep the configuration under `/etc/honk/` and the data directory at `/etc/honk/data`. The rest of this page uses `/usr/local/bin/honk-box` and `/var/lib/honk`; substitute the OpenWrt paths.
 
 apk records a package installed from a file in `/etc/apk/world` as a file pin. Once a repository carries another version, every `apk add` fails with `breaks: world[...]`, even for unrelated packages. Install from the feed with `apk add honk@daeuniverse`, naming any other packages in the same command, or name the local file again in the same command.
 
@@ -204,8 +193,8 @@ sudo pacman -S --needed \
 Clone the repository, then install its pinned Rust toolchains:
 
 ```shell
-git clone https://github.com/daeuniverse/honk.git
-cd honk
+git clone https://github.com/atpd-project/honk-box.git
+cd honk-box
 rustup toolchain install $(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml) \
   --profile minimal --component rustfmt --component clippy
 rustup toolchain install $(grep -oP '^channel\s*=\s*"\K[^"]+' crates/honk-ebpf/rust-toolchain.toml) \
@@ -226,8 +215,8 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-core --features ebpf
-sudo install -m 0755 target/release/honk-core /usr/local/bin/honk-core
+cargo build --release -p honk-box --features core,ebpf,native-api,clash-api,rprx,jemalloc,server
+sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
 `RUSTFLAGS` overrides the eBPF crate's BTF flags. Aya cannot load an object without `.BTF`, so do not omit the environment cleanup or the check.
@@ -236,18 +225,23 @@ sudo install -m 0755 target/release/honk-core /usr/local/bin/honk-core
 
 Start with a direct-only configuration to verify the datapath, then add subscriptions or proxy nodes. Replace `br-lan` with the LAN interface receiving client traffic. Remove `lan_interface` to intercept only local traffic.
 
-```dae
-global {
-    wan_interface: auto
-    lan_interface: br-lan
-    data_dir: '/var/lib/honk'
-    log_level: info
-    dial_mode: domain
-    auto_config_kernel_parameter: true
-}
-
-routing {
-    fallback: direct
+```json
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["auto"],
+      "lan_interface": ["br-lan"],
+      "dial_mode": "domain",
+      "auto_config_kernel_parameter": true
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "direct" }
 }
 ```
 
@@ -255,59 +249,72 @@ Install the configuration:
 
 ```shell
 sudo install -d -m 0700 /etc/honk /var/lib/honk
-sudo install -m 0600 /path/to/config.dae /etc/honk/config.dae
+sudo install -m 0600 /path/to/config.json /etc/honk/config.json
 ```
 
-The default runtime root is `/var/lib/honk`. Artifacts under the legacy `/var/share/honk` root remain usable through the documented per-path fallback. Legacy cache and subscription imports copy eligible state into `state/honk.db`. Custom `data_dir` values use the same fallback order. honk resolves a relative cache, subscription store, ECH/UI file or other read-only dependency against the directory selected by `global.data_dir`, then `/var/share/honk`, then its caller-specific legacy path. It creates relative logs only below that runtime directory, never below the directory that contains the configuration file.
+The default runtime root is `/var/lib/honk`. Artifacts under the legacy `/var/share/honk` root remain usable through the documented per-path fallback. Legacy cache and subscription imports copy eligible state into `state/honk.db`. Custom `data_dir` values use the same fallback order. honk resolves a relative cache, subscription store, ECH/UI file or other read-only dependency against the directory selected by the ebpf inbound's `data_dir`, then `/var/share/honk`, then its caller-specific legacy path. It creates relative logs only below that runtime directory, never below the directory that contains the configuration file.
 
 Start honk in the foreground:
 
 ```shell
-sudo /usr/local/bin/honk-core --config /etc/honk/config.dae
+sudo /usr/local/bin/honk-box --config /etc/honk/config.json
 ```
 
 honk ships no OpenRC service script. On an OpenRC host, use this foreground start to complete the first sign-in; Ctrl+C stops the process, and the command does not enable startup at boot. Stop the foreground process before starting a service wrapper.
 
 After `honk-core is running` appears, verify connectivity from a real LAN client before adding nodes, subscriptions, groups, routing, and DNS. To apply the minimal proxy example:
 
-1. Keep the direct-only configuration's `global` section.
-2. Add the example's `node` and `group` sections.
-3. Replace the entire `routing { fallback: direct }` section with `routing { fallback: proxy }`. Do not append a second `routing` section.
-4. Replace the example address and credentials with a real node.
+1. Keep the direct-only configuration's `inbounds` section.
+2. Replace its `outbounds` with the example's outbounds below.
+3. Change `route.final` from `direct` to `proxy`.
+4. Replace the example address with a real node.
 
-```dae
-node {
-    edge: 'socks5://user:password@proxy.example.com:1080'
-}
-
-group {
-    proxy {
-        filter: name('edge')
-        policy: fixed(0)
-    }
-}
-
-routing {
-    fallback: proxy
+```json
+{
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "edge",
+      "server": "proxy.example.com",
+      "server_port": 1080
+    },
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": ["edge"]
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "proxy" }
 }
 ```
 
-When a proxy server uses a hostname, add an independent bootstrap resolver under `global` to avoid recursive DNS interception:
+When a proxy server uses a hostname, add an independent `bootstrap_resolver` to the ebpf inbound to avoid recursive DNS interception:
 
-```dae
-bootstrap_resolver: '1.1.1.1:53'
+```json
+{
+  "inbounds": [
+    { "type": "ebpf", "tag": "ebpf-in", "bootstrap_resolver": "1.1.1.1:53" }
+  ]
+}
 ```
 
-See the [configuration guide](configuration.md) for the complete configuration flow. The repository's `config.dae`, `config.min.dae`, and `example.dae` contain example interfaces or nodes and must be adapted before deployment.
+See the [configuration guide](configuration.md) for the complete configuration flow. The repository's `config.json` and `config.min.json` contain example interfaces or nodes and must be adapted before deployment.
 
 ### Side-router LAN clients
 
 A side router forwards client traffic through honk, while another router remains the WAN gateway. Set `lan_interface` to the interface that faces the clients, then point each client's gateway and DNS server at the side router's LAN address, either on the client or in the main router's DHCP settings.
 
-```dae
-global {
-    lan_interface: br-lan
-    wan_interface: auto
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "lan_interface": ["br-lan"],
+      "wan_interface": ["auto"]
+    }
+  ]
 }
 ```
 
@@ -366,17 +373,19 @@ On OpenWrt, enable masquerading on the LAN zone instead. Neither iptables rule p
 
 Add one of the following blocks to the configuration, then restart honk. These examples listen only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
 
-**doona (native API).** The example below uses a `full` release, which embeds the UI. A build with `native-api` can instead serve a separately installed doona directory: set `ui` to that directory's path.
+**doona (native API).** The example below requires a `native-ui` build, which embeds the UI. A build with `native-api` can instead serve a separately installed doona directory: set `ui` to that directory's path.
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        password_auth: true
-        config_write: true
-        ui: 'embedded'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "password_auth": true,
+      "config_write": true,
+      "ui": "embedded"
     }
+  }
 }
 ```
 
@@ -389,33 +398,37 @@ Open `http://127.0.0.1:9527/ui/` after startup.
 
 **doona lite.** The embedded example uses the same build requirements, address and login procedure. This lighter edition is a preview. Choose this block instead of the standard doona block:
 
-```dae
-experimental {
-    native_api {
-        enabled: true
-        listen: '127.0.0.1:9527'
-        password_auth: true
-        config_write: true
-        ui: 'embedded-lite'
+```json
+{
+  "experimental": {
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9527",
+      "password_auth": true,
+      "config_write": true,
+      "ui": "embedded-lite"
     }
+  }
 }
 ```
 
-**Clash API for Clash dashboards.** Use a build with `clash-api` enabled, such as the `full` or `clash-api` release. Replace the secret with a long random string:
+**Clash API for Clash dashboards.** Use a build with `clash-api` enabled, such as the Linux release build. Replace the secret with a long random string:
 
-```dae
-experimental {
-    clash_api {
-        external_controller: '127.0.0.1:9090'
-        external_ui: 'zashboard'
-        secret: '<a long random string>'
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "zashboard",
+      "secret": "<a long random string>"
     }
+  }
 }
 ```
 
 `external_controller` starts the Clash listener. `external_ui` selects the dashboard directory; honk downloads zashboard on first start when that directory is missing or empty. Open `http://127.0.0.1:9090/ui/` and use the configured `secret` to connect the dashboard to the API. The API uses the secret for authentication; static UI files are public.
 
-Both APIs can run together in a build that includes both features, such as `full`. Put `native_api` and `clash_api` beside each other inside one `experimental` block; keep their separate listen ports.
+Both APIs can run together in a build that includes both features. Put `native_api` and `clash_api` beside each other inside one `experimental` object; keep their separate listen ports.
 
 ### GeoIP and Geosite
 
@@ -452,7 +465,7 @@ Files in the configured `data_dir` take precedence over these links.
 
 ## Run with systemd
 
-Create `/etc/systemd/system/honk-core.service`:
+Create `/etc/systemd/system/honk-box.service`:
 
 ```ini
 [Unit]
@@ -465,8 +478,8 @@ Conflicts=dae.service
 Type=notify
 User=root
 WorkingDirectory=/var/lib/honk
-ExecStart=/usr/local/bin/honk-core --config /etc/honk/config.dae --disable-timestamp
-ExecReload=/usr/local/bin/honk-core reload
+ExecStart=/usr/local/bin/honk-box --config /etc/honk/config.json --disable-timestamp
+ExecReload=/usr/local/bin/honk-box reload
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=30s
@@ -482,19 +495,19 @@ Start the service and enable it at boot:
 
 ```shell
 sudo systemctl daemon-reload
-sudo systemctl enable --now honk-core
-sudo systemctl status honk-core
-sudo journalctl -xefu honk-core
+sudo systemctl enable --now honk-box
+sudo systemctl status honk-box
+sudo journalctl -xefu honk-box
 ```
 
 Do not add strict capability bounding, a read-only `/proc/sys`, or `NoNewPrivileges=yes` before validating them. Startup needs BPF, network administration, network namespace, mount, sysctl, and transparent-socket privileges.
 
 ## Run with OpenWrt procd
 
-Create `/etc/init.d/honk-core` on a manually installed router. The [daeuniverse feed](#openwrt) already ships `/etc/init.d/honk`; do not create a second service beside it.
+Create `/etc/init.d/honk-box` on a manually installed router. The [daeuniverse feed](#openwrt) already ships `/etc/init.d/honk`; do not create a second service beside it.
 
 ```shell
-cat > /etc/init.d/honk-core <<'EOF'
+cat > /etc/init.d/honk-box <<'EOF'
 #!/bin/sh /etc/rc.common
 
 START=99
@@ -503,7 +516,7 @@ USE_PROCD=1
 
 start_service() {
     procd_open_instance
-    procd_set_param command /usr/bin/honk-core --config /etc/honk/config.dae --disable-timestamp
+    procd_set_param command /usr/bin/honk-box --config /etc/honk/config.json --disable-timestamp
     procd_set_param limits nofile="1048576 1048576"
     procd_set_param respawn
     procd_set_param stdout 1
@@ -512,18 +525,18 @@ start_service() {
 }
 
 reload_service() {
-    /usr/bin/honk-core reload
+    /usr/bin/honk-box reload
 }
 EOF
-chmod 0755 /etc/init.d/honk-core
+chmod 0755 /etc/init.d/honk-box
 ```
 
 Set `global.data_dir` to `/etc/honk/data` in the configuration. procd sends the service's stdout and stderr to `logread`.
 
 ```shell
-/etc/init.d/honk-core enable
-/etc/init.d/honk-core start
-/etc/init.d/honk-core status
+/etc/init.d/honk-box enable
+/etc/init.d/honk-box start
+/etc/init.d/honk-box status
 ```
 
 `status` reports `running` after startup. Stop, restart or disable the service with the same subcommands. `disable` cancels startup at boot but does not stop a running process.
@@ -531,29 +544,29 @@ Set `global.data_dir` to `/etc/honk/data` in the configuration. procd sends the 
 A normal sysupgrade preserves the paths in the sysupgrade backup list. Confirm that the list covers the configuration, the data files and the init script:
 
 ```shell
-printf '%s\n' '/etc/honk/' '/etc/init.d/honk-core' >> /etc/sysupgrade.conf
+printf '%s\n' '/etc/honk/' '/etc/init.d/honk-box' >> /etc/sysupgrade.conf
 sysupgrade -l
 ```
 
-The backup does not restore `/usr/bin/honk-core`, kernel modules or geodata packages. Install those again after the upgrade.
+The backup does not restore `/usr/bin/honk-box`, kernel modules or geodata packages. Install those again after the upgrade.
 
 ## Run with Docker
 
-The image `ghcr.io/daeuniverse/honk` on [GitHub Container Registry](https://github.com/daeuniverse/honk/pkgs/container/honk) contains the musl `full` release binary and the GeoIP and Geosite files pinned by the repository. The build checks every download against its SHA-256 checksum. Each release is tagged with its version without the `v`, for example `ghcr.io/daeuniverse/honk:0.1.0-beta.4`. `latest` follows formal releases only, never pre-releases. Images are published for linux/amd64 and linux/arm64. Pulling needs no login.
+The repository `Dockerfile` repackages a published Linux musl release archive (`honk-box-linux-<arch>-musl.tar.gz` from [Releases](https://github.com/atpd-project/honk-box/releases)) together with the GeoIP and Geosite files pinned by the repository, checking every download against its SHA-256 checksum. The Compose file tags the locally built image `ghcr.io/atpd-project/honk-box:<version without v>`.
 
 The container runs privileged in the host's network and PID namespaces. It needs that access because honk loads and attaches eBPF programs, creates `dae0` and the `daens` namespace, changes sysctls, and pins maps on the host's bpffs. It therefore changes the host exactly as a native installation does and provides no isolation. The host must meet the [kernel requirements](#linux-kernel-requirements), including Linux 6.12+ and a mounted bpffs.
 
-Prepare `/etc/honk/config.dae` and `/var/lib/honk` as in [Minimal configuration](#minimal-configuration), then start the repository's `docker-compose.yml` with the release version in `.env`:
+Prepare `/etc/honk/config.json` and `/var/lib/honk` as in [Minimal configuration](#minimal-configuration), then start the repository's `docker-compose.yml` with the release version in `.env`:
 
 ```shell
-curl -fLO https://raw.githubusercontent.com/daeuniverse/honk/main/docker-compose.yml
+curl -fLO https://raw.githubusercontent.com/atpd-project/honk-box/main/docker-compose.yml
 echo 'HONK_VERSION=<version>' > .env   # for example 0.1.0-beta.4
 sudo touch /run/honk-core.lock
 sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-The file mounts `/sys`, `/etc/honk` and `/var/lib/honk` from the host. It also mounts `/etc/localtime` read-only, which gives the container the host's time zone for log timestamps and the geodata update schedule. On a host without `/etc/localtime`, remove that mount and set `TZ` in the service's `environment` to a POSIX string such as `CST-8`. The configuration mount replaces the image's direct-only default. `/var/lib/honk` keeps the runtime state across restarts and upgrades, including the native API administrator account. Reload the configuration with `sudo docker compose exec honk honk-core reload`. The image ships iproute2 and nftables. The container shares the host's network namespace, so `sudo docker compose exec honk ip rule`, `ip route show table all`, `tc filter show dev <interface> ingress` and `nft list ruleset` show the host's state.
+The file mounts `/sys`, `/etc/honk` and `/var/lib/honk` from the host. It also mounts `/etc/localtime` read-only, which gives the container the host's time zone for log timestamps and the geodata update schedule. On a host without `/etc/localtime`, remove that mount and set `TZ` in the service's `environment` to a POSIX string such as `CST-8`. The configuration mount replaces the image's direct-only default. `/var/lib/honk` keeps the runtime state across restarts and upgrades, including the native API administrator account. Reload the configuration with `sudo docker compose exec honk honk-box reload`. The image ships iproute2 and nftables. The container shares the host's network namespace, so `sudo docker compose exec honk ip rule`, `ip route show table all`, `tc filter show dev <interface> ingress` and `nft list ruleset` show the host's state.
 
 The lock-file bind shares the native instance's `/run/honk-core.lock`, so a container cannot take over an active datapath. Leave this file in place after stopping; never delete, replace or truncate an active lock. It must exist before automatic container startup on every boot. On systemd hosts, arrange non-truncating boot-time creation:
 
@@ -594,13 +607,13 @@ In a repository checkout, `sudo docker compose build` builds the same image from
 systemd writes the service output to the journal. The procd service writes to the system log, which `logread` reads.
 
 ```shell
-sudo journalctl -u honk-core -e
-sudo journalctl -u honk-core -f
+sudo journalctl -u honk-box -e
+sudo journalctl -u honk-box -f
 ```
 
 ```shell
-logread -e honk-core
-logread -f -e honk-core
+logread -e honk-box
+logread -f -e honk-box
 ```
 
 Earlier service runs may also be in the journal. Diagnose the current start from the latest `honk-core <version> starting` line, which also reports the running version.
@@ -626,14 +639,14 @@ Interface binding produces the following logs:
 ip link show dae0
 sudo bpftool prog show
 sudo bpftool map show
-sudo journalctl -u honk-core --since '5 minutes ago'
+sudo journalctl -u honk-box --since '5 minutes ago'
 ```
 
-If `honk-tool` was built from source, run its read-only diagnosis:
+With a `core`-feature build, run the read-only eBPF diagnosis:
 
 ```shell
-cargo build --release -p honk-tool
-sudo ./target/release/honk-tool diagnose \
+cargo build --release -p honk-box --features core,ebpf
+sudo ./target/release/honk-box api ebpf diagnose \
   --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
 ```
 
@@ -642,9 +655,9 @@ Use a real client to exercise direct and proxied TCP, UDP, and DNS traffic, plus
 ## Reload and stop
 
 ```shell
-sudo systemctl reload honk-core
+sudo systemctl reload honk-box
 # or
-sudo /usr/local/bin/honk-core reload
+sudo /usr/local/bin/honk-box reload
 ```
 
 The running process logs the outcome:
@@ -657,15 +670,15 @@ The running process logs the outcome:
 
 The control plane also logs `SIGHUP reload request <id> started` and either `SIGHUP reload request <id> applied` or `SIGHUP reload request <id> rejected` for the same request.
 
-`honk-core reload` signals the process that holds `/run/honk-core.lock`. If no process holds it, the command reports `no running honk-core instance` and exits non-zero; a foreground `--mock-ebpf` process does not hold that lock. The command only delivers the signal: it does not prove that the candidate configuration passed validation.
+`honk-box reload` signals the process that holds `/run/honk-core.lock`. If no process holds it, the command reports `no running honk-core instance` and exits non-zero; a foreground `--mock-ebpf` process does not hold that lock. The command only delivers the signal: it does not prove that the candidate configuration passed validation.
 
 | Task | systemd | OpenWrt procd |
 | --- | --- | --- |
-| Start | `sudo systemctl start honk-core` | `/etc/init.d/honk-core start` |
-| Reload configuration | `sudo systemctl reload honk-core` | `/etc/init.d/honk-core reload` |
-| Restart | `sudo systemctl restart honk-core` | `/etc/init.d/honk-core restart` |
-| Stop | `sudo systemctl stop honk-core` | `/etc/init.d/honk-core stop` |
-| Disable startup at boot | `sudo systemctl disable honk-core` | `/etc/init.d/honk-core disable` |
+| Start | `sudo systemctl start honk-box` | `/etc/init.d/honk-box start` |
+| Reload configuration | `sudo systemctl reload honk-box` | `/etc/init.d/honk-box reload` |
+| Restart | `sudo systemctl restart honk-box` | `/etc/init.d/honk-box restart` |
+| Stop | `sudo systemctl stop honk-box` | `/etc/init.d/honk-box stop` |
+| Disable startup at boot | `sudo systemctl disable honk-box` | `/etc/init.d/honk-box disable` |
 
 Disabling startup at boot does not stop a running service. To keep honk stopped after a reboot, run both stop and disable.
 
@@ -674,7 +687,7 @@ Changes to interfaces, TPROXY settings, `data_dir`, the NFQUEUE switch, DNS bind
 Stop normally with:
 
 ```shell
-sudo systemctl stop honk-core
+sudo systemctl stop honk-box
 ```
 
 Do not use `kill -9` for routine shutdown. honk closes datapath admission, fences NFQUEUE, then removes hooks and links. Only one real datapath instance may run on a host; `/run/honk-core.lock` prevents fixed-resource conflicts.
@@ -683,24 +696,30 @@ Do not use `kill -9` for routine shutdown. honk closes datapath admission, fence
 
 `--mock-ebpf` can exercise configuration, API, DNS, and userspace outbounds, but it never intercepts real traffic.
 
-Save this configuration as `/tmp/honk.dae`:
+Save this configuration as `/tmp/honk.json`:
 
-```dae
-global {
-    data_dir: '/tmp/honk'
-    nfqueue_enable: false
-    preconnect_node_count: 0
-    udp_warm_node_count: 0
-}
-
-routing {
-    fallback: direct
+```json
+{
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "data_dir": "/tmp/honk",
+      "nfqueue_enable": false,
+      "preconnect_node_count": 0,
+      "udp_warm_node_count": 0
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": { "final": "direct" }
 }
 ```
 
 ```shell
-cargo run --release -p honk-core -- \
-  --config /tmp/honk.dae --mock-ebpf
+cargo run --release -p honk-box --features core,ebpf -- \
+  --config /tmp/honk.json --mock-ebpf
 ```
 
 ## Current capabilities and limitations
@@ -711,8 +730,8 @@ cargo run --release -p honk-core -- \
 - DNS upstreams: UDP, TCP, DoT, DoH, DoH3, and DoQ, optionally through a node or group.
 - `direct` and `block` are built-in nodes and must not be redeclared.
 - `nfqueue_enable` defaults to enabled, always uses queue 320, and exclusively owns `inet honk_nfqueue` / `udp_decision`. Firewall managers in the same network namespace must not modify those objects.
-- Mock builds and builds without the Cargo `ebpf` feature do not provide transparent proxying. Plain `cargo build --release` omits the real datapath; use `--features ebpf`.
-- Native VMess UDP (`CMD_UDP` or XUDP), a rootless datapath, and non-Linux platforms are not currently supported.
+- Mock builds and builds without the Cargo `ebpf` feature do not provide eBPF transparent proxying. Plain `cargo build --release` omits the real datapath; use `-p honk-box --features core,ebpf`.
+- Native VMess UDP (`CMD_UDP` or XUDP) and a rootless eBPF datapath are not currently supported. This guide covers the Linux gateway deployment; Windows (Wintun) and Android builds are published as separate release archives, and there is no macOS datapath or release build.
 
 ## Troubleshooting
 
@@ -745,29 +764,3 @@ cargo run --release -p honk-core -- \
 - [CLI](reference/cli.md)
 - [Architecture overview](design/overview.md)
 
-## Check parser changes
-
-From the repository root, run `just parser-ci` with the pinned stable Rust compiler, Go 1.26 or newer, Python 3.11 or newer, and network access. Case instructions are in `crates/honk-config/conformance/README.md`; oracle and licence details are in `tools/dae-parse/README.md`.
-
-The command performs these checks in order:
-
-1. Build the pinned dae oracle.
-2. Fetch upstream examples and verify their manifest SHA256 values.
-3. Compare decoded structure and recorded dialect differences.
-4. Replay saved fuzz inputs.
-
-With Cargo dependencies cached, `just fuzz-replay` needs only stable Rust. It uses the same assertions as the fuzz targets. A replay failure prints the input path; a hung input fails after five seconds.
-
-The `parser` CI lane runs when configuration code, the oracle, fuzz inputs, corpus source documents or their build inputs change. It also runs with `ci:full`. Ordinary workspace commands enable neither `conformance` nor `fuzz-checks`, so they require neither Go nor nightly.
-
-The weekly fuzz job uses:
-
-| Setting | Value |
-| --- | --- |
-| Rust channel | Nightly pinned in `crates/honk-ebpf/rust-toolchain.toml` |
-| cargo-fuzz version | Pinned in `.github/ci/pins.env` |
-| Targets | `document`, `share_link`, `lexer` |
-| Duration and concurrency | 480 seconds per target, two workers |
-| Uploaded artifacts | Findings and corpus files |
-
-Place a retained finding under `fuzz/artifacts/<target>/` to replay it on stable. Sanitizer-only findings still require the nightly fuzz target.

@@ -604,7 +604,7 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     assert!(first_reg.old_node_key.is_none());
     assert_eq!(
         first_reg.hostinfo.ipn_version.as_deref(),
-        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+        Some("1.106.7-0-(honk 0.1.0-deadbeef)")
     );
     assert_eq!(first_reg.hostinfo.backend_log_id.len(), 64);
     assert!(
@@ -645,7 +645,7 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     );
     assert_eq!(
         init_map_req.hostinfo.ipn_version.as_deref(),
-        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+        Some("1.106.7-0-(honk 0.1.0-deadbeef)")
     );
     assert_eq!(
         init_map_req.hostinfo.request_tags,
@@ -659,7 +659,7 @@ async fn ts2021_rotates_expired_node_key_with_old_node_key_and_request_tags() {
     assert!(!map_req.omit_peers);
     assert_eq!(
         map_req.hostinfo.ipn_version.as_deref(),
-        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+        Some("1.106.7-0-(honk 0.1.0-deadbeef)")
     );
     assert_eq!(
         map_req.hostinfo.request_tags,
@@ -793,7 +793,7 @@ async fn ts2021_sends_non_streaming_hostinfo_update_without_key_rotation() {
     assert_eq!(init_req.hostinfo.backend_log_id.len(), 64);
     assert_eq!(
         init_req.hostinfo.ipn_version.as_deref(),
-        Some("1.106.4-0-(honk 0.1.0-deadbeef)")
+        Some("1.106.7-0-(honk 0.1.0-deadbeef)")
     );
     assert_eq!(init_req.hostinfo.os, std::env::consts::OS);
     assert_eq!(init_req.hostinfo.machine, std::env::consts::ARCH);

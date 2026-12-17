@@ -1,0 +1,33 @@
+[package]
+name = "honk-native-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Native control-plane HTTP API, Streamable HTTP MCP endpoint, and optional embedded UI layered above honk-core"
+
+[lib]
+name = "honk_native_api"
+path = "src/lib.rs"
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-core = { workspace = true, default-features = false, features = ["userspace"] }
+honk-outbound.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+
+[lints]
+workspace = true

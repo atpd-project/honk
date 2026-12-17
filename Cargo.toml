@@ -16,7 +16,8 @@ members = [
     "crates/honk-tailscale",
     "crates/honk-service",
     "crates/honk-core",
-    "crates/honk-api",
+    "crates/honk-clash-api",
+    "crates/honk-native-api",
     "crates/honk-mcp",
     "crates/honk-box",
 ]
@@ -36,7 +37,8 @@ authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
 [workspace.dependencies]
 # Internal
 honk-adapter = { path = "crates/honk-adapter" }
-honk-api = { path = "crates/honk-api" }
+honk-clash-api = { path = "crates/honk-clash-api" }
+honk-native-api = { path = "crates/honk-native-api" }
 honk-config = { path = "crates/honk-config" }
 honk-core = { path = "crates/honk-core" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }

@@ -33,8 +33,8 @@ core = [
 server = ["core", "honk-core/server"]
 ebpf = ["core", "honk-core/ebpf"]
 rprx = ["core", "honk-core/rprx"]
-clash-api = ["honk-core/clash-api", "dep:honk-api", "honk-api/clash-api"]
-native-api = ["honk-core/native-api", "dep:honk-api", "honk-api/native-api"]
+clash-api = ["honk-core/clash-api", "dep:honk-clash-api"]
+native-api = ["honk-core/native-api", "dep:honk-native-api"]
 native-ui = ["honk-core/native-ui"]
 tailscale = ["honk-core/tailscale"]
 mcp = ["honk-core/mcp"]
@@ -42,7 +42,8 @@ dns-syslog = ["core", "honk-core/dns-syslog"]
 
 [dependencies]
 honk-adapter.workspace = true
-honk-api = { workspace = true, default-features = false, optional = true }
+honk-clash-api = { workspace = true, optional = true }
+honk-native-api = { workspace = true, optional = true }
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
 honk-endpoint.workspace = true

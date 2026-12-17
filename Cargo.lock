@@ -1836,26 +1836,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "honk-api"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "honk-adapter",
- "honk-config",
- "honk-core",
- "honk-outbound",
- "parking_lot 0.13.0",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tower-http 0.7.1",
- "tracing",
-]
-
-[[package]]
 name = "honk-box"
 version = "0.1.0"
 dependencies = [
@@ -1866,12 +1846,13 @@ dependencies = [
  "chrono",
  "clap",
  "honk-adapter",
- "honk-api",
+ "honk-clash-api",
  "honk-config",
  "honk-core",
  "honk-ebpf-common",
  "honk-endpoint",
  "honk-inbound",
+ "honk-native-api",
  "honk-platform",
  "honk-router",
  "honk-tun",
@@ -1893,6 +1874,25 @@ dependencies = [
  "url",
  "uuid",
  "x25519-dalek",
+]
+
+[[package]]
+name = "honk-clash-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "honk-adapter",
+ "honk-config",
+ "honk-core",
+ "honk-outbound",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]
@@ -2086,6 +2086,26 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "honk-native-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "honk-adapter",
+ "honk-config",
+ "honk-core",
+ "honk-outbound",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

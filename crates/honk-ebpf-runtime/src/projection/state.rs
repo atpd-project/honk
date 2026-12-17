@@ -637,7 +637,7 @@ impl DesiredState {
 
 /// Whether `ips` canonicalizes to exactly the ascending set `known`.
 pub(super) fn same_address_set<'a>(
-    known: impl ExactSizeIterator<Item = &'a IpAddr> + Clone,
+    mut known: impl ExactSizeIterator<Item = &'a IpAddr> + Clone,
     ips: &[IpAddr],
 ) -> bool {
     // Answers are usually tiny; a large one sorts once instead of comparing
@@ -650,9 +650,7 @@ pub(super) fn same_address_set<'a>(
         return ips
             .iter()
             .all(|ip| known.clone().any(|known| *known == ip.to_canonical()))
-            && known
-                .clone()
-                .all(|known| ips.iter().any(|ip| ip.to_canonical() == *known));
+            && known.all(|known| ips.iter().any(|ip| ip.to_canonical() == *known));
     }
     let mut sorted = ips.iter().map(IpAddr::to_canonical).collect::<Vec<_>>();
     sorted.sort_unstable();

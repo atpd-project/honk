@@ -773,6 +773,15 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 }
                 ebpf_global = Some(global);
             } else {
+                // sing-box allows untagged inbounds; derive a stable tag.
+                if let (Some(kind), Some(obj)) = (kind.as_deref(), item.as_object_mut())
+                    && obj
+                        .get("tag")
+                        .and_then(|v| v.as_str())
+                        .is_none_or(|t| t.trim().is_empty())
+                {
+                    obj.insert("tag".into(), format!("{kind}-in-{index}").into());
+                }
                 let inbound = crate::inbound::InboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid inbound: {e}")))?;
                 inbounds.push(inbound);

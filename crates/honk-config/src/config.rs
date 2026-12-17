@@ -170,12 +170,33 @@ impl Serialize for Config {
             certificate_providers: &'a Vec<crate::experimental::CertificateProviderConfig>,
         }
         let default_global = GlobalConfig::default();
-        let emit_ebpf = self.global != default_global;
+        // Log and route-hint fields live in `log`/`route`; only genuine
+        // gateway settings justify an `inbounds[type="ebpf"]` entry.
+        let mut gateway = self.global.clone();
+        gateway.log_level = default_global.log_level.clone();
+        gateway.log_file = default_global.log_file.clone();
+        gateway.syslog_addr = default_global.syslog_addr.clone();
+        gateway.syslog_dns_enabled = default_global.syslog_dns_enabled;
+        gateway.syslog_cee_enabled = default_global.syslog_cee_enabled;
+        gateway.syslog_hostname = default_global.syslog_hostname.clone();
+        gateway.syslog_app_name = default_global.syslog_app_name.clone();
+        let hinted_wan = if let Some(iface) = self.routing.default_interface.as_deref() {
+            Some(iface.trim())
+        } else {
+            self.routing.auto_detect_interface.then_some("auto")
+        };
+        if let Some(hint) = hinted_wan
+            && gateway.wan_interface.len() == 1
+            && gateway.wan_interface[0] == hint
+        {
+            gateway.wan_interface = default_global.wan_interface.clone();
+        }
+        let emit_ebpf = gateway != default_global;
         let mut inbounds = Vec::with_capacity(self.inbounds.len() + usize::from(emit_ebpf));
         if emit_ebpf {
             inbounds.push(WireInboundItem::Ebpf(WireEbpfInbound {
                 kind: "ebpf",
-                global: &self.global,
+                global: &gateway,
             }));
         }
         inbounds.extend(self.inbounds.iter().map(WireInboundItem::Inbound));

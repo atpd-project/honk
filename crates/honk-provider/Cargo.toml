@@ -15,6 +15,10 @@ path = "src/lib.rs"
 default = []
 native-api = ["honk-dns/native-api", "honk-router/native-api"]
 test-support = ["honk-dns/test-support"]
+# Mirrors of the `honk-core` features that gate provider code paths.
+clash-api = []
+server = []
+tailscale = []
 
 [dependencies]
 honk-adapter.workspace = true
@@ -25,12 +29,14 @@ honk-router.workspace = true
 
 anyhow.workspace = true
 base64.workspace = true
+boring.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 parking_lot.workspace = true
+percent-encoding.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,7 +45,7 @@ sha2.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
+tokio-boring.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true

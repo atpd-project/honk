@@ -998,6 +998,13 @@ define_inbound_wire! {
         users: Vec<InboundUser>,
         #[serde(default = "default_udp", skip_serializing_if = "is_true")]
         udp: bool,
+        /// `sing-box` `network` (`tcp`/`udp`, string or list); empty = both.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deser_listable_strings"
+        )]
+        network: Vec<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1411,6 +1418,7 @@ impl Serialize for InboundConfig {
                 password: self.password.clone(),
                 users: self.users.clone(),
                 udp: self.udp,
+                network: Vec::new(),
                 transport: self.transport.clone(),
                 multiplex: self.multiplex.clone(),
             }),
@@ -1578,7 +1586,11 @@ impl<'de> Deserialize<'de> for InboundConfig {
                 cfg.managed = w.managed;
                 cfg.password = w.password;
                 cfg.users = w.users;
-                cfg.udp = w.udp;
+                cfg.udp = w.udp
+                    && (w.network.is_empty()
+                        || w.network
+                            .iter()
+                            .any(|n| n.trim().eq_ignore_ascii_case("udp")));
                 cfg.transport = w.transport;
                 cfg.multiplex = w.multiplex;
                 None

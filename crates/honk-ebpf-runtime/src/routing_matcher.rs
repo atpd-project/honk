@@ -201,18 +201,18 @@ struct ColdUdpSlot {
 }
 
 /// The compiled policy and the history of its bounded numeric UDP namespace share one writer.
-pub(super) struct ActiveRoutingPlan {
-    pub(super) plan: Arc<RoutingPushPlan>,
+pub struct ActiveRoutingPlan {
+    pub plan: Arc<RoutingPushPlan>,
     slots: Box<[ColdUdpSlot; USER_SLOTS]>,
     rebind_requires_commit: bool,
     // A weak pointer retains allocation identity without holding old config content.
     manager_config: std::sync::Weak<honk_config::Config>,
 }
 
-pub(super) type SharedRoutingPlan = Arc<parking_lot::RwLock<ActiveRoutingPlan>>;
+pub type SharedRoutingPlan = Arc<parking_lot::RwLock<ActiveRoutingPlan>>;
 
 impl ActiveRoutingPlan {
-    pub(super) fn new(
+    pub fn new(
         plan: Arc<RoutingPushPlan>,
         manager: &honk_outbound::group::GroupManager,
         generation: u64,
@@ -231,19 +231,19 @@ impl ActiveRoutingPlan {
         }
     }
 
-    pub(super) fn manager_matches(&self, config: &Arc<honk_config::Config>) -> bool {
+    pub fn manager_matches(&self, config: &Arc<honk_config::Config>) -> bool {
         std::ptr::eq(self.manager_config.as_ptr(), Arc::as_ptr(config))
     }
 
-    pub(super) fn note_manager_config(&mut self, config: &Arc<honk_config::Config>) {
+    pub fn note_manager_config(&mut self, config: &Arc<honk_config::Config>) {
         self.manager_config = Arc::downgrade(config);
     }
 
-    pub(super) fn rebind_requires_commit(&self) -> bool {
+    pub fn rebind_requires_commit(&self) -> bool {
         self.rebind_requires_commit
     }
 
-    pub(super) fn cold_udp_group(&self, outbound: u8, supplied: u64) -> Option<&str> {
+    pub fn cold_udp_group(&self, outbound: u8, supplied: u64) -> Option<&str> {
         let index = outbound.checked_sub(OutboundIndex::UserBase as u8)?;
         let slot = self.slots.get(usize::from(index))?;
         if slot.pending || supplied < slot.minimum {
@@ -252,7 +252,7 @@ impl ActiveRoutingPlan {
         self.plan.group_name(outbound)
     }
 
-    pub(super) fn rebind_manager(
+    pub fn rebind_manager(
         &mut self,
         old: &honk_outbound::group::GroupManager,
         new: &honk_outbound::group::GroupManager,
@@ -277,7 +277,7 @@ impl ActiveRoutingPlan {
         self.note_manager_config(config);
     }
 
-    pub(super) fn composition(
+    pub fn composition(
         plan: &RoutingPushPlan,
         manager: &honk_outbound::group::GroupManager,
     ) -> [bool; USER_SLOTS] {
@@ -288,14 +288,14 @@ impl ActiveRoutingPlan {
         capable
     }
 
-    pub(super) fn needs_udp_publication(&self, capable: &[bool; USER_SLOTS]) -> bool {
+    pub fn needs_udp_publication(&self, capable: &[bool; USER_SLOTS]) -> bool {
         self.slots
             .iter()
             .zip(capable)
             .any(|(slot, &after)| slot.pending || slot.rebound || slot.composed != after)
     }
 
-    pub(super) fn publish(
+    pub fn publish(
         &mut self,
         published_plan: Option<&Arc<RoutingPushPlan>>,
         capable: &[bool; USER_SLOTS],
@@ -341,25 +341,25 @@ pub struct RoutingPushPlan {
     pub domain_predicate_count: usize,
     pub trace_enabled: bool,
     /// The control plane's committed layout, in numeric slot order.
-    pub(super) group_slots: Vec<(u8, String)>,
+    pub group_slots: Vec<(u8, String)>,
 }
 
 impl RoutingPushPlan {
-    pub(super) fn matches_group_slots(&self, groups: &[honk_config::group::Group]) -> bool {
+    pub fn matches_group_slots(&self, groups: &[honk_config::group::Group]) -> bool {
         self.group_slots
             .iter()
             .map(|(_, name)| name.as_str())
             .eq(groups.iter().map(|group| group.name.as_str()))
     }
 
-    pub(super) fn group_name(&self, outbound: u8) -> Option<&str> {
+    pub fn group_name(&self, outbound: u8) -> Option<&str> {
         let index = outbound.checked_sub(OutboundIndex::UserBase as u8)?;
         let (slot, name) = self.group_slots.get(usize::from(index))?;
         (*slot == outbound).then_some(name.as_str())
     }
 
     #[cfg(any(feature = "ebpf", test))]
-    pub(super) fn group_index(&self, name: &str) -> Option<u8> {
+    pub fn group_index(&self, name: &str) -> Option<u8> {
         // The compiler uses the last declaration when names repeat.
         self.group_slots
             .iter()

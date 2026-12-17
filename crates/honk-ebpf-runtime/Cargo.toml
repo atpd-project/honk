@@ -25,7 +25,6 @@ honk-config.workspace = true
 honk-dns.workspace = true
 honk-ebpf-common.workspace = true
 honk-outbound = { workspace = true, default-features = false }
-honk-platform.workspace = true
 honk-router.workspace = true
 
 anyhow.workspace = true
@@ -54,6 +53,8 @@ nix.workspace = true
 honk-router = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+futures.workspace = true
+stats_alloc = "0.1.10"
 
 [target.'cfg(unix)'.dev-dependencies]
 aya-ebpf-bindings.workspace = true

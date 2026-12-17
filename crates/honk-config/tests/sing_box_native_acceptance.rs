@@ -417,3 +417,40 @@ fn sing_box_native_serialize_omits_dae_sections_and_strict_check_rejects_them() 
         );
     }
 }
+
+#[test]
+fn log_and_route_hints_alone_do_not_emit_ebpf_inbound() {
+    let raw = r#"{
+      "log": { "level": "debug", "output": "honk.log" },
+      "route": { "auto_detect_interface": true, "final": "direct" }
+    }"#;
+    let parsed = Config::check_sing_box_strict(raw).expect("client config must pass strict check");
+    let serialized = serde_json::to_value(&parsed).expect("serialize client config");
+    assert!(
+        serialized.get("inbounds").is_none(),
+        "log/route hints must not synthesize an ebpf inbound: {serialized}"
+    );
+    let reparsed = Config::check_sing_box_strict(&serialized.to_string())
+        .expect("serialized client config must pass strict round-trip");
+    assert_eq!(reparsed.global, parsed.global);
+}
+
+#[test]
+fn untagged_shadowsocks_network_tcp_disables_udp() {
+    let raw = r#"{
+      "inbounds": [
+        {
+          "type": "shadowsocks",
+          "listen": "::",
+          "listen_port": 8080,
+          "network": "tcp",
+          "method": "2022-blake3-aes-128-gcm",
+          "password": "Gn1JUS14bLUHgv1cWDDp4A=="
+        }
+      ]
+    }"#;
+    let config = Config::from_json_str(raw).expect("untagged sing-box inbound must parse");
+    assert_eq!(config.inbounds.len(), 1);
+    assert!(!config.inbounds[0].name.is_empty());
+    assert!(!config.inbounds[0].udp);
+}

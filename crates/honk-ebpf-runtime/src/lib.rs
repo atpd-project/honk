@@ -9,6 +9,12 @@
 pub mod degradations;
 pub mod routing_matcher;
 
+/// Counting allocator so allocation-budget tests observe real allocations.
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
+    &stats_alloc::INSTRUMENTED_SYSTEM;
+
 #[cfg(unix)]
 pub mod daens;
 #[cfg(unix)]

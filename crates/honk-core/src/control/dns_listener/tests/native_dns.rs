@@ -53,35 +53,25 @@ async fn native_log_records_bound_udp_success_and_header_only_refusal() {
 
 #[tokio::test]
 async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log() {
-    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_addr = api_listener.local_addr().unwrap();
     let mut config = honk_config::Config::default();
     config.global.nfqueue_enable = false;
     config.global.store_subscribe = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.record_dns_log = false;
-    config.experimental.native_api.listen = api_addr.to_string();
-    config.experimental.native_api.secret = "bound-flow-test".into();
     config.ensure_builtin_nodes();
-    let mut plane = crate::control::tests::support::control_plane(config);
+    let mut plane = crate::control::tests::support::control_plane(config.clone());
     plane.diagnostics.write().generation = 17;
-    let state = Arc::new(
-        crate::native_api::NativeState::new(
-            &mut plane,
-            api_addr,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
+    let core = crate::observe::Observation::for_test(&config);
+    plane
+        .attach_observation(
+            Arc::clone(&core),
+            crate::observe::TestOwner::for_observation(&core),
         )
-        .await
-        .unwrap(),
-    );
-    let native = Arc::clone(&state.observation);
-    let api_server = crate::native_api::NativeServer::start(api_listener, state);
-    native.attach_for_test();
+        .await;
     let (controller, calls) = controller([192, 0, 2, 10]);
     controller
         .dns_service()
-        .attach_observer(Arc::downgrade(&native.dns.recorder));
+        .attach_observer(Arc::downgrade(&core.dns));
     let bound =
         BoundDnsListener::bind(&DnsBindEndpoint::parse("tcp+udp://127.0.0.1:0").unwrap()).unwrap();
     let address = bound.local_addr();
@@ -92,7 +82,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
             Arc::new(Semaphore::new(16)),
             Arc::new(StatsManager::new()),
             Arc::clone(&drain),
-            Some(Arc::clone(&native.core)),
+            Some(Arc::clone(&core)),
             plane.diagnostics.clone(),
         )
         .unwrap();
@@ -112,7 +102,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
         controller_with_config([192, 0, 2, 10], &honk_config::dns::DnsConfig::default(), 0);
     saturated
         .dns_service()
-        .attach_observer(Arc::downgrade(&native.dns.recorder));
+        .attach_observer(Arc::downgrade(&core.dns));
     let bound =
         BoundDnsListener::bind(&DnsBindEndpoint::parse("udp://127.0.0.1:0").unwrap()).unwrap();
     let address = bound.local_addr();
@@ -123,7 +113,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
             Arc::new(Semaphore::new(16)),
             Arc::new(StatsManager::new()),
             Arc::clone(&drain),
-            Some(Arc::clone(&native.core)),
+            Some(Arc::clone(&core)),
             plane.diagnostics.clone(),
         )
         .unwrap();
@@ -131,34 +121,21 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
     assert_eq!(refused[3] & 15, 5);
     stop_listener(&mut listener, &drain).await;
     assert_eq!(rejected_calls.load(Ordering::SeqCst), 0);
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let page: serde_json::Value = client
-        .get(format!("http://{api_addr}/api/v1/flows"))
-        .bearer_auth("bound-flow-test")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let page = serde_json::to_value(
+        core.flows
+            .page(
+                crate::observe::flows::Filters::new("all".into(), "all".into(), None, false, 100),
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
     let flows = page["flows"].as_array().unwrap();
     assert_eq!(flows.len(), 3);
     let mut rejected = 0;
     for flow in flows {
         let id = flow["id"].as_str().unwrap();
-        let detail: serde_json::Value = client
-            .get(format!("http://{api_addr}/api/v1/flows/{id}"))
-            .bearer_auth("bound-flow-test")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let detail = serde_json::to_value(core.flows.get(id).unwrap()).unwrap();
         let steps = detail["trace"]["steps"].as_array().unwrap();
         let delivered: Vec<_> = steps
             .iter()
@@ -190,5 +167,4 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
         );
     }
     assert_eq!(rejected, 1);
-    api_server.shutdown().await;
 }

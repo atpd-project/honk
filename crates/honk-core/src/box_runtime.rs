@@ -90,8 +90,24 @@ impl BoxRuntime {
                 }
                 #[cfg(not(feature = "userspace"))]
                 honk_config::experimental::SystemServiceConfig::SsmApi { .. } => {}
-                honk_config::experimental::SystemServiceConfig::Derp { .. }
-                | honk_config::experimental::SystemServiceConfig::Resolved { .. } => {}
+                honk_config::experimental::SystemServiceConfig::Derp {
+                    tag,
+                    listen,
+                    stun_port,
+                    ..
+                } => {
+                    rt.services
+                        .register(Arc::new(crate::service::derp::DerpService::new(
+                            tag.clone(),
+                            listen.clone(),
+                            *stun_port,
+                        )))?;
+                }
+                honk_config::experimental::SystemServiceConfig::Resolved { tag, listen } => {
+                    rt.services.register(Arc::new(
+                        crate::service::resolved::ResolvedService::new(tag.clone(), listen.clone()),
+                    ))?;
+                }
             }
         }
         Ok(rt)

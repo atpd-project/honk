@@ -295,8 +295,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             })?
             .unwrap_or_default();
         let (endpoints, tailscales) = seq.next_element_seed(EndpointsSeed)?.unwrap_or_default();
-        let route_input: RouteInput = seq.next_element()?.unwrap_or_default();
-        record_dropped_action_only_rules(&route_input.routing, self.diagnostics, &self.source);
+        let routing: crate::routing::RoutingConfig = seq.next_element()?.unwrap_or_default();
+        record_dropped_action_only_rules(&routing, self.diagnostics, &self.source);
+        let auto_detect_interface = routing.auto_detect_interface;
+        let default_interface = routing.default_interface.clone();
         let dns = seq.next_element()?.unwrap_or_default();
         let subscriptions = seq.next_element()?.unwrap_or_default();
         let assets = seq.next_element()?.unwrap_or_default();
@@ -306,7 +308,7 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
         let mut config = Config {
             global,
             dns,
-            routing: route_input.routing,
+            routing,
             nodes,
             groups,
             subscriptions,
@@ -325,8 +327,8 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
             log_input,
             false,
             false,
-            route_input.auto_detect_interface,
-            route_input.default_interface,
+            auto_detect_interface,
+            default_interface,
         );
         Ok(config)
     }
@@ -669,11 +671,12 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                         }
                     }
                     // Extract `sing-box` `local.vpn_server_bypass` (`EBPFLocalOptions.VPNServerBypass`).
+                    let has_top_level_bypass = obj.contains_key("vpn_server_bypass");
                     if let Some(local_val) = obj.get_mut("local")
                         && let Some(local_obj) = local_val.as_object_mut()
                     {
                         if let Some(bypass_val) = local_obj.remove("vpn_server_bypass") {
-                            if obj.contains_key("vpn_server_bypass") {
+                            if has_top_level_bypass {
                                 return Err(A::Error::custom(
                                     "invalid ebpf inbound: specify 'vpn_server_bypass' either at top level or under 'local', not both",
                                 ));

@@ -42,17 +42,6 @@ pub mod inbound;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod logging;
-#[cfg(not(unix))]
-pub(crate) mod logging {
-    macro_rules! warn_on_entry {
-        ($enter:expr, $($arg:tt)+) => {
-            if $enter {
-                tracing::warn!($($arg)+);
-            }
-        };
-    }
-    pub(crate) use warn_on_entry;
-}
 pub use honk_provider::marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;

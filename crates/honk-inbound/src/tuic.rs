@@ -572,7 +572,7 @@ async fn forward_udp_packet(
             let recv_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];
                 let mut pkt_id = 0u16;
-                while let Ok(n) = t_rx.recv_packet(&mut buf).await {
+                while let Ok((n, _from)) = t_rx.recv_packet(&mut buf).await {
                     pkt_id = pkt_id.wrapping_add(1);
                     let frame = encode_tuic_packet(assoc_id, pkt_id, &reply_target, &buf[..n]);
                     if over_stream {

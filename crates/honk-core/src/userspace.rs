@@ -99,7 +99,7 @@ impl UserspaceRouter {
                     "DOMAIN-SUFFIX"
                 } else if !r.condition.domain.is_empty() {
                     "DOMAIN"
-                } else if !r.condition.dst_ip.is_empty() {
+                } else if !r.condition.ip.is_empty() {
                     "IP-CIDR"
                 } else if !r.condition.rule_set.is_empty() {
                     "RULE-SET"
@@ -113,7 +113,7 @@ impl UserspaceRouter {
                     .domain_suffix
                     .first()
                     .or_else(|| r.condition.domain.first())
-                    .or_else(|| r.condition.dst_ip.first())
+                    .or_else(|| r.condition.ip.first())
                     .or_else(|| r.condition.rule_set.first())
                     .or_else(|| r.condition.process_name.first())
                     .cloned()

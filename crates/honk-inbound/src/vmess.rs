@@ -6,9 +6,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::Aes128Gcm;
+use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::aes::cipher::BlockCipherDecrypt;
-use aes_gcm::{Aes128Gcm, Nonce};
 use chacha20poly1305::ChaCha20Poly1305;
 use honk_config::inbound::InboundConfig;
 use md5::Md5;
@@ -226,7 +226,7 @@ impl BodyCipher {
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
                 cipher
-                    .decrypt_in_place(Nonce::from_slice(&nonce), b"", buf)
+                    .decrypt_in_place((&nonce).into(), b"", buf)
                     .map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidData, "VMess AES-GCM decrypt failed")
                     })
@@ -237,7 +237,7 @@ impl BodyCipher {
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
                 cipher
-                    .decrypt_in_place(Nonce::from_slice(&nonce), b"", buf)
+                    .decrypt_in_place((&nonce).into(), b"", buf)
                     .map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidData, "VMess ChaCha20 decrypt failed")
                     })
@@ -254,7 +254,7 @@ impl BodyCipher {
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
                 cipher
-                    .encrypt_in_place(Nonce::from_slice(&nonce), b"", buf)
+                    .encrypt_in_place((&nonce).into(), b"", buf)
                     .map_err(|_| io::Error::other("VMess AES-GCM encrypt failed"))
             }
             Self::ChaCha20Poly1305(cipher, iv, count) => {
@@ -263,7 +263,7 @@ impl BodyCipher {
                 nonce[2..12].copy_from_slice(&iv[2..12]);
                 *count = count.wrapping_add(1);
                 cipher
-                    .encrypt_in_place(Nonce::from_slice(&nonce), b"", buf)
+                    .encrypt_in_place((&nonce).into(), b"", buf)
                     .map_err(|_| io::Error::other("VMess ChaCha20 encrypt failed"))
             }
         }
@@ -293,13 +293,13 @@ fn seal_response_header(resp_key: &[u8; 16], resp_iv: &[u8; 16], resp_header: u8
     let mut enc_len = (plain.len() as u16).to_be_bytes().to_vec();
     Aes128Gcm::new_from_slice(&len_key)
         .expect("len key")
-        .encrypt_in_place(Nonce::from_slice(&len_nonce), b"", &mut enc_len)
+        .encrypt_in_place((&len_nonce).into(), b"", &mut enc_len)
         .expect("encrypt resp len");
 
     let mut enc_hdr = plain.to_vec();
     Aes128Gcm::new_from_slice(&hdr_key)
         .expect("hdr key")
-        .encrypt_in_place(Nonce::from_slice(&hdr_nonce), b"", &mut enc_hdr)
+        .encrypt_in_place((&hdr_nonce).into(), b"", &mut enc_hdr)
         .expect("encrypt resp hdr");
 
     let mut out = Vec::with_capacity(enc_len.len() + enc_hdr.len());
@@ -347,7 +347,7 @@ async fn read_aead_request<R: AsyncRead + Unpin>(
     let mut len_buf = enc_len.to_vec();
     Aes128Gcm::new_from_slice(&len_key)
         .expect("len key")
-        .decrypt_in_place(Nonce::from_slice(&len_nonce), &auth_id, &mut len_buf)
+        .decrypt_in_place((&len_nonce).into(), &auth_id, &mut len_buf)
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -374,7 +374,7 @@ async fn read_aead_request<R: AsyncRead + Unpin>(
     let hdr_nonce = kdf12(&user.cmd_key, KDF_SALT_HEADER_IV, &extra);
     Aes128Gcm::new_from_slice(&hdr_key)
         .expect("hdr key")
-        .decrypt_in_place(Nonce::from_slice(&hdr_nonce), &auth_id, &mut hdr_buf)
+        .decrypt_in_place((&hdr_nonce).into(), &auth_id, &mut hdr_buf)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "VMess header decrypt failed"))?;
 
     if hdr_buf.len() < 42 || hdr_buf[0] != VMESS_VERSION {
@@ -676,7 +676,7 @@ where
             let down = async move {
                 let mut buf = vec![0u8; MAX_CHUNK_PLAIN];
                 loop {
-                    let n = t_rx.recv_packet(&mut buf).await?;
+                    let (n, _from) = t_rx.recv_packet(&mut buf).await?;
                     write_chunk(&mut client_w, &mut resp_cipher, &mut resp_mask, &buf[..n]).await?;
                     client_w.flush().await?;
                 }
@@ -776,12 +776,12 @@ mod tests {
         let mut enc_len = (plain.len() as u16).to_be_bytes().to_vec();
         Aes128Gcm::new_from_slice(&len_key)
             .unwrap()
-            .encrypt_in_place(Nonce::from_slice(&len_nonce), &auth_block, &mut enc_len)
+            .encrypt_in_place((&len_nonce).into(), &auth_block, &mut enc_len)
             .unwrap();
         let mut enc_hdr = plain;
         Aes128Gcm::new_from_slice(&hdr_key)
             .unwrap()
-            .encrypt_in_place(Nonce::from_slice(&hdr_nonce), &auth_block, &mut enc_hdr)
+            .encrypt_in_place((&hdr_nonce).into(), &auth_block, &mut enc_hdr)
             .unwrap();
 
         let mut out = Vec::new();
@@ -846,23 +846,17 @@ mod tests {
             let mut resp_wire = [0u8; 38];
             client.read_exact(&mut resp_wire).await.unwrap();
             let mut len_plain = resp_wire[..18].to_vec();
+            let resp_len_nonce = kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]);
             Aes128Gcm::new_from_slice(&kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]))
                 .unwrap()
-                .decrypt_in_place(
-                    Nonce::from_slice(&kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[])),
-                    b"",
-                    &mut len_plain,
-                )
+                .decrypt_in_place((&resp_len_nonce).into(), b"", &mut len_plain)
                 .unwrap();
             assert_eq!(u16::from_be_bytes([len_plain[0], len_plain[1]]), 4);
             let mut hdr_plain = resp_wire[18..38].to_vec();
+            let resp_hdr_nonce = kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]);
             Aes128Gcm::new_from_slice(&kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]))
                 .unwrap()
-                .decrypt_in_place(
-                    Nonce::from_slice(&kdf12(&resp_iv, KDF_SALT_RESP_IV, &[])),
-                    b"",
-                    &mut hdr_plain,
-                )
+                .decrypt_in_place((&resp_hdr_nonce).into(), b"", &mut hdr_plain)
                 .unwrap();
             assert_eq!(hdr_plain[0], resp_hdr_byte);
 

@@ -523,7 +523,23 @@ impl ControlPlane {
         self.datapath_healthy
             .load(std::sync::atomic::Ordering::Acquire)
     }
+}
 
+impl honk_adapter::DatapathDiagnosticsProvider for ControlPlane {
+    fn datapath_kind(&self) -> &'static str {
+        if cfg!(feature = "ebpf") {
+            "ebpf"
+        } else {
+            "mock"
+        }
+    }
+
+    fn is_healthy(&self) -> bool {
+        self.is_datapath_healthy()
+    }
+}
+
+impl ControlPlane {
     #[cfg(feature = "reload-bench-counters")]
     #[doc(hidden)]
     pub fn reload_benchmark_dns_generation(&self) -> u64 {

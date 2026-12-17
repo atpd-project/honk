@@ -852,7 +852,75 @@ impl CacheDb {
     pub fn flush_fakeip(&self) -> Result<(), CacheDbError> {
         self.request(|ack| Write::ResetFakeIp(None, ack))
     }
+}
 
+impl honk_adapter::DnsCacheStore for CacheDb {
+    fn load_dns(&self) -> anyhow::Result<Vec<honk_adapter::DnsCacheRecord>> {
+        let mut rows = Vec::new();
+        self.for_each_dns(|key, wire| {
+            rows.push(honk_adapter::DnsCacheRecord {
+                key: key.to_owned(),
+                expires_unix: 0,
+                wire: wire.to_vec(),
+            });
+        })?;
+        Ok(rows)
+    }
+
+    fn write_dns(&self, rows: Vec<honk_adapter::DnsCacheRecord>) -> anyhow::Result<()> {
+        let entries = rows
+            .into_iter()
+            .map(|r| (r.key, r.expires_unix, r.wire))
+            .collect();
+        CacheDb::write_dns(self, entries)
+            .map(|_| ())
+            .map_err(|(err, _)| anyhow::anyhow!("{err}"))
+    }
+
+    fn flush_dns(&self) -> anyhow::Result<()> {
+        CacheDb::flush_dns(self).map_err(Into::into)
+    }
+
+    fn load_fakeip(&self) -> anyhow::Result<Vec<honk_adapter::FakeIpEntryRecord>> {
+        let (_meta, entries) = CacheDb::load_fakeip(self)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for (ip_str, domain, _is_v6) in entries {
+            if let Ok(ip) = ip_str.parse() {
+                out.push(honk_adapter::FakeIpEntryRecord {
+                    ip,
+                    domain,
+                    updated_unix: 0,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn write_fakeip(&self, rows: Vec<honk_adapter::FakeIpEntryRecord>) -> anyhow::Result<()> {
+        let meta = FakeIpMetaRow {
+            inet4_range: String::new(),
+            inet6_range: String::new(),
+            inet4_current: String::new(),
+            inet6_current: String::new(),
+        };
+        for row in rows {
+            self.save_fakeip_mapping(
+                meta.clone(),
+                row.ip.to_string(),
+                row.domain,
+                row.ip.is_ipv6(),
+                row.updated_unix,
+            );
+        }
+        Ok(())
+    }
+
+    fn flush_fakeip(&self) -> anyhow::Result<()> {
+        CacheDb::flush_fakeip(self).map_err(Into::into)
+    }
+}
+
+impl CacheDb {
     #[cfg(any(feature = "native-api", test))]
     pub(crate) fn delete_dns_entries(&self, keys: &[String]) -> Result<(), CacheDbError> {
         self.request(|ack| Write::DeleteDns(keys.to_vec(), ack))

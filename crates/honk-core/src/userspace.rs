@@ -162,7 +162,7 @@ impl UserspaceState {
         let runtimes = Arc::new(OutboundRuntimeRegistry::build(&cfg.nodes)?);
         groups.bind_transport_quality(&runtimes);
 
-        let dns_resolver = if !cfg.dns.upstreams.is_empty() || cfg.dns.fakeip.is_some() {
+        let dns_resolver = if !cfg.dns.upstream.is_empty() || cfg.dns.fakeip.is_some() {
             match DnsResolver::new(&cfg.dns) {
                 Ok(resolver) => {
                     if let Some(store) = fakeip {

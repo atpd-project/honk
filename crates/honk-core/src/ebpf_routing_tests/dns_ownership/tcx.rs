@@ -21,6 +21,7 @@ fn deferred_ingress_executes_generation_current_at_commit() {
         backend.publish_routing_plan(&blocked, &[]).unwrap();
         let prepared = backend
             .prepare_tc_programs(&[TcProgram::LanIngressL3])
+            .unwrap()
             .unwrap()();
         let direct = compile(&[rule("current-policy", condition, "direct", 0, true)]);
         backend.publish_routing_plan(&direct, &[]).unwrap();

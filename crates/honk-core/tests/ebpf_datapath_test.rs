@@ -80,7 +80,7 @@ impl Fixture {
         assert_eq!(unsafe { libc::geteuid() }, 0, "requires root");
         let object = match std::env::var_os("HONK_TEST_BPF_OBJECT") {
             Some(path) => std::fs::read(PathBuf::from(path)).expect("read test BPF object"),
-            None => include_bytes!(env!("HONK_EBPF_OBJECT")).to_vec(),
+            None => honk_ebpf_runtime::DEFAULT_BPF_OBJECT.to_vec(),
         };
         let pin = tempfile::Builder::new()
             .prefix("honk-datapath-")

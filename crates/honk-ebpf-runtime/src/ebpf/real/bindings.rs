@@ -61,7 +61,7 @@ type Key = (NonZeroU32, Direction);
 pub struct PreparedTcProgram {
     pub(super) program: TcProgram,
     pub(super) fd: OwnedFd,
-    pub(super) routing: Option<[Target; 2]>,
+    pub routing: Option<[Target; 2]>,
 }
 
 impl PreparedTcProgram {

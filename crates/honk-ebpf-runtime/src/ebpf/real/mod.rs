@@ -54,7 +54,7 @@ fn kernel_version() -> Option<(u32, u32, u32)> {
 /// and locked persistent-allocator access. Every reclamation uses fence/grace.
 pub struct RealEbpfBackend {
     maps: Option<programs::KernelMaps>,
-    programs: Option<std::sync::Arc<programs::ProgramLoader>>,
+    pub programs: Option<std::sync::Arc<programs::ProgramLoader>>,
     #[cfg(any(test, feature = "test-support"))]
     routing_test_targets: Option<[routing::Target; 2]>,
     pin_root: PathBuf,

@@ -665,7 +665,7 @@ impl RealEbpfBackend {
         Ok(())
     }
 
-    fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
+    pub fn routing_targets(&self, slot: usize) -> anyhow::Result<Vec<Target>> {
         let targets = self.bindings.routing_targets(slot);
         #[cfg(any(test, feature = "test-support"))]
         let targets = targets.chain(

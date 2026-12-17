@@ -338,11 +338,7 @@ async fn native_tcp_proxy_hostname_resolution_is_not_business_target_resolution(
 -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut fixture = Fixture::with_config("peer", "ip", true, |config| {
-            let peer = config
-                .nodes
-                .iter_mut()
-                .find(|node| node.name == "peer")
-                .unwrap();
+            let peer = config.nodes_mut().find(|node| node.name == "peer").unwrap();
             let old = peer.id;
             *peer = canonical_socks5("peer", "localhost", peer.port, None);
             let replacement = peer.id;
@@ -461,14 +457,12 @@ async fn native_tcp_cancelled_attempt_keeps_pre_reload_generation_and_name() -> 
         assert_eq!(attempt["data"]["status"], "started");
         let mut replacement = fixture.handle.config.read().await.as_ref().clone();
         replacement
-            .nodes
-            .iter_mut()
+            .nodes_mut()
             .find(|node| node.name == "peer")
             .unwrap()
             .name = "renamed".into();
         replacement
-            .groups
-            .iter_mut()
+            .groups_mut()
             .find(|group| group.name == "inner")
             .unwrap()
             .default = Some("renamed".into());
@@ -715,11 +709,7 @@ async fn native_tcp_overall_deadline_retains_cancelled_started_attempt() -> anyh
         (&mut fixture.task).await??;
         let config = fixture.handle.config.read().await.clone();
         let native = fixture.handle.native.as_ref().unwrap();
-        let node = config
-            .nodes
-            .iter()
-            .find(|node| node.name == "peer")
-            .unwrap();
+        let node = config.nodes().find(|node| node.name == "peer").unwrap();
         let target = fixture.listener.local_addr()?;
         let mut observation = ConnectionObservation::begin(
             Some(native),
@@ -806,11 +796,7 @@ async fn a_routed_flow_reports_the_captured_leaf() -> anyhow::Result<()> {
         (&mut fixture.task).await??;
         let config = fixture.handle.config.read().await.clone();
         let native = fixture.handle.native.as_ref().unwrap();
-        let peer = config
-            .nodes
-            .iter()
-            .find(|node| node.name == "peer")
-            .unwrap();
+        let peer = config.nodes().find(|node| node.name == "peer").unwrap();
         let direct = honk_config::Config::builtin_direct_node();
         let absent = uuid::Uuid::from_u128(7);
         let route = match honk_config::group_graph::compose(direct.id, &[], [peer.id, absent]) {

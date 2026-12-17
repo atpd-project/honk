@@ -5727,7 +5727,7 @@ fn connectivity_leaf_sets_are_unchanged_on_a_cyclic_config() {
     for _ in 0..2000 {
         let count = 1 + next(group_names.len());
         let name = |index: usize| group_names[index].to_string();
-        let groups = (0..count)
+        let groups: Vec<_> = (0..count)
             .map(|index| Group {
                 name: if next(12) == 0 {
                     name(next(count))

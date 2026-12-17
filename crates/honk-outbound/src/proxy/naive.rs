@@ -31,13 +31,14 @@ mod tests;
 
 use padding::negotiate_reply_padding;
 
-const H2_WINDOW_SIZE: u32 = 256 * 1024;
-const H2_MAX_FRAME_SIZE: u32 = 16 * 1024;
+const H2_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
+const H2_CONN_WINDOW_SIZE: u32 = 8 * 1024 * 1024;
+const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
 const MAX_CONCURRENCY_SESSIONS: usize = 16;
 
 #[derive(Debug)]
 struct NaiveSession {
-    send_request: tokio::sync::Mutex<h2::client::SendRequest<Bytes>>,
+    send_request: h2::client::SendRequest<Bytes>,
     flush: Arc<H2FlushState>,
     driver: Arc<AbortOnDrop>,
     closed: Arc<AtomicBool>,
@@ -222,7 +223,7 @@ async fn establish_h2_session(
     let (tracked, flush_state) = H2FlushTrackIo::new(stream);
     let (send_request, connection) = h2::client::Builder::new()
         .initial_window_size(H2_WINDOW_SIZE)
-        .initial_connection_window_size(H2_WINDOW_SIZE)
+        .initial_connection_window_size(H2_CONN_WINDOW_SIZE)
         .max_frame_size(H2_MAX_FRAME_SIZE)
         .max_concurrent_streams(1024)
         .handshake(tracked)
@@ -237,7 +238,7 @@ async fn establish_h2_session(
     })
     .ok_or_else(|| anyhow::anyhow!("NaiveProxy HTTP/2 session driver task owner is closed"))?;
     Ok(Arc::new(NaiveSession {
-        send_request: tokio::sync::Mutex::new(send_request),
+        send_request,
         flush: flush_state,
         driver: Arc::new(AbortOnDrop(Some(driver))),
         closed,
@@ -285,7 +286,7 @@ async fn open_naive_stream(
 
     let (headers, base_stream): (http::HeaderMap, Box<dyn AsyncReadWrite>) = match session {
         NaivePoolEntry::H2(h2_sess) => {
-            let mut client = h2_sess.send_request.lock().await;
+            let mut client = h2_sess.send_request.clone();
             let (headers, h2_stream) = open_h2_connect_stream(
                 &mut client,
                 &authority,

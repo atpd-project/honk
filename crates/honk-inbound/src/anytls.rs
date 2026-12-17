@@ -180,16 +180,26 @@ where
     let (writer_tx, mut writer_rx) = mpsc::channel::<OutboundFrame>(WRITER_QUEUE_CAP);
 
     let writer_task = tokio::spawn(async move {
-        let mut hdr = [0u8; 7];
-        while let Some(frame) = writer_rx.recv().await {
-            let len = frame.payload.len().min(u16::MAX as usize);
-            hdr[0] = frame.cmd;
-            hdr[1..5].copy_from_slice(&frame.sid.to_be_bytes());
-            hdr[5..7].copy_from_slice(&(len as u16).to_be_bytes());
-            if write_half.write_all(&hdr).await.is_err() {
-                break;
+        let mut batch = Vec::with_capacity(128 * 1024);
+        while let Some(first) = writer_rx.recv().await {
+            batch.clear();
+            let push_frame = |buf: &mut Vec<u8>, frame: OutboundFrame| {
+                let len = frame.payload.len().min(u16::MAX as usize);
+                buf.push(frame.cmd);
+                buf.extend_from_slice(&frame.sid.to_be_bytes());
+                buf.extend_from_slice(&(len as u16).to_be_bytes());
+                if len > 0 {
+                    buf.extend_from_slice(&frame.payload[..len]);
+                }
+            };
+            push_frame(&mut batch, first);
+            while batch.len() < 128 * 1024 {
+                match writer_rx.try_recv() {
+                    Ok(next) => push_frame(&mut batch, next),
+                    Err(_) => break,
+                }
             }
-            if len > 0 && write_half.write_all(&frame.payload[..len]).await.is_err() {
+            if write_half.write_all(&batch).await.is_err() {
                 break;
             }
             if writer_rx.is_empty() && write_half.flush().await.is_err() {

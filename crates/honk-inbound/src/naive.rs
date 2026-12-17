@@ -86,22 +86,18 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn negotiate_request_padding(headers: &http::HeaderMap) -> PaddingType {
+fn negotiate_request_padding(headers: &http::HeaderMap) -> (PaddingType, bool) {
+    let has_padding_header = headers.contains_key("padding");
     if let Some(req) = headers.get("padding-type-request")
         && let Ok(text) = req.to_str()
     {
         for item in text.split(',') {
             if item.trim() == "1" {
-                return PaddingType::Variant1;
+                return (PaddingType::Variant1, true);
             }
         }
-        return PaddingType::None;
     }
-    if headers.contains_key("padding") {
-        PaddingType::Variant1
-    } else {
-        PaddingType::None
-    }
+    (PaddingType::None, has_padding_header)
 }
 
 fn parse_authority_target(authority: &str) -> io::Result<TargetAddr> {
@@ -136,9 +132,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut conn = h2::server::Builder::new()
-        .initial_window_size(1024 * 1024)
-        .initial_connection_window_size(4 * 1024 * 1024)
-        .max_concurrent_streams(256)
+        .initial_window_size(4 * 1024 * 1024)
+        .initial_connection_window_size(8 * 1024 * 1024)
+        .max_frame_size(64 * 1024)
+        .max_concurrent_streams(1024)
         .handshake::<S, Bytes>(carrier)
         .await
         .map_err(io::Error::other)?;
@@ -194,7 +191,7 @@ where
                 return;
             };
 
-            let padding_type = negotiate_request_padding(req.headers());
+            let (padding_type, reply_padding_header) = negotiate_request_padding(req.headers());
             let meta = InboundMeta {
                 inbound_name: inbound_name.clone(),
                 inbound_type: "naive",
@@ -212,10 +209,11 @@ where
             };
 
             let mut resp_builder = http::Response::builder().status(http::StatusCode::OK);
+            if reply_padding_header {
+                resp_builder = resp_builder.header("padding", generate_padding_header());
+            }
             if padding_type == PaddingType::Variant1 {
-                resp_builder = resp_builder
-                    .header("padding", generate_padding_header())
-                    .header("padding-type-reply", "1");
+                resp_builder = resp_builder.header("padding-type-reply", "1");
             }
             let resp = resp_builder.body(()).unwrap();
             let Ok(send_stream) = respond.send_response(resp, false) else {
@@ -261,7 +259,15 @@ impl AsyncRead for H2ConnectStream {
                     }
                     self.pending = chunk;
                 }
-                Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(io::Error::other(err))),
+                Poll::Ready(Some(Err(err))) => {
+                    if matches!(
+                        err.reason(),
+                        Some(h2::Reason::NO_ERROR | h2::Reason::CANCEL)
+                    ) {
+                        return Poll::Ready(Ok(()));
+                    }
+                    return Poll::Ready(Err(io::Error::other(err)));
+                }
                 Poll::Ready(None) => return Poll::Ready(Ok(())),
                 Poll::Pending => return Poll::Pending,
             }
@@ -282,7 +288,7 @@ impl AsyncWrite for H2ConnectStream {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let max = buf.len().min(16 * 1024);
+        let max = buf.len().min(64 * 1024);
         self.send.reserve_capacity(max);
         match self.send.poll_capacity(cx) {
             Poll::Ready(Some(Ok(cap))) => {

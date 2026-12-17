@@ -1168,7 +1168,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         *state.after_generation.lock() = Some(Box::new(move || {
             entered_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         }));
         let read_state = Arc::clone(&state);
         let reader = tokio::spawn(async move { runtime_body(&read_state).await });

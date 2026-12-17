@@ -23,7 +23,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Json, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use bytes::Bytes;
 use honk_config::Config;
@@ -114,32 +114,91 @@ pub struct ClashState {
     pub stream_samplers: Arc<StreamSamplers>,
 }
 
-/// Spawn the Clash HTTP/WebSocket server from the handles emitted by `honk-core`.
-pub fn spawn_from_launch(launch: honk_core::ClashApiLaunch) {
-    let stream_samplers = Arc::new(StreamSamplers::new());
-    let state = Arc::new(ClashState {
-        diagnostics: launch.diagnostics,
-        config: launch.config,
-        stats: launch.stats,
-        alive_set: launch.alive_set,
-        group_manager: launch.group_manager,
-        cache_db: launch.cache_db,
-        connection_tracker: launch.connection_tracker,
-        proxy_registry: launch.proxy_registry,
-        runtime_registry: launch.runtime_registry,
-        mode_state: launch.mode_state,
-        datapath_flags: launch.datapath_flags,
-        control: launch.control,
-        ui_download: launch.ui_download,
-        secret: launch.secret,
-        connection_pool: launch.connection_pool,
-        external_ui: launch.external_ui,
-        router: launch.router,
-        log_handle: launch.log_handle,
-        dns_service: launch.dns_service,
-        stream_samplers,
-    });
-    tokio::spawn(serve_when_ready(state, launch.listen, launch.ready_rx));
+/// Managed [`honk_adapter::Lifecycle`] component for the Unix gateway Clash API.
+pub struct GatewayClashApiComponent {
+    state: Arc<ClashState>,
+    listen: std::net::SocketAddr,
+    ready_rx: parking_lot::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    stop_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl GatewayClashApiComponent {
+    pub fn from_launch(
+        launch: honk_core::ClashApiLaunch,
+    ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
+        let stream_samplers = Arc::new(StreamSamplers::new());
+        let state = Arc::new(ClashState {
+            diagnostics: launch.diagnostics,
+            config: launch.config,
+            stats: launch.stats,
+            alive_set: launch.alive_set,
+            group_manager: launch.group_manager,
+            cache_db: launch.cache_db,
+            connection_tracker: launch.connection_tracker,
+            proxy_registry: launch.proxy_registry,
+            runtime_registry: launch.runtime_registry,
+            mode_state: launch.mode_state,
+            datapath_flags: launch.datapath_flags,
+            control: launch.control,
+            ui_download: launch.ui_download,
+            secret: launch.secret,
+            connection_pool: launch.connection_pool,
+            external_ui: launch.external_ui,
+            router: launch.router,
+            log_handle: launch.log_handle,
+            dns_service: launch.dns_service,
+            stream_samplers,
+        });
+        Ok(Arc::new(Self {
+            state,
+            listen: launch.listen,
+            ready_rx: parking_lot::Mutex::new(Some(launch.ready_rx)),
+            stop_tx: parking_lot::Mutex::new(None),
+            task: tokio::sync::Mutex::new(None),
+        }))
+    }
+}
+
+#[async_trait::async_trait]
+impl honk_adapter::Lifecycle for GatewayClashApiComponent {
+    fn name(&self) -> &str {
+        "clash-api"
+    }
+
+    async fn start(&self, stage: honk_adapter::StartStage) -> anyhow::Result<()> {
+        if stage == honk_adapter::StartStage::Start
+            && let Some(ready_rx) = self.ready_rx.lock().take()
+        {
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+            *self.stop_tx.lock() = Some(stop_tx);
+            let state = Arc::clone(&self.state);
+            let listen = self.listen;
+            let handle = tokio::spawn(async move {
+                serve_when_ready_with_shutdown(state, listen, ready_rx, stop_rx).await;
+            });
+            *self.task.lock().await = Some(handle);
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if let Some(stop_tx) = self.stop_tx.lock().take() {
+            let _ = stop_tx.send(());
+        }
+        if let Some(handle) = self.task.lock().await.take() {
+            let _ = handle.await;
+        }
+        self.state.connection_tracker.disable_api();
+        Ok(())
+    }
+}
+
+/// Construct a managed [`GatewayClashApiComponent`] from `honk-core` launch handles.
+pub fn from_launch(
+    launch: honk_core::ClashApiLaunch,
+) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
+    GatewayClashApiComponent::from_launch(launch)
 }
 
 pub fn router(state: Arc<ClashState>) -> Router {
@@ -169,6 +228,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
         .route("/cache/dns/flush", post(flush_dns))
         .route("/providers/proxies", get(get_proxy_providers))
         .route("/providers/rules", get(get_rule_providers))
+        .route("/providers/rules/{name}", put(refresh_rule_provider))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             auth_middleware,
@@ -254,6 +314,36 @@ pub async fn serve_when_ready(
     if ready.await.is_ok() {
         serve(state, listen).await;
     }
+}
+
+async fn serve_when_ready_with_shutdown(
+    state: Arc<ClashState>,
+    listen: std::net::SocketAddr,
+    ready: tokio::sync::oneshot::Receiver<()>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) {
+    tokio::select! {
+        res = ready => {
+            if res.is_err() {
+                return;
+            }
+        }
+        _ = &mut stop => return,
+    }
+    let Some(listener) = bind_listener(listen, &state.connection_tracker).await else {
+        return;
+    };
+    let app = router(Arc::clone(&state));
+    tracing::info!("clash API listening on http://{listen}");
+    if let Err(error) = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = stop.await;
+        })
+        .await
+    {
+        tracing::error!("clash API server error: {}", error);
+    }
+    state.connection_tracker.disable_api();
 }
 
 /// Optional websocket upgrade: `None` when the request has no valid WS
@@ -1837,8 +1927,53 @@ async fn get_proxy_providers(State(s): State<Arc<ClashState>>) -> Json<serde_jso
     Json(serde_json::json!({"providers": providers}))
 }
 
-async fn get_rule_providers() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"providers": []}))
+async fn get_rule_providers(State(state): State<Arc<ClashState>>) -> Json<serde_json::Value> {
+    let cfg = state.config.read().await;
+    let mut providers = serde_json::Map::new();
+    for rs in &cfg.routing.rule_set {
+        let vehicle = if rs.kind.eq_ignore_ascii_case("remote") {
+            "HTTP"
+        } else if rs.kind.eq_ignore_ascii_case("local") {
+            "File"
+        } else {
+            "Inline"
+        };
+        providers.insert(
+            rs.tag.clone(),
+            serde_json::json!({
+                "name": rs.tag,
+                "type": "Rule",
+                "vehicleType": vehicle,
+                "behavior": "classical",
+                "format": rs.format,
+                "ruleCount": rs.rules.len(),
+                "updatedAt": null,
+            }),
+        );
+    }
+    Json(serde_json::json!({"providers": providers}))
+}
+
+async fn refresh_rule_provider(
+    State(state): State<Arc<ClashState>>,
+    Path(name): Path<String>,
+) -> Response {
+    let cfg = Arc::clone(&*state.config.read().await);
+    if !cfg.routing.rule_set.iter().any(|rs| rs.tag == name) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"message": format!("rule provider '{name}' not found")})),
+        )
+            .into_response();
+    }
+    match honk_core::rule_set_remote::refresh_remote_rule_set(&cfg, &name).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"message": err.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg(test)]

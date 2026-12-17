@@ -2438,7 +2438,7 @@ async fn test_proxy_providers_structure() {
     assert_eq!(proxies[0]["udp"], true);
     assert_eq!(proxies[1]["name"], "node-b");
 
-    // Rule providers stay an empty list.
+    // Rule providers map is empty when no rule_set is configured.
     let body: serde_json::Value = client
         .get(app.url("/providers/rules"))
         .send()
@@ -2447,7 +2447,14 @@ async fn test_proxy_providers_structure() {
         .json()
         .await
         .unwrap();
-    assert_eq!(body["providers"], serde_json::json!([]));
+    assert_eq!(body["providers"], serde_json::json!({}));
+
+    let missing = client
+        .put(app.url("/providers/rules/does-not-exist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

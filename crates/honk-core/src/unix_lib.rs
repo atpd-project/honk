@@ -470,7 +470,8 @@ pub struct ClashApiLaunch {
 }
 
 #[cfg(feature = "clash-api")]
-pub type ClashApiLauncher = Box<dyn FnOnce(ClashApiLaunch) + Send>;
+pub type ClashApiFactory =
+    Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(feature = "clash-api")]
@@ -485,7 +486,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 
 pub async fn run_with_clash_api(
     cli: Cli,
-    #[cfg(feature = "clash-api")] clash_api_launcher: Option<ClashApiLauncher>,
+    #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
 ) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
@@ -1344,8 +1345,24 @@ pub async fn run_with_clash_api(
         None => None,
     };
 
+    #[cfg(not(feature = "clash-api"))]
+    anyhow::ensure!(
+        control_plane
+            .config_handle()
+            .read()
+            .await
+            .experimental
+            .clash_api
+            .external_controller
+            .trim()
+            .is_empty(),
+        "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+    );
+
     // Starts only when external_controller is configured; bind/parse
     // failures are logged and never abort startup.
+    #[cfg(feature = "clash-api")]
+    let mut clash_api_component: Option<Arc<dyn honk_adapter::Lifecycle>> = None;
     #[cfg(feature = "clash-api")]
     if !clash_cfg.external_controller.is_empty() {
         let external_ui = if clash_cfg.external_ui.is_empty() {
@@ -1363,35 +1380,41 @@ pub async fn run_with_clash_api(
         };
         match listen_str.parse::<std::net::SocketAddr>() {
             Ok(listen) => {
-                if let Some(launcher) = clash_api_launcher {
-                    let connection_tracker = control_plane.connection_tracker();
-                    let ready_rx = control_plane.subscribe_clash_api_ready();
-                    launcher(ClashApiLaunch {
-                        listen,
-                        ready_rx,
-                        diagnostics: control_plane.diagnostics_handle(),
-                        config: control_plane.config_handle(),
-                        stats: control_plane.stats_handle(),
-                        alive_set: control_plane.alive_set(),
-                        group_manager: control_plane.group_manager(),
-                        cache_db: control_plane.cache_db(),
-                        connection_tracker,
-                        proxy_registry: control_plane.proxy_registry(),
-                        runtime_registry: control_plane.runtime_registry(),
-                        mode_state,
-                        datapath_flags: control_plane
-                            .datapath_flags_handle()
-                            .expect("datapath flags writer started above"),
-                        control: Some(control_plane.control_client()),
-                        ui_download: control_plane.ui_download_handle(),
-                        secret: clash_cfg.secret.clone(),
-                        connection_pool: control_plane.connection_pool(),
-                        external_ui,
-                        router: control_plane.traffic_router(),
-                        log_handle: clash_log_handle.clone(),
-                        dns_service: control_plane.dns_service(),
-                    });
-                }
+                let factory = clash_api_factory.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "experimental.clash_api.external_controller is configured, but no Clash API constructor was registered"
+                    )
+                })?;
+                let connection_tracker = control_plane.connection_tracker();
+                let ready_rx = control_plane.subscribe_clash_api_ready();
+                let component = factory(ClashApiLaunch {
+                    listen,
+                    ready_rx,
+                    diagnostics: control_plane.diagnostics_handle(),
+                    config: control_plane.config_handle(),
+                    stats: control_plane.stats_handle(),
+                    alive_set: control_plane.alive_set(),
+                    group_manager: control_plane.group_manager(),
+                    cache_db: control_plane.cache_db(),
+                    connection_tracker,
+                    proxy_registry: control_plane.proxy_registry(),
+                    runtime_registry: control_plane.runtime_registry(),
+                    mode_state,
+                    datapath_flags: control_plane
+                        .datapath_flags_handle()
+                        .expect("datapath flags writer started above"),
+                    control: Some(control_plane.control_client()),
+                    ui_download: control_plane.ui_download_handle(),
+                    secret: clash_cfg.secret.clone(),
+                    connection_pool: control_plane.connection_pool(),
+                    external_ui,
+                    router: control_plane.traffic_router(),
+                    log_handle: clash_log_handle.clone(),
+                    dns_service: control_plane.dns_service(),
+                })?;
+                component.start(honk_adapter::StartStage::Initialize).await?;
+                component.start(honk_adapter::StartStage::Start).await?;
+                clash_api_component = Some(component);
             }
             Err(error) => {
                 warn!(
@@ -1559,6 +1582,10 @@ pub async fn run_with_clash_api(
     let _ = sig_handle.await;
     let _ = sighup_handle.await;
     let subscription_result = subscription_supervisor.shutdown().await;
+    #[cfg(feature = "clash-api")]
+    if let Some(component) = clash_api_component.take() {
+        let _ = component.close().await;
+    }
     if let Some(rt) = box_rt {
         let _ = rt.close().await;
     }

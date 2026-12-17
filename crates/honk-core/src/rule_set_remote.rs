@@ -125,6 +125,25 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
     Ok(())
 }
 
+/// Manually refresh a single configured `type: "remote"` rule-set by tag using
+/// conditional ETag fetch and atomic cache replacement. Returns `Ok(true)` if
+/// the cached payload changed, `Ok(false)` on 304 Not Modified or non-remote.
+pub async fn refresh_remote_rule_set(config: &Config, tag: &str) -> Result<bool> {
+    let rs = config
+        .routing
+        .rule_set
+        .iter()
+        .find(|entry| entry.tag == tag)
+        .ok_or_else(|| anyhow::anyhow!("rule_set '{tag}' not found"))?;
+    if !rs.kind.eq_ignore_ascii_case("remote") {
+        return Ok(false);
+    }
+    let data_dir = resolve_data_dir(config);
+    let cache_path = resolve_cache_path(rs, tag, &data_dir);
+    let client = marked_http::Client::new()?;
+    fetch_remote_rule_set(&client, rs, tag, &cache_path).await
+}
+
 /// Fetch one remote rule-set over HTTP(S) with ETag conditional GET, redirect
 /// handling, payload decode validation, and atomic cache swap.
 pub(crate) async fn fetch_remote_rule_set(

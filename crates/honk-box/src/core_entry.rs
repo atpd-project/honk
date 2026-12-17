@@ -61,13 +61,9 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     }
 
     #[cfg(feature = "clash-api")]
-    let result = honk_core::run_with_clash_api(
-        cli,
-        Some(Box::new(|launch| {
-            honk_clash_api::gateway::spawn_from_launch(launch);
-        })),
-    )
-    .await;
+    let result =
+        honk_core::run_with_clash_api(cli, Some(Box::new(honk_clash_api::gateway::from_launch)))
+            .await;
     #[cfg(not(feature = "clash-api"))]
     let result = honk_core::run(cli).await;
     if let Err(error) = &result {

@@ -206,12 +206,26 @@ mod userspace_entry {
         {
             box_rt.register_component(Arc::new(clash_api));
         }
+        #[cfg(not(feature = "clash-api"))]
+        anyhow::ensure!(
+            cfg.experimental
+                .clash_api
+                .external_controller
+                .trim()
+                .is_empty(),
+            "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+        );
         #[cfg(feature = "native-api")]
         if let Some(native_api) =
             honk_native_api::UserspaceNativeApiComponent::from_config(&cfg, Arc::clone(&userspace))
         {
             box_rt.register_component(Arc::new(native_api));
         }
+        #[cfg(not(feature = "native-api"))]
+        anyhow::ensure!(
+            !cfg.experimental.native_api.enabled,
+            "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"
+        );
         if cli.tun {
             let bypass_ips = if cli.auto_route {
                 collect_bypass_server_ips(&cfg).await

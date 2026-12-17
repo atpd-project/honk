@@ -13,3 +13,9 @@ pub mod userspace_native_api;
 
 #[cfg(feature = "mcp")]
 pub mod mcp;
+
+pub mod cert_provider;
+pub mod oomkiller;
+
+#[cfg(feature = "userspace")]
+pub mod ssmapi;

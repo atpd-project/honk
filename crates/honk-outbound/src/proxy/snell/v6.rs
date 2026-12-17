@@ -604,6 +604,12 @@ impl<S: AsyncRead> V6Conn<S> {
 }
 
 impl<S> V6Conn<S> {
+    /// Toggle consecutive-record read coalescing (enabled for TCP streams,
+    /// disabled before entering record-framed UDP relay).
+    pub fn set_coalesce_reads(&mut self, enabled: bool) {
+        self.coalesce_reads = enabled;
+    }
+
     /// Queue `request` for the head of the next record.
     pub fn defer_request(&mut self, request: Vec<u8>) {
         self.send.request = Some(request);

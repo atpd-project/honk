@@ -585,6 +585,9 @@ impl ConnectionTracker {
         rule: String,
         process: Option<String>,
     ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        if !self.is_enabled() {
+            return inner;
+        }
         let upload = Arc::new(AtomicU64::new(0));
         let download = Arc::new(AtomicU64::new(0));
         let entry = ConnectionEntry {

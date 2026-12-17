@@ -44,6 +44,12 @@ impl<S> ServerSnellStream<S> {
         }
     }
 
+    fn set_coalesce_reads(&mut self, enabled: bool) {
+        if let Self::V6(c) = self {
+            c.set_coalesce_reads(enabled);
+        }
+    }
+
     fn stage_packet_frame(&mut self, buf: &[u8]) -> io::Result<()> {
         match self {
             Self::V4(c) => c.stage_packet_frame(buf),
@@ -159,7 +165,7 @@ pub async fn spawn(
             tokio::spawn(async move {
                 let conn = if version == 6 {
                     let codec = V6Codec::new(v6_mode, &psk);
-                    ServerSnellStream::V6(V6Conn::new(stream, psk, codec))
+                    ServerSnellStream::V6(V6Conn::new_stream(stream, psk, codec))
                 } else {
                     ServerSnellStream::V4(V4Conn::new(stream, psk))
                 };
@@ -252,6 +258,7 @@ where
             }
         }
         COMMAND_UDP => {
+            conn.set_coalesce_reads(false);
             conn.write_all(&[RESPONSE_TUNNEL]).await?;
             conn.flush().await?;
             let max_frame = conn.max_packet_frame_len();

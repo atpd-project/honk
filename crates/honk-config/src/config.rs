@@ -2283,7 +2283,7 @@ impl Config {
                     other if !SING_BOX_TOP_LEVEL_FIELDS.contains(&other) => {
                         return Err(config_validation_error(
                             &source,
-                            SettingPath::new(other),
+                            SettingPath::new("config"),
                             "unknown-config-field",
                             "unknown top-level configuration field",
                         ));

@@ -174,6 +174,14 @@ mod userspace_entry {
                 check_timeout,
             )));
         }
+        if !cfg.subscriptions.is_empty() {
+            box_rt.register_component(Arc::new(
+                honk_core::box_runtime::SubscriptionRefreshComponent::new(
+                    cfg.clone(),
+                    Arc::clone(&userspace),
+                ),
+            ));
+        }
         #[cfg(feature = "clash-api")]
         if let Some(clash_api) =
             honk_core::experimental::userspace_clash_api::UserspaceClashApiComponent::from_config(

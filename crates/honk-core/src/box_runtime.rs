@@ -340,6 +340,110 @@ impl Lifecycle for TailscaleComponent {
     }
 }
 
+/// Cross-platform subscription fetch & periodic refresh lifecycle component.
+#[cfg(feature = "userspace")]
+pub struct SubscriptionRefreshComponent {
+    base_config: Config,
+    userspace: Arc<crate::userspace::UserspaceRouter>,
+    task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[cfg(feature = "userspace")]
+impl SubscriptionRefreshComponent {
+    pub fn new(base_config: Config, userspace: Arc<crate::userspace::UserspaceRouter>) -> Self {
+        Self {
+            base_config,
+            userspace,
+            task: parking_lot::Mutex::new(None),
+        }
+    }
+
+    async fn refresh_once(
+        base_config: &Config,
+        userspace: &crate::userspace::UserspaceRouter,
+    ) -> anyhow::Result<usize> {
+        let mgr = crate::subscription::SubscriptionManager::new()?;
+        let mut merged = base_config.clone();
+        let mut existing_names: std::collections::HashSet<String> =
+            merged.nodes.iter().map(|n| n.name.clone()).collect();
+        let mut added = 0usize;
+        for sub in base_config.subscriptions.iter().filter(|s| s.enabled) {
+            match mgr.fetch(sub).await {
+                Ok(nodes) => {
+                    for node in nodes {
+                        if existing_names.insert(node.name.clone()) {
+                            merged.nodes.push(node);
+                            added += 1;
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(subscription = %sub.name, error = %err, "subscription fetch failed");
+                }
+            }
+        }
+        if added > 0 {
+            userspace.reload(&merged)?;
+        }
+        Ok(added)
+    }
+}
+
+#[cfg(feature = "userspace")]
+#[async_trait::async_trait]
+impl Lifecycle for SubscriptionRefreshComponent {
+    fn name(&self) -> &str {
+        "subscriptions"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage == StartStage::Initialize {
+            match Self::refresh_once(&self.base_config, &self.userspace).await {
+                Ok(added) if added > 0 => {
+                    tracing::info!(added, "initial cross-platform subscription nodes loaded");
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "initial subscription refresh failed");
+                }
+            }
+        } else if stage == StartStage::Started {
+            let min_interval = self
+                .base_config
+                .subscriptions
+                .iter()
+                .filter(|s| s.enabled && s.update_interval > 0)
+                .map(|s| s.update_interval)
+                .min();
+            if let Some(secs) = min_interval {
+                let period = std::time::Duration::from_secs(secs.max(60));
+                let base_config = self.base_config.clone();
+                let userspace = Arc::clone(&self.userspace);
+                let handle = tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(period);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ticker.tick().await;
+                    loop {
+                        ticker.tick().await;
+                        if let Err(err) = Self::refresh_once(&base_config, &userspace).await {
+                            tracing::warn!(error = %err, "periodic subscription refresh failed");
+                        }
+                    }
+                });
+                *self.task.lock() = Some(handle);
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        if let Some(handle) = self.task.lock().take() {
+            handle.abort();
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

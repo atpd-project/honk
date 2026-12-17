@@ -35,6 +35,11 @@ on:
         required: false
         type: string
         default: "18080"
+      tun_only:
+        description: On Windows, run only the Wintun TUN benchmark (honk-box vs sing-box Go stack) and skip mixed-proxy protocol benchmarks
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [dev]
     paths:
@@ -294,14 +299,6 @@ jobs:
           .\target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Windows real Wintun (--tun) E2E
-        shell: pwsh
-        run: |
-          $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
-          Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
-          python ci/windows-tun-e2e.py "$binDir\honk-box.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Download prebuilt sing-box.exe and concord.exe
         shell: pwsh
         env:
@@ -327,7 +324,21 @@ jobs:
           Copy-Item $src.FullName $bin -Force
           echo "CONCORD_EXE=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Run Windows real Wintun (--tun) E2E & Compare (honk vs sing-box Go stack)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target\bench-win-client | Out-Null
+          $binDir = ".\target\${{ inputs.build_profile || 'release-perf' }}"
+          Copy-Item "$env:HONK_WINTUN_DLL" "$binDir\wintun.dll" -Force
+          python ci/windows-tun-e2e.py "$binDir\honk-box.exe" `
+            --sing-box "$env:SING_BOX_EXE" `
+            --bench `
+            --md-out target\bench-win-client\tun-compare.md `
+            --json-out target\bench-win-client\tun-compare.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Windows Client Compare benchmark
+        if: ${{ !inputs.tun_only }}
         shell: pwsh
         env:
           BENCH_PROTOCOLS: ${{ inputs.protocols }}

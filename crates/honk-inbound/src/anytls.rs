@@ -369,7 +369,7 @@ async fn handle_logical_stream(
                     payload: Bytes::new(),
                 })
                 .await;
-            let _ = relay_bidirectional(&mut reader, &mut outbound).await;
+            relay_bidirectional(reader, outbound, inbound_name).await;
         }
         Err(err) => {
             let _ = writer_tx
@@ -431,7 +431,7 @@ where
         let down = async move {
             let mut buf = vec![0u8; 65535];
             loop {
-                let n = t_rx.recv_packet(&mut buf).await?;
+                let (n, _from) = t_rx.recv_packet(&mut buf).await?;
                 if n > u16::MAX as usize {
                     continue;
                 }
@@ -470,20 +470,14 @@ where
                 }
             };
             transport.send_packet(&payload).await?;
-            if let Ok(Ok(n)) = tokio::time::timeout(
+            if let Ok(Ok((n, from))) = tokio::time::timeout(
                 std::time::Duration::from_millis(50),
                 transport.recv_packet(&mut buf),
             )
             .await
             {
                 let mut frame = Vec::with_capacity(32 + n);
-                let reply_addr = match dst {
-                    TargetAddr::Ip(sock) => sock,
-                    TargetAddr::Domain(_, port) => {
-                        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port)
-                    }
-                };
-                encode_socket_addr(&reply_addr, &mut frame);
+                encode_socket_addr(from, &mut frame);
                 frame.extend_from_slice(&(n as u16).to_be_bytes());
                 frame.extend_from_slice(&buf[..n]);
                 stream.write_all(&frame).await?;
@@ -547,12 +541,13 @@ impl AsyncWrite for AnyTlsLogicalStream {
                 "anytls stream write closed",
             )));
         }
+        let sid = self.sid;
         match self.writer.poll_reserve(cx) {
             Poll::Ready(Ok(())) => {
                 let n = buf.len().min(MAX_FRAME_PAYLOAD);
                 let frame = OutboundFrame {
                     cmd: CMD_PSH,
-                    sid: self.sid,
+                    sid,
                     payload: Bytes::copy_from_slice(&buf[..n]),
                 };
                 self.writer.send_item(frame).map_err(|_| {
@@ -576,12 +571,13 @@ impl AsyncWrite for AnyTlsLogicalStream {
         if self.fin_sent {
             return Poll::Ready(Ok(()));
         }
+        let sid = self.sid;
         match self.writer.poll_reserve(cx) {
             Poll::Ready(Ok(())) => {
                 self.fin_sent = true;
                 let _ = self.writer.send_item(OutboundFrame {
                     cmd: CMD_FIN,
-                    sid: self.sid,
+                    sid,
                     payload: Bytes::new(),
                 });
                 Poll::Ready(Ok(()))
@@ -716,7 +712,7 @@ mod tests {
         // 4. Open stream sid=1 with SOCKS target + payload
         write_frame(&mut client, CMD_SYN, 1, &[]).await.unwrap();
         let mut syn_payload = Vec::new();
-        encode_socket_addr(&"127.0.0.1:80".parse().unwrap(), &mut syn_payload);
+        encode_socket_addr("127.0.0.1:80".parse().unwrap(), &mut syn_payload);
         syn_payload.extend_from_slice(b"hello-anytls");
         write_frame(&mut client, CMD_PSH, 1, &syn_payload)
             .await

@@ -196,13 +196,13 @@ where
 
             let padding_type = negotiate_request_padding(req.headers());
             let meta = InboundMeta {
-                inbound_name,
+                inbound_name: inbound_name.clone(),
                 inbound_type: "naive",
                 protocol: "naive",
                 auth_user: Some(user_name.clone()),
                 src_addr: peer,
             };
-            let Ok(mut outbound) = router.open_tcp(&meta, &target).await else {
+            let Ok(outbound) = router.open_tcp(&meta, &target).await else {
                 let resp = http::Response::builder()
                     .status(http::StatusCode::BAD_GATEWAY)
                     .body(())
@@ -222,8 +222,8 @@ where
                 return;
             };
             let h2_io = H2ConnectStream::new(req.into_body(), send_stream);
-            let mut client_stream = NaivePaddingStream::new(h2_io, padding_type);
-            let _ = relay_bidirectional(&mut client_stream, &mut outbound).await;
+            let client_stream = NaivePaddingStream::new(h2_io, padding_type);
+            relay_bidirectional(client_stream, outbound, &inbound_name).await;
         });
     }
     Ok(())

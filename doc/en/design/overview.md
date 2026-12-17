@@ -1,37 +1,45 @@
 # Architecture overview
 
-`honk` is a Linux eBPF transparent-proxy engine for gateway and host traffic. It is experimental alpha, licensed `GPL-3.0-only`, and developed in `daeuniverse/honk`. This page describes its architecture and runtime invariants.
+`honk-box` is a transparent-proxy platform: a Linux/Android eBPF gateway datapath, a Windows Wintun userspace TUN datapath, and a standalone userspace server mode, in one binary. It is experimental alpha, licensed `GPL-3.0-only`, and developed in `atpd-project/honk-box`. This page describes its architecture and runtime invariants; the datapath sections below describe the Linux eBPF gateway path unless stated otherwise.
 
-The configuration syntax and TC datapath derive from dae and stay dae-compatible where documented. Outbound handlers, groups, and the Clash API follow sing-box designs. `honk` is an independent implementation and has diverged substantially from both.
+The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON and native `sing-box` JSON); the legacy `.dae` DSL parser has been removed. Outbound handlers, groups, and the Clash API follow sing-box designs. `honk` is an independent implementation and has diverged substantially from both.
 
 ## Goals and non-goals
 
 ### Goals
 
-- Intercept Linux LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath.
-- Keep the native `.dae` configuration syntax as the primary and only documented configuration format.
-- Provide multi-protocol outbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, and a Clash-compatible control API.
-- Ship one `honk-core` engine rather than a separate GraphQL service; optionally embed the pinned doona client with `native-ui`.
+- Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Wintun userspace TUN datapath.
+- Use JSON configuration (canonical `honk` JSON and native `sing-box` JSON) as the only documented configuration format.
+- Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, a FakeIP DNS server, and Clash-compatible and native control APIs.
+- Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service; optionally embed the pinned doona client with `native-ui`.
 
 ### Non-goals
 
-- Full Clash Meta/mihomo parity. In particular, honk has no FakeIP engine or remote rule-provider/rule-set parity.
-- Transparent proxying on Windows or macOS; the datapath is Linux-only.
+- Full Clash Meta/mihomo parity.
+- A macOS datapath or release build. (Windows is supported through Wintun userspace TUN, not eBPF; the eBPF datapath is Linux/Android-only.)
 
 ## Crate map
 
-The root workspace contains seven crates. `honk-ebpf` is a separate Cargo project because it targets `bpfel-unknown-none`; it is excluded from the workspace and keeps its own `Cargo.lock`.
+The root workspace contains 15 crates. `honk-ebpf` is a separate Cargo project because it targets `bpfel-unknown-none`; it is excluded from the workspace and keeps its own `Cargo.lock`, for 16 crates in total.
 
 | Crate | Workspace | Responsibility |
 | --- | --- | --- |
-| `honk-config` | member | Shared configuration model, dae-syntax parser, include handling, share-link parsing, and subscription decoding. |
+| `honk-box` | member | Unified cross-platform CLI entrypoint binary (`run`/`check`/`format`/`merge`/`schema`/`rule-set`/`generate`/`geoip`/`geosite`/`api`/`tools`). |
+| `honk-config` | member | Shared configuration model, canonical/sing-box JSON loaders, share-link parsing, and subscription decoding. |
+| `honk-router` | member | Routing rule compilation and matching. |
+| `honk-inbound` | member | Multi-protocol proxy server inbounds. |
+| `honk-endpoint` | member | WireGuard / MASQUE / Tailscale L3 endpoints. |
+| `honk-tun` | member | Cross-platform TUN devices (Linux/Android, Windows Wintun), routes, and stack driver. |
+| `honk-netstack` | member | Userspace TCP/IP stack. |
+| `honk-adapter` | member | sing-box/adapter-style lifecycle and service interfaces. |
+| `honk-platform` | member | Platform helpers: interface detection, instance lock, runtime directories, Android constraints. |
+| `honk-mcp` | member | MCP stdio server for diagnosing/controlling instances. |
 | `honk-ebpf-common` | member | `no_std`, `#[repr(C)]` constants and ABI types shared by kernel programs and userspace map writers. |
 | `honk-nfqueue` | member | Raw `NETLINK_NETFILTER` queue `320`, verdict ownership, and the owned nftables transaction. |
 | `honk-tailscale` | member | Pure-Rust zero-TUN Tailscale/Headscale client (`ts2021` Noise/H2 control, DERP, STUN/Disco, `gotatun` WireGuard, and sharded `stack_go` TCP+BBR/UDP netstack). |
 | `honk-outbound` | member | Protocol handlers, per-node runtimes, outbound groups, health state, URLTest probing, and the always-compiled Score scorer. |
-| `honk-core` | member | Engine library and binary: eBPF/NFQUEUE runtime, control plane, DNS, Tailscale supervisor, routing, relay, and Clash API. |
-| `honk-tool` | member | CLI toolbox for subscription/node probing, datapath diagnostics, pinned-map inspection, and geo-asset queries. |
-| `honk-ebpf` | excluded | TC, `sk_lookup`, and cgroup eBPF programs; built separately and embedded into `honk-core` when real eBPF is enabled. |
+| `honk-core` | member | Engine library (no standalone binary): eBPF/NFQUEUE runtime, control plane, DNS, Tailscale supervisor, routing, relay, and Clash/native APIs. |
+| `honk-ebpf` | excluded | TC, `sk_lookup`, and cgroup eBPF programs; built separately and embedded when real eBPF is enabled. |
 
 ```mermaid
 flowchart LR
@@ -45,50 +53,15 @@ flowchart LR
   CORE --> OUT
   CORE -->|optional ebpf feature| NFQ[honk-nfqueue]
   CORE -->|build.rs embeds object| EBPF
-  TOOL[honk-tool] --> CFG
-  TOOL --> COMMON
-  TOOL --> OUT
-  TOOL -->|core library| CORE
+  BOX[honk-box] --> CFG
+  BOX --> CORE
 ```
 
 Changes to shared map keys, values, constants, or layouts must move together across `honk-ebpf-common`, `honk-ebpf`, and the `honk-core` map writers.
 
-`honk-config` holds the shared configuration schema and parsers. Its pure-Rust dependencies are serde, regex, url, base64, chrono, and uuid. It enumerates interface addresses through `libc` `getifaddrs`, not an `ip` subprocess.
+`honk-config` holds the shared configuration schema and JSON loaders (canonical `honk` JSON and native `sing-box` JSON). The legacy `.dae` DSL parser has been removed; see `changes/sing-box-alignment.md`.
 
-- `from_file` selects the loader by file extension. For a recognized `.json`, `.yaml`, or `.toml` extension, it tries that format, then falls back only among TOML, YAML, and JSON, never dae. For an unknown or missing extension, it tries file-aware dae (including `include`), then TOML, YAML, and JSON. The serde loaders are undocumented compatibility; dae is the primary format.
-- Standalone `Node` serde reports each ignored protocol-incompatible field once. It reports them even when a later conversion fails. Diagnostics name schema fields only, never node names or values. `node::NodeSeed` returns the same warnings through a caller-owned sink and does not log; `FlatNode` remains the only flat wire adapter.
-- `ConfigSeed` uses the Node seed for every original array element. Structured failures report the original node, group, and subscription indices, preserving map order or the declaration order of a sequence. They also report safe schema paths and the decoder's line and column, and never include the decoder's error text. A detailed file or JSON loader keeps the caller's diagnostic prefix when it fails; a successful format fallback removes only the abandoned attempts. When every format fails, the attempted diagnostics stay in order and one terminal cause follows. A dae semantic failure is final, unless the complete document decodes as a YAML, TOML, or JSON mapping with at least one known Config root key. In that case the structured loaders report their own outcome. Include and unsupported-policy errors stay final.
-- Parser and share-link entry points return safe diagnostics and never log. They withhold scalar values, names, links, and raw error payloads. Static failure causes and migration guidance stay available, including the replacement of `dns.hosts_file` with `dns.use_host`. Group, filter, subscription, and entry positions use the original ordinals. Detailed dae diagnostics share a metadata-only source table, which records include-parent links and available physical line numbers. Only the outer attempt appends a terminal cause.
-- `src/node/validation.rs` owns collection admission and shared checks. `src/node/vless.rs` exclusively owns canonical `VlessConfig` normalization, path selection, and combination validation. `src/node/protocol.rs` owns the other protocol configs and the shared TLS/stream/QUIC options. Detailed loaders keep typed causes and original one-based node coordinates.
-- `src/parser/` holds `mod.rs`, which owns file-aware `include` and ordered root
-  dispatch. `lexer.rs` and `cursor.rs` keep source-backed tokens, comment spans,
-  and bounded segments; `read.rs` shares scalar and expression access. Section
-  readers live in `scalars.rs`, `experimental.rs`, `entries.rs`, `groups.rs`,
-  `dns.rs`, and `routing.rs`. Includes resolve entry-relative globs inside the
-  canonical entry directory and reject duplicates and cycles. Permissive readers
-  skip unknown nested blocks without applying their descendants. Node and
-  subscription compatibility wrappers still traverse them, while outer
-  experimental and NFQUEUE errors stay fatal. Readers return typed errors; only
-  the outer attempt publishes a terminal diagnostic. Notice ordering is
-  finalized per attempt with source-local prefix-maxima indexes. This keeps the
-  legacy append order and the caller's prefix without repeated vector insertion.
-  A segment records whether a statement was accepted or ignored and whether a
-  block is compact or braced. Readers do not infer structure from a trailing
-  token. Statement admission runs before compact splitting and continuation
-  updates. A dynamic group header stays separate from entry values: once an
-  entry value is populated, declaration splitting stops early. Structural
-  comment-brace notices use the live cursor scope and are emitted once, before
-  the EOF checks. Filter diagnostics keep the error provenance of the original
-  token. Traversing sibling nodes, subscriptions, and groups resets semantic
-  notice ownership. Body syntax separates line-local entries from multiline
-  expressions. Parenthesis shielding follows returned expression statements
-  across same-source roots and resets at source boundaries. An indexed opener
-  keeps its existing header and subtree ownership. Subscription raw fields keep
-  the complete opening-token bytes, independently of the structural header view.
-- `src/share_link.rs` is the sole `Node::from_share_link` parser. `src/share_link/options.rs` maps URI packet encoding and independent mux controls into the canonical protocol model. Normalization and validation precede identity derivation. It does not retain a second VLESS mode model.
-- `src/node/wire.rs` is the sole flat serde adapter. It rejects the removed VLESS legacy field by raw presence, including `null`. The same field on non-VLESS input remains only a compatibility artifact. `VlessConfig.network`, `udp_encoding`, and `multiplex` determine identity, so a canonical cutover can change a VLESS `Node.id` without changing VMess behavior or identity.
-- Canonical VLESS behavior is summarized in [Outbound design](./outbound.md#vless-wire-contracts); field-level syntax and URI values belong in the [node reference](../reference/nodes.md).
-- `src/experimental.rs` defines `ExperimentalConfig` for `clash_api`, `native_api`, and `cache_file`. Native settings are strict, independent, and require a restart. `native-api` is opt-in: build with `--features native-api` or `native-ui`; the full and `-native-api` release artifacts include it. It provides userspace observations, bounded histories, source-owned Group PATCH and main-entry administration, and verified-geodata activation. Its listener is disabled by default. `.dae` remains authoritative. Per-network automatic-policy pin and clear are enabled. A pin belongs to the current GroupManager and disappears on activation. Credential-bearing sources are read-only. Returned content masks listener-secret values instead of omitting bodies. Native mode and full kernel transparency stay gated. Default-off `native-ui` embeds licensed pinned doona assets obtained at packaging time through `ci/fetch-doona.sh` and `.github/ci/pins.env`. `build.rs` reads the absolute `HONK_DOONA_DIR`; there is no runtime fetching or frontend build. The dae parser explicitly whitelists the nested sections. It accepts the deprecated `udp_nfqueue` section only as a migration input and warns; `enabled` is copied to `GlobalConfig::nfqueue_enable` only when `global.nfqueue_enable` is absent.
+- Configuration loading is JSON-only: canonical `honk` JSON and native `sing-box` JSON, including multi-file merge via `-c`/`-C` in the `honk-box` CLI. The legacy `.dae` DSL parser, its oracle, and `.dae` fixtures were removed (see `changes/sing-box-alignment.md`).
 - `src/subscription.rs`, `src/types.rs` (`NodeProtocol`, including the Direct and Block built-ins and Chain for proxy chains, plus `DialMode` ip/domain/domain+/domain++, `SubscriptionType`, `DnsProtocol`, and the `default_true`/`parse_duration_secs` helpers), `src/error.rs` (`ConfigError`).
 
 ## High-level data path

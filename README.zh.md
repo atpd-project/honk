@@ -4,7 +4,7 @@
 
 **用 Rust 编写的高性能全平台通用代理平台（Linux eBPF / Windows Wintun / Android）。**
 
-**[文档](https://daeuniverse.org/zh-CN/honk/)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/daeuniverse/honk/releases)**
+**[文档](doc/README.md)** / **[网页界面示范](https://demo.daeuniverse.org/)** / **[下载](https://github.com/atpd-project/honk-box/releases)**
 
 [English](README.md) / 简体中文
 
@@ -22,23 +22,23 @@
 - 出站：SOCKS5、Shadowsocks/2022、Trojan、AnyTLS、Hysteria2、TUIC、VMess、VLESS、`direct` 和 `block`，以及纯 Rust、无需 TUN 的 [Tailscale / Headscale](doc/zh/reference/tailscale.md) 客户端（`exit_node`、`advertise_exit_node`、`advertise_routes`、`detour` 和 MagicDNS `tailscale://<name>`）。Trojan/VMess/VLESS 支持 H2 XHTTP（`packet-up`、`stream-up`、`stream-one`），对端支持 UoT v2 时，可显式开启 VMess 的 UDP 转发。[链式节点](doc/zh/reference/nodes.md#链式节点)（`front -> land`）让 TCP 依次经过两到四个符合各跳限制的代理节点。用于 UDP 时，每跳（包括入口）都必须支持隧道 TCP，出口必须是合格的 Trojan、VMess UoT v2 或原生 UDP VLESS 节点。详见[协议限制](doc/zh/reference/nodes.md)。
 - 组策略：Selector（默认）、URLTest、LoadBalance、Fallback 和 Score。Score 使用业务观测与有界验证，详见[组策略参考](doc/zh/reference/groups.md#score-策略)。组的 [`exit`](doc/zh/reference/groups.md#出口) 把固定出口附加到选中的路径。多跳 UDP 的各跳要求与链式节点相同。
 - DNS：支持 UDP、TCP、DoT、DoH、DoQ、DoH3 上游，可经节点或组出站，并提供路由和缓存。
-- 配置与控制：标准 `honk` JSON 与 `sing-box` JSON 配置、订阅、重载、Clash 兼容 REST/WebSocket API，以及 `honk-tool` CLI 工具箱。
+- 配置与控制：标准 `honk` JSON 与 `sing-box` JSON 配置、订阅、重载、Clash 兼容 REST/WebSocket API，以及 `honk-box` 管理 CLI（`run`、`check`、`format`、`merge`、`schema`、`rule-set`、`generate`、`geoip`、`geosite`、`api`、`tools`）。
 
-不提供 FakeIP 引擎、完整 mihomo 兼容性或 Windows/macOS 数据面。
+提供 FakeIP DNS 服务器（`"type": "fakeip"`，支持 `inet4_range`/`inet6_range`、映射持久化与反向查询）；不提供完整 mihomo 兼容性，也没有 macOS 数据面或发布构建。Windows 使用 Wintun 用户态 TUN 数据面，而非 eBPF。
 
 ## 安装
 
-从 [Releases](https://github.com/daeuniverse/honk/releases) 下载适合目标平台的归档。发布物支持 x86_64 与 aarch64 Linux，一般用途建议选择 `full`。
+从 [Releases](https://github.com/atpd-project/honk-box/releases) 下载适合目标平台的归档：
 
-| 构建 | 原生 API | Clash API | 内嵌 doona 与 doona lite |
-| --- | --- | --- | --- |
-| `full` | 是 | 是 | 是 |
-| `native-api` | 是 | 否 | 否 |
-| `clash-api` | 否 | 是 | 否 |
+| 归档 | 内容 |
+| --- | --- |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 网关构建（静态 musl `honk-box` 与示例 JSON 配置） |
+| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
+| `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | 服务器构建的 Debian 包（`/usr/bin/honk-box`、`honk-box-server.service`、`/etc/honk-box/server.json`） |
+| `honk-box-windows-x86_64.zip` | Windows Wintun 构建（`honk-box.exe`） |
+| `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 
-各构建均提供静态链接的 musl 版本，`full` 另提供链接 glibc 的 `gnu` 版本。名称含 `stock` 的归档使用系统分配器而非 jemalloc。每个版本的 Downloads 一节列出校验和及构建来源证明。
-
-Debian、Ubuntu、Fedora、openSUSE 和 Arch Linux 的软件包安装见[安装指南](https://daeuniverse.org/zh-CN/honk/installation/)。OpenWrt 用户可使用 [daeuniverse 软件源](https://daeuniverse.org/zh-CN/openwrt/)。
+每个版本同时发布 `SHA256SUMS`。OpenWrt 用户可使用 [daeuniverse 软件源](https://daeuniverse.org/zh-CN/openwrt/)；安装细节见[启动指南](doc/zh/how-to-start.md)。
 
 自行编译请按[从源码构建](doc/zh/how-to-start.md#从源码构建)准备。发布二进制内嵌 eBPF；仅执行 `cargo build --release` 不会启用真实数据面。
 
@@ -55,7 +55,7 @@ honk 可配合以下两类网页界面使用：
 
 ![doona lite 节点页](https://daeuniverse.org/doona/images/lite-nodes-light.webp)
 
-使用 `full` 构建时，在 `experimental.native_api` 中将 `ui` 设为 `'embedded'` 即可启用 doona，设为 `'embedded-lite'` 则启用 doona lite。`native-api` 构建可将 `ui` 设为另行[安装的 doona](https://daeuniverse.org/zh-CN/doona/install) 所在目录。配置步骤见 [doona 快速入门](https://daeuniverse.org/zh-CN/doona/quick-start)。启用 Clash 面板需配置 `experimental.clash_api`，honk 首次启动时自动下载 zashboard。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
+使用 `native-ui` 构建时，在 `experimental.native_api` 中将 `ui` 设为 `'embedded'` 即可启用 doona，设为 `'embedded-lite'` 则启用 doona lite。`native-api` 构建可将 `ui` 设为另行[安装的 doona](https://daeuniverse.org/zh-CN/doona/install) 所在目录。配置步骤见 [doona 快速入门](https://daeuniverse.org/zh-CN/doona/quick-start)。启用 Clash 面板需配置 `experimental.clash_api`，honk 首次启动时自动下载 zashboard。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
 
 ## 文档
 
@@ -70,15 +70,13 @@ honk 可配合以下两类网页界面使用：
 
 ## 开发
 
-工作区包含配置、共享 eBPF 类型、NFQUEUE、Tailscale、出站、核心和工具 crate；`crates/honk-ebpf` 单独构建。详见 [Justfile](Justfile) 与[贡献政策](CONTRIBUTING.md)。
+工作区包含 15 个 crate（adapter、config、eBPF-common、netstack、TUN、NFQUEUE、outbound、inbound、endpoint、platform、router、Tailscale、core、MCP 与 `honk-box` 入口）；`crates/honk-ebpf` 单独构建，合计 16 个 crate。详见 [Justfile](Justfile) 与[贡献政策](CONTRIBUTING.md)。
 
 无 root 的用户态开发可使用 [mock 模式](doc/zh/how-to-start.md#无-root-开发)。`--mock-ebpf` 不会拦截流量，不能代替数据面测试。
 
-滚动的 [Debug 预发布](https://github.com/daeuniverse/honk/releases/tag/debug)提供来自 `main` 的最新 `debug.*` 测试构建。它们使用 release profile，并非 Cargo debug profile；保留期限与发布流程见[发布规则](.agents/rules/release.md)。
-
 ## 报告问题
 
-代理、路由和 DNS 问题请提交至 [honk issues](https://github.com/daeuniverse/honk/issues)；网页界面问题请提交至 [doona issues](https://github.com/Zakkaus/doona/issues)。
+代理、路由和 DNS 问题请提交至 [honk-box issues](https://github.com/atpd-project/honk-box/issues)；网页界面问题请提交至 [doona issues](https://github.com/Zakkaus/doona/issues)。
 
 安全漏洞请按 [SECURITY.md](.github/SECURITY.md) 报告。
 
@@ -116,6 +114,4 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 ## TODO
 
 - [ ] 评估 AF_XDP 与 XDP 路径以进一步提升性能
-- [ ] 在 Clash 兼容 API 之外添加 honk 专用 REST API
-- [ ] 添加入站支持
-- [ ] 探索 macOS 与 Windows 支持；数据面基于 Linux eBPF，这两个平台需要另一种接管流量的方式
+- [ ] 探索 macOS 支持；目前没有 macOS TUN/数据面或发布构建（Linux/Android 使用 eBPF，Windows 使用 Wintun）

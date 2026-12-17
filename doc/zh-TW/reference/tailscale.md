@@ -108,7 +108,7 @@ Tailscale endpoint 的所有欄位在設定重載（`SIGHUP` 或 Native API）�
 
 ## MagicDNS
 
-於 `dns.servers` 中宣告 `"type": "tailscale"`、`"server": "<name>"` 的項目（見 [DNS 參考](./dns.md#uri-scheme-與預設值)），並在 `dns.rules` 中比對本 tailnet 的 MagicDNS 尾碼（例如 `example-tailnet.ts.net`）或短主機名稱。此上游解析本節點及其對端，只對自身尾碼下的未知名稱回傳 NXDOMAIN；其他名稱（包括其他 tailnet 的 `*.ts.net` 與公開的 Funnel 主機）回傳 SERVFAIL，因此不要把整個 `ts.net` 路由給它。MagicDNS 直接查詢記憶體控制面映射（不改動系統 `/etc/resolv.conf`），並將解析出的 `100.64.0.0/10` / `fd7a:115c:a1e0::/48` 位址自動寫入 eBPF `DomainRouting` 投影以支援網域分流。
+於 `dns.servers` 中宣告 `"type": "tailscale"`、`"server": "<name>"` 的項目（見 [DNS 參考](./dns.md#伺服器類型與預設值)），並在 `dns.rules` 中比對本 tailnet 的 MagicDNS 尾碼（例如 `example-tailnet.ts.net`）或短主機名稱。此上游解析本節點及其對端，只對自身尾碼下的未知名稱回傳 NXDOMAIN；其他名稱（包括其他 tailnet 的 `*.ts.net` 與公開的 Funnel 主機）回傳 SERVFAIL，因此不要把整個 `ts.net` 路由給它。MagicDNS 直接查詢記憶體控制面映射（不改動系統 `/etc/resolv.conf`），並將解析出的 `100.64.0.0/10` / `fd7a:115c:a1e0::/48` 位址自動寫入 eBPF `DomainRouting` 投影以支援網域分流。
 
 ## 目前範圍與非目標
 

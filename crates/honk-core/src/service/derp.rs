@@ -39,6 +39,7 @@ pub struct DerpService {
     tag: String,
     listen: String,
     stun_port: Option<u16>,
+    verify_client_url: Option<String>,
     server_key: PubKey,
     peers: PeerMap,
     ready: Arc<AtomicBool>,
@@ -55,6 +56,7 @@ impl DerpService {
             tag: tag.into(),
             listen: listen.into(),
             stun_port,
+            verify_client_url: None,
             server_key,
             peers: Arc::new(RwLock::new(HashMap::new())),
             ready: Arc::new(AtomicBool::new(false)),
@@ -62,6 +64,11 @@ impl DerpService {
             stun_addr: Arc::new(Mutex::new(None)),
             tasks: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_verify_client_url(mut self, url: Option<String>) -> Self {
+        self.verify_client_url = url.filter(|u| !u.trim().is_empty());
+        self
     }
 
     pub fn bound_addr(&self) -> Option<SocketAddr> {
@@ -103,7 +110,65 @@ async fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u
     Ok(Some((ftype, payload)))
 }
 
-async fn handle_derp_client(mut stream: TcpStream, server_key: PubKey, peers: PeerMap) {
+async fn verify_client_via_url(base_url: &str, client_key: &PubKey) -> bool {
+    let Ok(mut parsed) = url::Url::parse(base_url) else {
+        return false;
+    };
+    let key_hex: String = client_key.iter().map(|b| format!("{b:02x}")).collect();
+    parsed.query_pairs_mut().append_pair("node_key", &key_hex);
+    let Some(host) = parsed.host_str().map(str::to_owned) else {
+        return false;
+    };
+    let scheme = parsed.scheme();
+    let port = match parsed.port_or_known_default() {
+        Some(p) => p,
+        None => return false,
+    };
+    let path_and_query = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_owned(),
+    };
+    let req = format!(
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    );
+    let fut = async {
+        let mut stream = TcpStream::connect((host.as_str(), port)).await.ok()?;
+        let mut resp = [0u8; 64];
+        match scheme {
+            "http" => {
+                stream.write_all(req.as_bytes()).await.ok()?;
+                let n = stream.read(&mut resp).await.ok()?;
+                Some(n)
+            }
+            "https" => {
+                let builder =
+                    boring::ssl::SslConnector::builder(boring::ssl::SslMethod::tls()).ok()?;
+                let connector = builder.build();
+                let cfg = connector.configure().ok()?;
+                let mut tls = tokio_boring::connect(cfg, &host, stream).await.ok()?;
+                tls.write_all(req.as_bytes()).await.ok()?;
+                let n = tls.read(&mut resp).await.ok()?;
+                Some(n)
+            }
+            _ => None,
+        }
+        .map(|n| {
+            let line = String::from_utf8_lossy(&resp[..n]);
+            line.starts_with("HTTP/1.1 200") || line.starts_with("HTTP/1.0 200")
+        })
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), fut).await,
+        Ok(Some(true))
+    )
+}
+
+async fn handle_derp_client(
+    mut stream: TcpStream,
+    server_key: PubKey,
+    peers: PeerMap,
+    verify_client_url: Option<Arc<String>>,
+) {
     let mut req_buf = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
     let ok = loop {
@@ -159,6 +224,13 @@ async fn handle_derp_client(mut stream: TcpStream, server_key: PubKey, peers: Pe
     }
     let mut client_key = [0u8; 32];
     client_key.copy_from_slice(&info_payload[..32]);
+
+    if let Some(ref verify_url) = verify_client_url
+        && !verify_client_via_url(verify_url, &client_key).await
+    {
+        debug!("DERP client rejected by verify_client_url");
+        return;
+    }
 
     if stream
         .write_all(&encode_frame(FRAME_SERVER_INFO, &[]))
@@ -297,6 +369,7 @@ impl Service for DerpService {
 
                 let server_key = self.server_key;
                 let peers = Arc::clone(&self.peers);
+                let verify_url = self.verify_client_url.clone().map(Arc::new);
                 let tag = self.tag.clone();
                 let tcp_task = tokio::spawn(async move {
                     loop {
@@ -307,6 +380,7 @@ impl Service for DerpService {
                                     stream,
                                     server_key,
                                     Arc::clone(&peers),
+                                    verify_url.clone(),
                                 ));
                             }
                             Err(err) => debug!(service = %tag, error = %err, "DERP accept error"),

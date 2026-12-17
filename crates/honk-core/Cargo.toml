@@ -13,6 +13,7 @@ path = "src/lib.rs"
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
+honk-netstack.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-router.workspace = true

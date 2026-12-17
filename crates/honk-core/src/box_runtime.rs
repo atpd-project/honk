@@ -94,14 +94,17 @@ impl BoxRuntime {
                     tag,
                     listen,
                     stun_port,
+                    verify_client_url,
                     ..
                 } => {
-                    rt.services
-                        .register(Arc::new(crate::service::derp::DerpService::new(
+                    rt.services.register(Arc::new(
+                        crate::service::derp::DerpService::new(
                             tag.clone(),
                             listen.clone(),
                             *stun_port,
-                        )))?;
+                        )
+                        .with_verify_client_url(verify_client_url.clone()),
+                    ))?;
                 }
                 honk_config::experimental::SystemServiceConfig::Resolved { tag, listen } => {
                     rt.services.register(Arc::new(

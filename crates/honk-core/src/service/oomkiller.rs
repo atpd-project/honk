@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_adapter::{Service, StartStage};
+use honk_netstack::buffer::ChunkPool;
+use honk_netstack::compat::pressure::{MemoryPressure, PressurePublisher};
 use parking_lot::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
@@ -50,6 +52,7 @@ pub struct OomKillerService {
     ready: Arc<AtomicBool>,
     high_events: Arc<AtomicU64>,
     exceeded_events: Arc<AtomicU64>,
+    pressure: Arc<PressurePublisher>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -85,6 +88,7 @@ impl OomKillerService {
             ready: Arc::new(AtomicBool::new(false)),
             high_events: Arc::new(AtomicU64::new(0)),
             exceeded_events: Arc::new(AtomicU64::new(0)),
+            pressure: Arc::new(PressurePublisher::new()),
             task: Mutex::new(None),
         }
     }
@@ -144,6 +148,7 @@ impl Service for OomKillerService {
                 let sampler = Arc::clone(&self.sampler);
                 let high = Arc::clone(&self.high_events);
                 let exceeded = Arc::clone(&self.exceeded_events);
+                let pressure = Arc::clone(&self.pressure);
                 let handle = tokio::spawn(async move {
                     let mut ticker = tokio::time::interval(interval);
                     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -154,6 +159,8 @@ impl Service for OomKillerService {
                         };
                         if rss >= limit {
                             exceeded.fetch_add(1, Ordering::AcqRel);
+                            pressure.set(MemoryPressure::Critical);
+                            ChunkPool::trim_all();
                             error!(
                                 service = %tag,
                                 rss_bytes = rss,
@@ -166,12 +173,16 @@ impl Service for OomKillerService {
                             }
                         } else if rss.saturating_mul(100) >= limit.saturating_mul(85) {
                             high.fetch_add(1, Ordering::AcqRel);
+                            pressure.set(MemoryPressure::Warning);
+                            ChunkPool::trim_all();
                             warn!(
                                 service = %tag,
                                 rss_bytes = rss,
                                 memory_limit = limit,
                                 "oomkiller: process RSS reached >=85% high watermark"
                             );
+                        } else {
+                            pressure.set(MemoryPressure::None);
                         }
                     }
                 });
@@ -185,6 +196,7 @@ impl Service for OomKillerService {
 
     async fn close(&self) -> anyhow::Result<()> {
         self.ready.store(false, Ordering::Release);
+        self.pressure.set(MemoryPressure::None);
         if let Some(handle) = self.task.lock().take() {
             handle.abort();
         }

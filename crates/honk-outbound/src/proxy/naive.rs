@@ -29,7 +29,7 @@ pub use padding::{NaivePaddingStream, PaddingType, generate_padding_header};
 #[cfg(test)]
 mod tests;
 
-use padding::{NaivePaddingStream, PaddingType, generate_padding_header, negotiate_reply_padding};
+use padding::negotiate_reply_padding;
 
 const H2_WINDOW_SIZE: u32 = 256 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 16 * 1024;

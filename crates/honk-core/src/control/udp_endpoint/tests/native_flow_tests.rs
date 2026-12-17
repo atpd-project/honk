@@ -533,6 +533,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         config.global.dial_mode = "ip".into();
         config.routing.default_outbound = "direct".into();
         config.experimental.native_api.enabled = true;
+        config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
         let router = crate::routing::Router::new(&[], "direct").unwrap();
         let mut plan = crate::control::routing_matcher::RoutingPushPlan::compile(

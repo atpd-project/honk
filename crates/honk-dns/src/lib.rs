@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 #![cfg_attr(not(unix), allow(dead_code))]
 // Allocation-hygiene lints guard production paths; test fixtures share Arcs freely.
+// ponytail: deferred debt W-5 (~180 test sites) — fix sites, then delete this allow.
 #![cfg_attr(
     test,
     allow(

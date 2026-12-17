@@ -24,16 +24,18 @@ pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
-pub mod daens;
+pub use honk_ebpf_runtime::daens;
 #[cfg(unix)]
 #[doc(hidden)]
-pub mod degradations;
+pub use honk_ebpf_runtime::degradations;
 #[doc(hidden)]
 pub mod digest;
 pub mod dns;
 pub mod download_route;
 #[cfg(unix)]
-pub mod ebpf;
+pub use honk_ebpf_runtime::ebpf;
+#[cfg(all(unix, test, feature = "ebpf"))]
+mod ebpf_routing_tests;
 pub mod experimental;
 #[cfg(all(unix, feature = "server"))]
 pub mod inbound;
@@ -57,7 +59,7 @@ pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
 pub mod native_bridge;
 #[cfg(all(unix, feature = "ebpf"))]
-pub(crate) mod netlink;
+pub(crate) use honk_ebpf_runtime::netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;
@@ -77,7 +79,7 @@ pub use experimental::state;
 pub mod stats;
 pub mod subscription;
 #[cfg(all(unix, feature = "ebpf"))]
-mod sysctl;
+use honk_ebpf_runtime::sysctl;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]

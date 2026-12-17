@@ -14,6 +14,7 @@ members = [
     "crates/honk-platform",
     "crates/honk-router",
     "crates/honk-dns",
+    "crates/honk-ebpf-runtime",
     "crates/honk-tailscale",
     "crates/honk-service",
     "crates/honk-core",
@@ -44,6 +45,7 @@ honk-config = { path = "crates/honk-config" }
 honk-core = { path = "crates/honk-core" }
 honk-dns = { path = "crates/honk-dns" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
+honk-ebpf-runtime = { path = "crates/honk-ebpf-runtime" }
 honk-endpoint = { path = "crates/honk-endpoint" }
 honk-inbound = { path = "crates/honk-inbound" }
 honk-mcp = { path = "crates/honk-mcp" }

@@ -7,7 +7,7 @@ pub mod test_support {
         &stats_alloc::INSTRUMENTED_SYSTEM;
 
     #[cfg(all(test, feature = "ebpf"))]
-    pub(crate) mod optmem;
+    pub(crate) use honk_ebpf_runtime::test_support::optmem;
     #[cfg(test)]
     pub(crate) mod routed_udp;
 
@@ -153,7 +153,7 @@ pub(crate) use unix_process::*;
 /// Built-in eBPF object embedded at compile time by build.rs.
 /// `--bpf-object` CLI flag overrides this at runtime.
 #[cfg(feature = "ebpf")]
-const DEFAULT_BPF_OBJECT: &[u8] = include_bytes!(env!("HONK_EBPF_OBJECT"));
+pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
@@ -1119,6 +1119,7 @@ pub async fn run_with_apis(
             control_plane.ebpf_handle(),
             control_plane.config_handle(),
             control_plane.command_sender(),
+            || control::ControlCommand::NetworkChanged,
             Arc::clone(&degradations),
             handoff,
         )

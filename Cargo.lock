@@ -1947,9 +1947,7 @@ dependencies = [
  "aho-corasick",
  "anyhow",
  "async-trait",
- "aya",
  "aya-ebpf-bindings",
- "aya-log",
  "aya-obj",
  "base64 0.23.1",
  "boring",
@@ -1969,6 +1967,7 @@ dependencies = [
  "honk-config",
  "honk-dns",
  "honk-ebpf-common",
+ "honk-ebpf-runtime",
  "honk-endpoint",
  "honk-inbound",
  "honk-mcp",
@@ -2077,6 +2076,34 @@ dependencies = [
  "aya",
  "aya-ebpf-bindings",
  "network-types",
+]
+
+[[package]]
+name = "honk-ebpf-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aya",
+ "aya-ebpf-bindings",
+ "aya-log",
+ "aya-obj",
+ "bytes",
+ "honk-adapter",
+ "honk-config",
+ "honk-dns",
+ "honk-ebpf-common",
+ "honk-outbound",
+ "honk-platform",
+ "honk-router",
+ "ipnet",
+ "libc",
+ "nix 0.32.0",
+ "parking_lot 0.13.0",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

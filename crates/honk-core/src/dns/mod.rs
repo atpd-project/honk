@@ -4,4 +4,4 @@
 pub use honk_dns::*;
 
 #[cfg(unix)]
-pub(crate) mod projection;
+pub use honk_ebpf_runtime::projection;

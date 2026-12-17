@@ -1,0 +1,54 @@
+[package]
+name = "honk-ebpf-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Linux/Unix eBPF datapath loader, BPF routing compiler, netlink, daens netns, and DNS domain projection"
+
+[lib]
+name = "honk_ebpf_runtime"
+path = "src/lib.rs"
+
+[features]
+default = []
+ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "honk-router/ebpf"]
+native-api = ["honk-dns/native-api", "honk-router/native-api"]
+test-support = ["honk-dns/test-support"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-dns.workspace = true
+honk-ebpf-common.workspace = true
+honk-outbound = { workspace = true, default-features = false }
+honk-platform.workspace = true
+honk-router.workspace = true
+
+anyhow.workspace = true
+bytes.workspace = true
+ipnet.workspace = true
+parking_lot.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+aya = { workspace = true, optional = true }
+aya-log = { workspace = true, optional = true }
+aya-obj = { workspace = true, optional = true }
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+honk-router = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+aya-ebpf-bindings.workspace = true
+
+[lints]
+workspace = true

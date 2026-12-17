@@ -24,11 +24,6 @@ honk-mcp = { workspace = true, optional = true }
 honk-nfqueue = { workspace = true, optional = true }
 honk-tailscale = { workspace = true, optional = true }
 
-# eBPF (optional; enable with the `ebpf` feature)
-aya = { workspace = true, optional = true }
-aya-obj = { workspace = true, optional = true }
-aya-log = { workspace = true, optional = true }
-
 # Cross-platform core runtime, DNS, HTTP/TLS (shared across Linux, Windows, macOS, Android)
 anyhow.workspace = true
 async-trait.workspace = true
@@ -70,6 +65,7 @@ uuid.workspace = true
 # in dedicated sibling crates above `honk-core`.
 
 [target.'cfg(unix)'.dependencies]
+honk-ebpf-runtime.workspace = true
 aes-gcm.workspace = true
 aho-corasick.workspace = true
 chrono.workspace = true
@@ -97,11 +93,11 @@ server = ["userspace", "honk-inbound/server-inbounds"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
-ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
+ebpf = ["honk-ebpf-runtime/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
 clash-api = []
 # Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
-native-api = ["honk-dns/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Compatibility alias; embedded Doona UI lives in `crates/honk-native-api` (`honk-native-api/native-ui`).
 native-ui = ["native-api"]
 # Compatibility no-op; global allocator lives in `crates/honk-box`.
@@ -118,7 +114,7 @@ reload-bench = []
 reload-alloc-bench = ["reload-bench"]
 reload-bench-counters = ["reload-bench"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
-test-support = ["honk-dns/test-support"]
+test-support = ["honk-dns/test-support", "honk-ebpf-runtime/test-support"]
 
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test-support"] }
@@ -131,7 +127,9 @@ tempfile.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
+aya-obj.workspace = true
 honk-clash-api.workspace = true
+honk-ebpf-runtime = { workspace = true, features = ["test-support"] }
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true

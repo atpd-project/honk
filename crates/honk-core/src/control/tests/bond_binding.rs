@@ -416,6 +416,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 ebpf.clone(),
                 control.config_handle(),
                 control.command_sender(),
+                || ControlCommand::NetworkChanged,
                 degradations,
                 handoff,
             )));

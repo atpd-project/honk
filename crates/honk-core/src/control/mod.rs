@@ -39,7 +39,7 @@ use udp_ingress::{
     reserve_udp_slow_path, try_admit_udp_slow_path, udp_fast_path,
 };
 mod retirement_worker;
-pub mod routing_matcher;
+pub use honk_ebpf_runtime::routing_matcher;
 mod sockets;
 pub mod tcp_sniff;
 mod udp_dial;

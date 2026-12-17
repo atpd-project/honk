@@ -673,7 +673,99 @@ impl UpstreamPool {
 }
 
 impl UpstreamPool {
+    async fn query_group(
+        &self,
+        entry: &UpstreamEntry,
+        raw_query: &[u8],
+        depth: u8,
+    ) -> anyhow::Result<Vec<u8>> {
+        const MAX_GROUP_DEPTH: u8 = 4;
+        if depth >= MAX_GROUP_DEPTH {
+            anyhow::bail!("DNS group '{}' exceeded max recursion depth", entry.name);
+        }
+        let (strategy, raw_members) = match entry.raw_address.split_once(':') {
+            Some((s, m)) => (s.trim(), m),
+            None => ("fallback", entry.raw_address.as_str()),
+        };
+        let members: Vec<&str> = raw_members
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        if members.is_empty() {
+            anyhow::bail!("DNS group '{}' has no member servers", entry.name);
+        }
+        match strategy {
+            "parallel" => {
+                let mut futs: Vec<_> = members
+                    .into_iter()
+                    .map(|m| Box::pin(self.query_inner_depth(m, raw_query, depth + 1)))
+                    .collect();
+                let mut last_err = None;
+                std::future::poll_fn(|cx| {
+                    let mut i = 0;
+                    while i < futs.len() {
+                        match futs[i].as_mut().poll(cx) {
+                            std::task::Poll::Ready(Ok(resp)) => {
+                                return std::task::Poll::Ready(Ok(resp));
+                            }
+                            std::task::Poll::Ready(Err(err)) => {
+                                last_err = Some(err);
+                                futs.swap_remove(i);
+                            }
+                            std::task::Poll::Pending => i += 1,
+                        }
+                    }
+                    if futs.is_empty() {
+                        std::task::Poll::Ready(Err(last_err.take().unwrap_or_else(|| {
+                            anyhow::anyhow!("DNS group '{}' failed", entry.name)
+                        })))
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                })
+                .await
+            }
+            "round_robin" => {
+                let start = entry
+                    .group_cursor
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    % members.len();
+                let mut last_err = None;
+                for offset in 0..members.len() {
+                    let member = members[(start + offset) % members.len()];
+                    match Box::pin(self.query_inner_depth(member, raw_query, depth + 1)).await {
+                        Ok(resp) => return Ok(resp),
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                Err(last_err
+                    .unwrap_or_else(|| anyhow::anyhow!("DNS group '{}' failed", entry.name)))
+            }
+            _ => {
+                let mut last_err = None;
+                for member in members {
+                    match Box::pin(self.query_inner_depth(member, raw_query, depth + 1)).await {
+                        Ok(resp) => return Ok(resp),
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                Err(last_err
+                    .unwrap_or_else(|| anyhow::anyhow!("DNS group '{}' failed", entry.name)))
+            }
+        }
+    }
+
     async fn query_inner(&self, upstream_name: &str, raw_query: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.query_inner_depth(upstream_name, raw_query, 0).await
+    }
+
+    async fn query_inner_depth(
+        &self,
+        upstream_name: &str,
+        raw_query: &[u8],
+        depth: u8,
+    ) -> anyhow::Result<Vec<u8>> {
         debug!(
             "UpstreamPool::query called for '{}' ({} bytes)",
             upstream_name,
@@ -692,8 +784,43 @@ impl UpstreamPool {
         if entry.protocol == DnsProtocol::Tailscale {
             anyhow::bail!("upstream '{upstream_name}' needs honk built with the tailscale feature");
         }
-        if entry.protocol == DnsProtocol::Udp {
-            return self.query_datagram(entry, raw_query).await;
+        match entry.protocol {
+            DnsProtocol::Local => {
+                return crate::dns::transport::special::query_local(
+                    raw_query,
+                    self.dns_query_timeout,
+                )
+                .await;
+            }
+            DnsProtocol::Resolved => {
+                return crate::dns::transport::special::query_resolved(
+                    raw_query,
+                    self.dns_query_timeout,
+                )
+                .await;
+            }
+            DnsProtocol::Dhcp => {
+                return crate::dns::transport::special::query_dhcp(
+                    &entry.raw_address,
+                    raw_query,
+                    self.dns_query_timeout,
+                )
+                .await;
+            }
+            DnsProtocol::Mdns => {
+                return crate::dns::transport::special::query_mdns(
+                    raw_query,
+                    self.dns_query_timeout,
+                )
+                .await;
+            }
+            DnsProtocol::Group => {
+                return self.query_group(entry, raw_query, depth).await;
+            }
+            DnsProtocol::Udp => {
+                return self.query_datagram(entry, raw_query).await;
+            }
+            _ => {}
         }
 
         let (resolved, witness) = self.resolve_observed_addrs(entry).await;

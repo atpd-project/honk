@@ -149,6 +149,16 @@ pub enum DnsProtocol {
     Quic,
     /// Tailscale MagicDNS (`tailscale://<instance>`)
     Tailscale,
+    /// OS system resolver (`local`)
+    Local,
+    /// Linux `systemd-resolved` stub resolver (`resolved`)
+    Resolved,
+    /// System/interface DHCP-discovered DNS (`dhcp`)
+    Dhcp,
+    /// RFC 6762 Multicast DNS (`mdns`)
+    Mdns,
+    /// Multi-upstream DNS strategy group (`group`: fallback/parallel/round_robin)
+    Group,
 }
 
 /// Serde `default = "..."` helper for boolean fields that default to true.

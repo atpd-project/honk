@@ -224,11 +224,13 @@ mod entries {
     pub(super) struct UpstreamEntry {
         pub(super) name: String,
         pub(super) protocol: honk_config::types::DnsProtocol,
+        pub(super) raw_address: String,
         pub(super) endpoint: DnsEndpoint,
         pub(super) outbound: Option<String>,
         pub(super) transports: parking_lot::Mutex<TransportSlots>,
         pub(super) udp: parking_lot::Mutex<UdpState>,
         pub(super) udp_creation: [tokio::sync::Mutex<()>; 2],
+        pub(super) group_cursor: std::sync::atomic::AtomicUsize,
         addr_cache: UpstreamAddrCache,
     }
 
@@ -326,8 +328,16 @@ mod entries {
     ) -> anyhow::Result<HashMap<String, UpstreamEntry>> {
         let mut entries = HashMap::new();
         for upstream in upstreams {
+            let parse_addr = match upstream.protocol {
+                honk_config::types::DnsProtocol::Local
+                | honk_config::types::DnsProtocol::Resolved
+                | honk_config::types::DnsProtocol::Dhcp
+                | honk_config::types::DnsProtocol::Mdns
+                | honk_config::types::DnsProtocol::Group => "127.0.0.1:53",
+                _ => upstream.address.as_str(),
+            };
             let endpoint = DnsEndpoint::parse_with_resolver(
-                &upstream.address,
+                parse_addr,
                 upstream.protocol,
                 upstream.tls_server_name.as_deref(),
                 bootstrap_resolver,
@@ -346,11 +356,13 @@ mod entries {
                 UpstreamEntry {
                     name: upstream.name.clone(),
                     protocol: upstream.protocol,
+                    raw_address: upstream.address.clone(),
                     endpoint,
                     outbound: upstream.outbound.clone(),
                     transports: parking_lot::Mutex::default(),
                     udp: parking_lot::Mutex::new(UdpState::default()),
                     udp_creation: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+                    group_cursor: std::sync::atomic::AtomicUsize::new(0),
                     addr_cache: UpstreamAddrCache::default(),
                 },
             );

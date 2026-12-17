@@ -279,9 +279,9 @@ impl ConnectionTracker {
         }
     }
 
-    /// Enable tracking for the Clash API.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn enable(&self) {
+    /// Enable tracking for the Clash/Native API.
+    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    pub fn enable(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(API_CONSUMER, Ordering::AcqRel);
     }
@@ -294,8 +294,8 @@ impl ConnectionTracker {
     }
 
     /// Stop API-only tracking after its server terminates.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn disable_api(&self) {
+    #[cfg(any(feature = "clash-api", feature = "userspace", test))]
+    pub fn disable_api(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
         if previous & !API_CONSUMER == 0 {

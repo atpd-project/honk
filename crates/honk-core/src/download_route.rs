@@ -30,26 +30,26 @@ use crate::routing::{ConnectionInfo, Router};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
-pub(crate) struct Outbounds<'a> {
-    pub(crate) router: &'a RwLock<Router>,
-    pub(crate) config: &'a RwLock<std::sync::Arc<Config>>,
-    pub(crate) group_manager: &'a SharedGroupManager,
-    pub(crate) proxy_registry: &'a ProxyRegistry,
-    pub(crate) runtime_registry: &'a SharedRuntimeRegistry,
+pub struct Outbounds<'a> {
+    pub router: &'a RwLock<Router>,
+    pub config: &'a RwLock<std::sync::Arc<Config>>,
+    pub group_manager: &'a SharedGroupManager,
+    pub proxy_registry: &'a ProxyRegistry,
+    pub runtime_registry: &'a SharedRuntimeRegistry,
 }
 
 /// The owned handles behind [`Outbounds`], for a download that outlives one borrow.
 #[derive(Clone)]
-pub(crate) struct SharedOutbounds {
-    pub(crate) router: std::sync::Arc<RwLock<Router>>,
-    pub(crate) config: std::sync::Arc<RwLock<std::sync::Arc<Config>>>,
-    pub(crate) group_manager: SharedGroupManager,
-    pub(crate) proxy_registry: std::sync::Arc<ProxyRegistry>,
-    pub(crate) runtime_registry: SharedRuntimeRegistry,
+pub struct SharedOutbounds {
+    pub router: std::sync::Arc<RwLock<Router>>,
+    pub config: std::sync::Arc<RwLock<std::sync::Arc<Config>>>,
+    pub group_manager: SharedGroupManager,
+    pub proxy_registry: std::sync::Arc<ProxyRegistry>,
+    pub runtime_registry: SharedRuntimeRegistry,
 }
 
 impl SharedOutbounds {
-    pub(crate) fn outbounds(&self) -> Outbounds<'_> {
+    pub fn outbounds(&self) -> Outbounds<'_> {
         Outbounds {
             router: &self.router,
             config: &self.config,
@@ -64,12 +64,12 @@ impl SharedOutbounds {
 /// a group whose members a subscription has not delivered yet.
 #[derive(Debug, thiserror::Error)]
 #[error("outbound '{outbound}' has no available node")]
-pub(crate) struct NoUsableNode {
-    pub(crate) outbound: String,
+pub struct NoUsableNode {
+    pub outbound: String,
 }
 
 /// Where the download goes.
-pub(crate) enum Route {
+pub enum Route {
     Direct {
         feedback: Option<ScoreAttempt>,
     },
@@ -80,8 +80,8 @@ pub(crate) enum Route {
     },
 }
 
-pub(crate) struct DownloadProxy {
-    pub(crate) target: OwnedTarget,
+pub struct DownloadProxy {
+    pub target: OwnedTarget,
     generation: std::sync::Arc<OutboundRuntimeRegistry>,
     connect_timeout: Duration,
     health: Option<DownloadHealthRoute>,
@@ -95,7 +95,7 @@ struct DownloadHealthRoute {
 }
 
 /// A download's `download_detour` setting.
-pub(crate) enum Detour<'a> {
+pub enum Detour<'a> {
     /// Straight to the host, outside the routing rules.
     Direct,
     /// The routing rules decide.
@@ -106,7 +106,7 @@ pub(crate) enum Detour<'a> {
 
 impl<'a> Detour<'a> {
     /// `direct`, `routing` or empty for the rules, and any other name forces that outbound.
-    pub(crate) fn parse(setting: &'a str) -> Self {
+    pub fn parse(setting: &'a str) -> Self {
         match setting {
             "direct" => Self::Direct,
             "" | "routing" => Self::Routing,
@@ -116,22 +116,22 @@ impl<'a> Detour<'a> {
 }
 
 /// A route, and the group the detour or the routing rules chose, if any.
-pub(crate) struct Decision {
-    pub(crate) route: Route,
-    pub(crate) group: Option<String>,
+pub struct Decision {
+    pub route: Route,
+    pub group: Option<String>,
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
-    pub(crate) outbound_tag: String,
+    pub outbound_tag: String,
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
-    pub(crate) rule_desc: String,
+    pub rule_desc: String,
 }
 
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
-pub(crate) struct InboundRoutingContext<'a> {
-    pub(crate) inbound: &'a str,
-    pub(crate) inbound_type: &'a str,
-    pub(crate) auth_user: Option<&'a str>,
-    pub(crate) src_addr: SocketAddr,
-    pub(crate) protocol: &'static str,
+pub struct InboundRoutingContext<'a> {
+    pub inbound: &'a str,
+    pub inbound_type: &'a str,
+    pub auth_user: Option<&'a str>,
+    pub src_addr: SocketAddr,
+    pub protocol: &'static str,
 }
 
 fn parse_host_ip(host: &str) -> Option<IpAddr> {
@@ -147,7 +147,7 @@ impl Outbounds<'_> {
     /// names the detour's setting in the log, and `purpose` the download in errors.
     /// `strict_resolver`, when set, is the only resolver the host is looked up
     /// with, without the system fallback; unusable, it leaves the address unknown.
-    pub(crate) async fn decide(
+    pub async fn decide(
         &self,
         detour: Option<&str>,
         setting: &str,
@@ -169,7 +169,7 @@ impl Outbounds<'_> {
     }
 
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
-    pub(crate) async fn decide_inbound(
+    pub async fn decide_inbound(
         &self,
         inbound_ctx: InboundRoutingContext<'_>,
         target: (&str, u16),
@@ -380,11 +380,11 @@ impl Outbounds<'_> {
 }
 
 impl DownloadProxy {
-    pub(crate) fn admit_route_health(&self) -> Option<RouteHealthStamp> {
+    pub fn admit_route_health(&self) -> Option<RouteHealthStamp> {
         self.health.as_ref().map(|route| route.revision.admit())
     }
 
-    pub(crate) fn report_route_outcome(
+    pub fn report_route_outcome(
         &self,
         stamp: Option<RouteHealthStamp>,
         outcome: Result<(), &(dyn std::error::Error + 'static)>,
@@ -420,7 +420,7 @@ impl DownloadProxy {
     /// Prepares a tunnel through `target` to `host:port`. Tunnel handlers dial
     /// by domain, so the node's egress resolves it and local DNS poisoning
     /// does not matter; the address is only a fallback for handlers that need one.
-    pub(crate) fn tunnel<'a>(
+    pub fn tunnel<'a>(
         &self,
         registry: &'a ProxyRegistry,
         (host, port): (&str, u16),
@@ -468,7 +468,7 @@ impl DownloadProxy {
 /// A node's or a route's tunnel to one target. The disposable runtime a
 /// node's tunnel may own lives until [`Tunnel::close`], after the stream is
 /// done.
-pub(crate) struct Tunnel<'a> {
+pub struct Tunnel<'a> {
     generation: std::sync::Arc<OutboundRuntimeRegistry>,
     via: TunnelVia<'a>,
     connect_timeout: Duration,
@@ -489,7 +489,7 @@ enum TunnelVia<'a> {
 }
 
 impl Tunnel<'_> {
-    pub(crate) async fn dial(&self) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    pub async fn dial(&self) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
         let proxy = match &self.via {
             TunnelVia::Node { runtime, tcp, .. } => {
                 if self.generation.is_shutdown() {
@@ -523,7 +523,7 @@ impl Tunnel<'_> {
     }
 
     #[cfg(any(feature = "tailscale", feature = "server"))]
-    pub(crate) async fn dial_with_guard(
+    pub async fn dial_with_guard(
         mut self,
     ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<EphemeralRuntimeGuard>)> {
         let res = self.dial().await;
@@ -542,7 +542,7 @@ impl Tunnel<'_> {
         }
     }
 
-    pub(crate) async fn close(mut self) -> anyhow::Result<()> {
+    pub async fn close(mut self) -> anyhow::Result<()> {
         if let TunnelVia::Node {
             guard: Some(guard), ..
         } = &mut self.via
@@ -554,21 +554,21 @@ impl Tunnel<'_> {
 }
 
 /// One GET a download makes.
-pub(crate) struct Request<'a> {
-    pub(crate) url: &'a url::Url,
-    pub(crate) headers: &'a http::HeaderMap,
+pub struct Request<'a> {
+    pub url: &'a url::Url,
+    pub headers: &'a http::HeaderMap,
     /// Which answers' bodies are read, as in [`marked_http::read`].
-    pub(crate) wants_body: fn(http::StatusCode, &http::HeaderMap) -> bool,
-    pub(crate) deadline: Deadline,
-    pub(crate) max_bytes: usize,
+    pub wants_body: fn(http::StatusCode, &http::HeaderMap) -> bool,
+    pub deadline: Deadline,
+    pub max_bytes: usize,
     /// The only resolver a direct host name is resolved with; `None` uses the
     /// process bootstrap resolver and its system fallback.
-    pub(crate) bootstrap: Option<&'a str>,
+    pub bootstrap: Option<&'a str>,
 }
 
 /// The stage of a download the server answered with `status`: a 404 is told
 /// apart because it is what a removed file or an expired link gives.
-pub(crate) fn status_stage(status: http::StatusCode) -> &'static str {
+pub fn status_stage(status: http::StatusCode) -> &'static str {
     match status {
         http::StatusCode::NOT_FOUND => "http_not_found",
         _ => "http_status_rejected",
@@ -578,9 +578,9 @@ pub(crate) fn status_stage(status: http::StatusCode) -> &'static str {
 /// The outbound a download went through: the node that carried it, and the
 /// group that chose the node when one did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Via {
-    pub(crate) node: String,
-    pub(crate) group: Option<String>,
+pub struct Via {
+    pub node: String,
+    pub group: Option<String>,
 }
 
 impl std::fmt::Display for Via {
@@ -594,7 +594,7 @@ impl std::fmt::Display for Via {
 }
 
 /// Why a routed download failed.
-pub(crate) enum Failed {
+pub enum Failed {
     /// The detour names no outbound, or the chosen one has no usable node.
     Route(anyhow::Error),
     /// The stage that failed, and the outbound it went through; `None` before
@@ -616,7 +616,7 @@ impl Outbounds<'_> {
     /// deadline's `headers`. `original` is the first admitted Score business of
     /// a redirect chain; later hops of the chain continue it instead of
     /// starting new business.
-    pub(crate) async fn fetch(
+    pub async fn fetch(
         &self,
         detour: Detour<'_>,
         setting: &str,
@@ -750,7 +750,7 @@ impl Outbounds<'_> {
 /// refused when the selected node left its pool since the plan, so the route
 /// has no usable node. The first admitted business of a chain becomes its
 /// `original`.
-pub(crate) fn admit(
+pub fn admit(
     feedback: Option<&ScoreAttempt>,
     original: &mut Option<ScoreContinuation>,
     group: Option<&str>,
@@ -771,7 +771,7 @@ pub(crate) fn admit(
 }
 
 /// Score settlement for downloads carrying only the public failure stage.
-pub(crate) fn settlement(reply: &Result<Reply, &'static str>) -> ScoreOutcome {
+pub fn settlement(reply: &Result<Reply, &'static str>) -> ScoreOutcome {
     match reply {
         Ok(_) => ScoreOutcome::Success,
         Err(stage) => failed_settlement(stage),
@@ -787,7 +787,7 @@ fn failed_settlement(stage: &str) -> ScoreOutcome {
 
 /// Makes `request` straight to its host over the bypass mark, on the first
 /// resolved address that accepts the connection.
-pub(crate) async fn fetch_direct(request: &Request<'_>) -> Result<Reply, &'static str> {
+pub async fn fetch_direct(request: &Request<'_>) -> Result<Reply, &'static str> {
     let by = request.deadline.headers;
     let host = request
         .url

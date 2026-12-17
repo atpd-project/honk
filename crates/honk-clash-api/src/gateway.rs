@@ -9,7 +9,7 @@
 //! automatic dashboard download.
 
 pub mod doh;
-pub mod logs;
+pub use honk_core::clash_log as logs;
 mod score;
 pub mod ui;
 
@@ -73,19 +73,19 @@ impl Default for StreamSamplers {
     }
 }
 
-use crate::mode::{DatapathFlagsHandle, SharedModeState};
+use honk_core::mode::{DatapathFlagsHandle, SharedModeState};
 
 pub struct ClashState {
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
     /// Access only while holding `config`; reload publishes both under that lock.
-    pub diagnostics: crate::config_diagnostics::SharedDiagnostics,
-    pub stats: Arc<crate::stats::StatsManager>,
+    pub diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+    pub stats: Arc<honk_core::stats::StatsManager>,
     pub alive_set: Arc<AliveDialerSet>,
     /// Hot-swappable group manager cell; a config reload swaps the inner
     /// manager and this API sees the new groups on the next request.
     pub group_manager: SharedGroupManager,
-    pub cache_db: Option<Arc<crate::state::cache::CacheDb>>,
-    pub connection_tracker: Arc<crate::connection_tracker::ConnectionTracker>,
+    pub cache_db: Option<Arc<honk_core::state::cache::CacheDb>>,
+    pub connection_tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
     pub proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     /// Hot-swappable runtime generation cell; delay measurements resolve
     /// their node's runtime through it so session protocols probe over the
@@ -96,22 +96,50 @@ pub struct ClashState {
     pub mode_state: SharedModeState,
     /// Sole writer for mode/global persistence and datapath policy flags.
     pub datapath_flags: DatapathFlagsHandle,
-    pub control: Option<crate::control::ControlClient>,
+    pub control: Option<honk_core::control::ControlClient>,
     pub ui_download: Arc<tokio::sync::Mutex<Option<ui::UiDownloadTask>>>,
     /// Bearer secret from `experimental.clash_api.secret`; empty = no auth.
     pub secret: String,
     /// Shared connection pool (ready-pool hit/miss metrics in `/stats`).
-    pub connection_pool: Arc<crate::pool::ConnectionPool>,
+    pub connection_pool: Arc<honk_core::pool::ConnectionPool>,
     /// External UI directory (`experimental.clash_api.external_ui`).
     pub external_ui: String,
     /// Traffic router; the external-UI download routes its fetch through it
     /// like user traffic.
-    pub router: Arc<tokio::sync::RwLock<crate::routing::Router>>,
+    pub router: Arc<tokio::sync::RwLock<honk_core::routing::Router>>,
     /// Active-level handle for the Clash API tracing layer.
     pub log_handle: logs::ClashLogHandle,
-    pub dns_service: crate::dns::DnsService,
+    pub dns_service: honk_core::dns::DnsService,
     /// Shared lazy samplers for high-fanout websocket/HTTP streams.
     pub stream_samplers: Arc<StreamSamplers>,
+}
+
+/// Spawn the Clash HTTP/WebSocket server from the handles emitted by `honk-core`.
+pub fn spawn_from_launch(launch: honk_core::ClashApiLaunch) {
+    let stream_samplers = Arc::new(StreamSamplers::new());
+    let state = Arc::new(ClashState {
+        diagnostics: launch.diagnostics,
+        config: launch.config,
+        stats: launch.stats,
+        alive_set: launch.alive_set,
+        group_manager: launch.group_manager,
+        cache_db: launch.cache_db,
+        connection_tracker: launch.connection_tracker,
+        proxy_registry: launch.proxy_registry,
+        runtime_registry: launch.runtime_registry,
+        mode_state: launch.mode_state,
+        datapath_flags: launch.datapath_flags,
+        control: launch.control,
+        ui_download: launch.ui_download,
+        secret: launch.secret,
+        connection_pool: launch.connection_pool,
+        external_ui: launch.external_ui,
+        router: launch.router,
+        log_handle: launch.log_handle,
+        dns_service: launch.dns_service,
+        stream_samplers,
+    });
+    tokio::spawn(serve_when_ready(state, launch.listen, launch.ready_rx));
 }
 
 pub fn router(state: Arc<ClashState>) -> Router {
@@ -190,7 +218,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
 
 async fn bind_listener(
     listen: std::net::SocketAddr,
-    connection_tracker: &crate::connection_tracker::ConnectionTracker,
+    connection_tracker: &honk_core::connection_tracker::ConnectionTracker,
 ) -> Option<tokio::net::TcpListener> {
     match tokio::net::TcpListener::bind(listen).await {
         Ok(listener) => {
@@ -401,7 +429,7 @@ async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes) -> Respons
                 );
             };
             return match control
-                .mode(crate::control::client::ModeRequest::ClashMode(mode))
+                .mode(honk_core::control::client::ModeRequest::ClashMode(mode))
                 .await
             {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
@@ -674,13 +702,13 @@ async fn put_proxy(
                 );
             };
             return match control
-                .mode(crate::control::client::ModeRequest::ClashSelection(
+                .mode(honk_core::control::client::ModeRequest::ClashSelection(
                     body.name,
                 ))
                 .await
             {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(crate::control::client::ControlError::Unsupported) => {
+                Err(honk_core::control::client::ControlError::Unsupported) => {
                     error_response(StatusCode::BAD_REQUEST, "unknown proxy name")
                 }
                 Err(_) => error_response(
@@ -717,17 +745,17 @@ async fn put_proxy(
         );
     };
     match control
-        .select(crate::control::client::SelectionRequest::Name {
+        .select(honk_core::control::client::SelectionRequest::Name {
             group: group_name,
             member: body.name,
         })
         .await
     {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(crate::control::client::ControlError::NotFound) => {
+        Err(honk_core::control::client::ControlError::NotFound) => {
             error_response(StatusCode::NOT_FOUND, "group not found")
         }
-        Err(crate::control::client::ControlError::Unsupported) => {
+        Err(honk_core::control::client::ControlError::Unsupported) => {
             error_response(StatusCode::BAD_REQUEST, "selection is unsupported")
         }
         Err(_) => error_response(
@@ -968,7 +996,9 @@ async fn get_rules(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value> 
     Json(serde_json::json!({"rules": rules}))
 }
 
-fn udp_histogram_json(histogram: &crate::stats::UdpLatencyHistogramSnapshot) -> serde_json::Value {
+fn udp_histogram_json(
+    histogram: &honk_core::stats::UdpLatencyHistogramSnapshot,
+) -> serde_json::Value {
     // The source histogram is a fixed 64-element atomic array. Snapshot
     // serialization allocates only this response array; it does not create
     // labels or unbounded metric state on the packet path.
@@ -1043,7 +1073,7 @@ async fn get_outbound_stats(State(s): State<Arc<ClashState>>) -> Json<serde_json
     let pool = s.connection_pool.ready_metrics();
     let tcp = s.stats.tcp_snapshot();
     let udp = s.stats.udp_snapshot();
-    let dns = crate::stats::dns::dns_snapshot();
+    let dns = honk_core::stats::dns::dns_snapshot();
     let warm = s
         .stats
         .warm_snapshot(&s.runtime_registry.read().clone(), &s.connection_pool);
@@ -1230,7 +1260,7 @@ fn connection_addr_parts(raw: &str) -> (String, String) {
 }
 
 fn connections_json_tracker(
-    tracker: &crate::connection_tracker::ConnectionTracker,
+    tracker: &honk_core::connection_tracker::ConnectionTracker,
 ) -> serde_json::Value {
     let snapshots = tracker.snapshot();
     let connections: Vec<serde_json::Value> = snapshots
@@ -1347,7 +1377,7 @@ fn connection_sampler(
 
 fn subscribe_connection_sampler(
     samplers: &Arc<StreamSamplers>,
-    tracker: Arc<crate::connection_tracker::ConnectionTracker>,
+    tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
     interval: Duration,
 ) -> tokio::sync::broadcast::Receiver<Arc<Bytes>> {
     match samplers.connections.entry(interval) {
@@ -1380,7 +1410,7 @@ impl Drop for ConnectionSamplerTaskGuard {
 
 fn spawn_connection_sampler(
     samplers: Weak<StreamSamplers>,
-    tracker: Arc<crate::connection_tracker::ConnectionTracker>,
+    tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
     interval: Duration,
     tx: tokio::sync::broadcast::Sender<Arc<Bytes>>,
 ) {
@@ -1429,10 +1459,10 @@ async fn delete_connections(State(s): State<Arc<ClashState>>) -> StatusCode {
 
 async fn delete_connection(State(s): State<Arc<ClashState>>, Path(id): Path<String>) -> StatusCode {
     match s.connection_tracker.close_id(&id).await {
-        crate::connection_tracker::CloseOutcome::Closed
-        | crate::connection_tracker::CloseOutcome::Gone => StatusCode::NO_CONTENT,
-        crate::connection_tracker::CloseOutcome::NotClosable => StatusCode::CONFLICT,
-        crate::connection_tracker::CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
+        honk_core::connection_tracker::CloseOutcome::Closed
+        | honk_core::connection_tracker::CloseOutcome::Gone => StatusCode::NO_CONTENT,
+        honk_core::connection_tracker::CloseOutcome::NotClosable => StatusCode::CONFLICT,
+        honk_core::connection_tracker::CloseOutcome::Failed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -1440,7 +1470,7 @@ async fn traffic_totals(s: &ClashState) -> (u64, u64) {
     traffic_totals_stats(&s.stats)
 }
 
-fn traffic_totals_stats(stats: &crate::stats::StatsManager) -> (u64, u64) {
+fn traffic_totals_stats(stats: &honk_core::stats::StatsManager) -> (u64, u64) {
     stats.snapshot().values().fold((0, 0), |(up, down), value| {
         (up + value.tx_bytes, down + value.rx_bytes)
     })
@@ -1714,10 +1744,10 @@ async fn get_dns_query(
         },
     };
 
-    let query = crate::dns::forwarder::build_dns_query(&name, qtype);
+    let query = honk_core::dns::forwarder::build_dns_query(&name, qtype);
     let result = s
         .dns_service
-        .resolve(&query, crate::dns::query::IngressProfile::Api)
+        .resolve(&query, honk_core::dns::query::IngressProfile::Api)
         .await;
     match result {
         Ok(resp) => Json(doh::response_json(&name, qtype, &resp)).into_response(),
@@ -1818,7 +1848,7 @@ mod sampler_tests {
     #[tokio::test]
     async fn failed_bind_leaves_connection_tracking_disabled() {
         let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let tracker = crate::connection_tracker::ConnectionTracker::new();
+        let tracker = honk_core::connection_tracker::ConnectionTracker::new();
 
         assert!(
             bind_listener(occupied.local_addr().unwrap(), &tracker)
@@ -1856,7 +1886,7 @@ mod sampler_tests {
     async fn concurrent_subscribers_share_one_sampler_and_idle_task_is_reclaimed() {
         const SUBSCRIBERS: usize = 16;
         let samplers = Arc::new(StreamSamplers::new());
-        let tracker = Arc::new(crate::connection_tracker::ConnectionTracker::new());
+        let tracker = Arc::new(honk_core::connection_tracker::ConnectionTracker::new());
         let barrier = Arc::new(tokio::sync::Barrier::new(SUBSCRIBERS));
         let interval = Duration::from_millis(10);
         let mut tasks = Vec::with_capacity(SUBSCRIBERS);
@@ -1899,7 +1929,7 @@ mod sampler_tests {
     #[tokio::test]
     async fn reconnect_after_reclamation_uses_a_new_live_channel() {
         let samplers = Arc::new(StreamSamplers::new());
-        let tracker = Arc::new(crate::connection_tracker::ConnectionTracker::new());
+        let tracker = Arc::new(honk_core::connection_tracker::ConnectionTracker::new());
         let interval = Duration::from_millis(10);
         let mut first = subscribe_connection_sampler(&samplers, Arc::clone(&tracker), interval);
         let old_tx = samplers.connections.get(&interval).unwrap().clone();

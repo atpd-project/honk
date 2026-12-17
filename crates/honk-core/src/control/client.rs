@@ -16,7 +16,7 @@ pub struct ControlClient {
 
 #[cfg(feature = "native-api")]
 #[derive(Debug)]
-pub(crate) enum ModeRequest {
+pub enum ModeRequest {
     ClashMode(String),
     #[cfg(feature = "clash-api")]
     ClashSelection(String),
@@ -24,7 +24,7 @@ pub(crate) enum ModeRequest {
 
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
 #[derive(Debug)]
-pub(crate) enum SelectionRequest {
+pub enum SelectionRequest {
     #[cfg(feature = "clash-api")]
     Name { group: String, member: String },
     #[cfg(feature = "native-api")]
@@ -42,23 +42,23 @@ pub(crate) enum SelectionRequest {
 
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
 #[derive(Debug)]
-pub(crate) struct SelectionResult {
+pub struct SelectionResult {
     #[cfg(feature = "native-api")]
-    pub(crate) revision: u64,
+    pub revision: u64,
     #[cfg(feature = "native-api")]
-    pub(crate) interrupted: bool,
+    pub interrupted: bool,
     /// The group is automatic, so the choice is a runtime pin.
     #[cfg(feature = "native-api")]
-    pub(crate) overridden: bool,
+    pub overridden: bool,
     /// A cleared group's selections, read under the same reload lock as the
     /// clear so they match `revision`.
     #[cfg(feature = "native-api")]
-    pub(crate) selection: Option<serde_json::Value>,
+    pub selection: Option<serde_json::Value>,
 }
 
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
 #[derive(Clone, Copy, Debug, thiserror::Error)]
-pub(crate) enum ControlError {
+pub enum ControlError {
     #[error("resource not found")]
     NotFound,
     #[error("selection is unsupported")]
@@ -83,10 +83,7 @@ impl ControlClient {
     }
 
     #[cfg(any(feature = "native-api", feature = "clash-api"))]
-    pub(crate) async fn select(
-        &self,
-        request: SelectionRequest,
-    ) -> Result<SelectionResult, ControlError> {
+    pub async fn select(&self, request: SelectionRequest) -> Result<SelectionResult, ControlError> {
         let (reply, response) = oneshot::channel();
         self.sender
             .try_send(super::ControlCommand::SetSelector { request, reply })
@@ -95,10 +92,7 @@ impl ControlClient {
     }
 
     #[cfg(feature = "native-api")]
-    pub(crate) async fn mode(
-        &self,
-        request: ModeRequest,
-    ) -> Result<crate::mode::ModeState, ControlError> {
+    pub async fn mode(&self, request: ModeRequest) -> Result<crate::mode::ModeState, ControlError> {
         let (reply, response) = oneshot::channel();
         self.sender
             .try_send(super::ControlCommand::SetRuntimeMode { request, reply })

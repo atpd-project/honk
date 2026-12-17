@@ -33,8 +33,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, info};
 
-use crate::download_route::{Outbounds, Route as UiRoute};
-use crate::routing::Router;
+use honk_core::download_route::{Outbounds, Route as UiRoute};
+use honk_core::routing::Router;
 
 /// Default dashboard archive (zashboard release `dist.zip`, latest).
 pub const DEFAULT_UI_DOWNLOAD_URL: &str =
@@ -75,7 +75,7 @@ pub struct UiDownloadContext {
     pub runtime_registry: SharedRuntimeRegistry,
 }
 
-pub use crate::control::ui_download::UiDownloadTask;
+pub use honk_core::control::ui_download::UiDownloadTask;
 
 impl UiDownloadContext {
     fn outbounds(&self) -> Outbounds<'_> {
@@ -301,7 +301,7 @@ async fn fetch_direct(
         biased;
         _ = download_stopped(stop) => Ok(ProxiedFetch::Stopped),
         result = tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
-        let prepared = crate::marked_http::Client::new()?
+        let prepared = honk_core::marked_http::Client::new()?
             .prepare(
                 &url::Url::parse(url)?,
                 &http::HeaderMap::new(),
@@ -311,7 +311,7 @@ async fn fetch_direct(
         if let Some(reporter) = &reporter {
             reporter.setup_succeeded();
         }
-        let response = crate::marked_http::send(prepared).await?;
+        let response = honk_core::marked_http::send(prepared).await?;
         receive(response, url, archive, &reporter).await
         }) => result
             .map_err(|_| timed_out())
@@ -345,7 +345,7 @@ enum UiResponseFailure {
 /// One proxied GET of `url` through `node`'s tunnel to `host:port`.
 async fn fetch_proxied(
     registry: &ProxyRegistry,
-    proxy: &crate::download_route::DownloadProxy,
+    proxy: &honk_core::download_route::DownloadProxy,
     feedback: Option<ScoreAttempt>,
     (url, host, port): (&url::Url, &str, u16),
     archive: &mut ArchiveFile,
@@ -375,7 +375,7 @@ async fn fetch_proxied(
             })?;
             tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
                 let by = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
-                proxied_get(&crate::marked_http::Client::new()?, stream, url, archive, &reporter, by)
+                proxied_get(&honk_core::marked_http::Client::new()?, stream, url, archive, &reporter, by)
                     .await
             })
             .await
@@ -413,7 +413,7 @@ async fn fetch_proxied(
 
 /// The GET over the tunnel's stream, answered like the direct one.
 async fn proxied_get(
-    client: &crate::marked_http::Client,
+    client: &honk_core::marked_http::Client,
     stream: Box<dyn AsyncReadWrite>,
     url: &url::Url,
     archive: &mut ArchiveFile,
@@ -426,7 +426,7 @@ async fn proxied_get(
     if let Some(reporter) = reporter {
         reporter.setup_succeeded();
     }
-    let response = crate::marked_http::send(prepared).await?;
+    let response = honk_core::marked_http::send(prepared).await?;
     receive(response, url.as_str(), archive, reporter).await
 }
 
@@ -440,7 +440,7 @@ fn timed_out() -> anyhow::Error {
 
 /// A redirect's Location, a failure, or the body streamed into `archive`.
 async fn receive(
-    mut response: crate::marked_http::Response,
+    mut response: honk_core::marked_http::Response,
     url: &str,
     archive: &mut ArchiveFile,
     reporter: &Option<ScoreReporter>,
@@ -449,7 +449,7 @@ async fn receive(
         reporter.first_response();
         reporter.tx(url.len() as u64);
     }
-    if crate::marked_http::followed_redirect(response.status()) {
+    if honk_core::marked_http::followed_redirect(response.status()) {
         let location = response
             .headers()
             .get(http::header::LOCATION)
@@ -679,6 +679,73 @@ fn remove_all_in_directory(directory: &Path) {
 
 #[cfg(test)]
 mod tests {
+    mod socks5_test_support {
+        pub struct Socks5Relay {
+            pub addr: std::net::SocketAddr,
+            pub requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
+        }
+
+        pub async fn socks5_relay() -> Socks5Relay {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests: std::sync::Arc<parking_lot::Mutex<Vec<_>>> = std::sync::Arc::default();
+            let log = std::sync::Arc::clone(&requests);
+            tokio::spawn(async move {
+                loop {
+                    let (mut client, _) = listener.accept().await.unwrap();
+                    let log = std::sync::Arc::clone(&log);
+                    tokio::spawn(async move {
+                        let mut greeting = [0u8; 2];
+                        client.read_exact(&mut greeting).await.unwrap();
+                        let mut methods = vec![0u8; greeting[1] as usize];
+                        client.read_exact(&mut methods).await.unwrap();
+                        client.write_all(&[5, 0]).await.unwrap();
+                        let mut request = [0u8; 10];
+                        client.read_exact(&mut request).await.unwrap();
+                        assert_eq!(request[..4], [5, 1, 0, 1], "IPv4 CONNECT");
+                        let target = std::net::SocketAddr::from((
+                            [request[4], request[5], request[6], request[7]],
+                            u16::from_be_bytes([request[8], request[9]]),
+                        ));
+                        log.lock().push(target);
+                        let mut upstream = tokio::net::TcpStream::connect(target).await.unwrap();
+                        client
+                            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                            .await
+                            .unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    });
+                }
+            });
+            Socks5Relay { addr, requests }
+        }
+
+        pub fn socks5_chain(
+            front: &Socks5Relay,
+            land: &Socks5Relay,
+        ) -> [honk_config::node::Node; 3] {
+            use honk_config::node::{Node, OutboundConfig};
+
+            let socks5 = |name: &str, relay: &Socks5Relay| {
+                let mut node = Node {
+                    name: name.into(),
+                    address: relay.addr.to_string(),
+                    port: relay.addr.port(),
+                    outbound: OutboundConfig::Socks5(Default::default()),
+                    ..Default::default()
+                };
+                node.id = node.derive_id();
+                node
+            };
+            let front = socks5("front", front);
+            let land = socks5("land", land);
+            let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
+            [via, front, land]
+        }
+    }
+
     use super::*;
     use honk_config::group::{Group, GroupPolicy};
     use honk_config::node::Node;
@@ -1288,7 +1355,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_selected_before_retirement_cannot_dial_the_successor() {
-        use crate::test_support::{socks5_chain, socks5_relay};
+        use self::socks5_test_support::{socks5_chain, socks5_relay};
         use honk_outbound::runtime::OutboundRuntimeRegistry;
 
         let front = socks5_relay().await;
@@ -1354,7 +1421,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_valid_routed_ui_reply_can_restore_health_before_zip_validation() {
-        use crate::test_support::{socks5_chain, socks5_relay};
+        use self::socks5_test_support::{socks5_chain, socks5_relay};
         use honk_outbound::alive::AliveDialerSet;
         use honk_outbound::group::SelectorNetworks;
         use honk_outbound::runtime::OutboundRuntimeRegistry;

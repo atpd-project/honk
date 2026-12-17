@@ -4,14 +4,14 @@
 //! (no eBPF involved) and exercises auth, proxies, mode persistence,
 //! connections, delay, and cache-flush endpoints over HTTP.
 
-#![cfg(feature = "clash-api")]
+#![cfg(unix)]
 
+use honk_clash_api::gateway::{self as clash_api, ClashState};
 use honk_config::Config;
 use honk_config::dns::{DnsConfig, DnsRouting};
 use honk_config::group::GroupPolicy;
 use honk_config::node::{Group, Node};
 use honk_config::types::NodeProtocol;
-use honk_core::clash_api::{self, ClashState};
 use honk_core::connection_tracker::ConnectionEntry;
 use honk_core::dns::cache::DnsCache;
 use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};

@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod snapshot;
-pub(crate) use snapshot::DnsStatsSnapshot;
+pub use snapshot::DnsStatsSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DnsStatEvent {
@@ -162,7 +162,7 @@ pub(crate) fn record_dns_event(event: DnsStatEvent) {
         reason = "DNS statistics are exposed only with the Clash API"
     )
 )]
-pub(crate) fn dns_snapshot() -> DnsStatsSnapshot {
+pub fn dns_snapshot() -> DnsStatsSnapshot {
     DNS_STATS.snapshot()
 }
 

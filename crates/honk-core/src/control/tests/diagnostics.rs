@@ -611,8 +611,8 @@ async fn c14_empty_refresh_has_no_body_snapshot() {
 }
 
 #[cfg(feature = "clash-api")]
-fn clash_state_for(cp: &ControlPlane) -> Arc<crate::clash_api::ClashState> {
-    Arc::new(crate::clash_api::ClashState {
+fn clash_state_for(cp: &ControlPlane) -> Arc<honk_clash_api::gateway::ClashState> {
+    Arc::new(honk_clash_api::gateway::ClashState {
         config: cp.config_handle(),
         diagnostics: cp.diagnostics_handle(),
         stats: cp.stats_handle(),
@@ -630,9 +630,9 @@ fn clash_state_for(cp: &ControlPlane) -> Arc<crate::clash_api::ClashState> {
         connection_pool: cp.connection_pool(),
         external_ui: String::new(),
         router: cp.traffic_router(),
-        log_handle: crate::clash_api::logs::layer::<tracing_subscriber::Registry>().1,
+        log_handle: honk_clash_api::gateway::logs::layer::<tracing_subscriber::Registry>().1,
         dns_service: cp.dns_service(),
-        stream_samplers: Arc::new(crate::clash_api::StreamSamplers::new()),
+        stream_samplers: Arc::new(honk_clash_api::gateway::StreamSamplers::new()),
     })
 }
 
@@ -658,7 +658,7 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
     let request_pending = Arc::new(AtomicBool::new(false));
     let polled = request_polled.clone();
     let pending = request_pending.clone();
-    let app = crate::clash_api::router(state).layer(axum::middleware::from_fn(
+    let app = honk_clash_api::gateway::router(state).layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let polled = polled.clone();
             let pending = pending.clone();
@@ -725,7 +725,7 @@ async fn clash_api_serve_when_ready_waits_for_signal_before_binding() {
     let tracker = cp.connection_tracker();
     let rx = cp.subscribe_clash_api_ready();
 
-    let server = tokio::spawn(crate::clash_api::serve_when_ready(state, addr, rx));
+    let server = tokio::spawn(honk_clash_api::gateway::serve_when_ready(state, addr, rx));
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(
         tokio::net::TcpStream::connect(addr).await.is_err(),
@@ -763,7 +763,7 @@ async fn clash_api_serve_when_ready_exits_without_binding_when_dropped() {
     let rx = cp.subscribe_clash_api_ready();
     drop(cp.clash_api_ready.take());
 
-    crate::clash_api::serve_when_ready(state, addr, rx).await;
+    honk_clash_api::gateway::serve_when_ready(state, addr, rx).await;
     assert!(tokio::net::TcpStream::connect(addr).await.is_err());
     assert!(!tracker.is_enabled());
 }

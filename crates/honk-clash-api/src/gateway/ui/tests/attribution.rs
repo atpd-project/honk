@@ -1,7 +1,7 @@
 use super::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-fn download_tls() -> (crate::marked_http::Client, tokio_rustls::TlsAcceptor) {
+fn download_tls() -> (honk_core::marked_http::Client, tokio_rustls::TlsAcceptor) {
     use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = rustls::pki_types::CertificateDer::from(cert.cert);
@@ -23,7 +23,7 @@ fn download_tls() -> (crate::marked_http::Client, tokio_rustls::TlsAcceptor) {
         )
         .unwrap();
     (
-        crate::marked_http::Client::with_tls(client.build()),
+        honk_core::marked_http::Client::with_tls(client.build()),
         tokio_rustls::TlsAcceptor::from(Arc::new(server)),
     )
 }
@@ -77,7 +77,7 @@ impl AsyncWrite for FailedCarrier {
 #[tokio::test(start_paused = true)]
 async fn completed_setup_header_stall_is_target_scoped_but_carrier_loss_is_node_scoped() {
     let (tls, acceptor) = download_tls();
-    let plain = crate::marked_http::Client::plain();
+    let plain = honk_core::marked_http::Client::plain();
     for (https, carrier) in [(false, false), (true, false), (true, true)] {
         let nodes = [("primary", 1080), ("spare", 1081)].map(|(name, port)| {
             Node::from_share_link(&format!("socks5://127.0.0.1:{port}#{name}")).unwrap()

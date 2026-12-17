@@ -21,12 +21,12 @@ use crate::proxy::AsyncReadWrite;
 type Stream = Box<dyn AsyncReadWrite>;
 
 /// An answer whose body owns the connection it arrives on.
-pub(crate) type Response = http::Response<ResponseBody>;
+pub type Response = http::Response<ResponseBody>;
 
 /// A download failure, with its stable output stage and original cause.
 /// Resolve an optional named `http_clients[]` entry or fall back to the default client spec.
 #[allow(dead_code)]
-pub(crate) fn resolve_client_spec<'a>(
+pub fn resolve_client_spec<'a>(
     manager: &'a honk_adapter::HttpClientManager,
     tag: Option<&str>,
 ) -> Option<&'a honk_adapter::HttpClientSpec> {
@@ -38,7 +38,7 @@ pub(crate) fn resolve_client_spec<'a>(
 
 /// Derive a bounded HTTP request timeout from an [`honk_adapter::HttpClientSpec`].
 #[allow(dead_code)]
-pub(crate) fn timeout_for_spec(
+pub fn timeout_for_spec(
     spec: &honk_adapter::HttpClientSpec,
     default_timeout: Duration,
 ) -> Duration {
@@ -50,14 +50,14 @@ pub(crate) fn timeout_for_spec(
 
 #[derive(Debug, thiserror::Error)]
 #[error("{stage}")]
-pub(crate) struct Error {
-    pub(crate) stage: &'static str,
+pub struct Error {
+    pub stage: &'static str,
     #[source]
-    pub(crate) source: Option<anyhow::Error>,
+    pub source: Option<anyhow::Error>,
 }
 
 impl Error {
-    pub(crate) fn caused(stage: &'static str, source: impl Into<anyhow::Error>) -> Self {
+    pub fn caused(stage: &'static str, source: impl Into<anyhow::Error>) -> Self {
         Self {
             stage,
             source: Some(source.into()),
@@ -82,7 +82,7 @@ impl From<&'static str> for Error {
 }
 
 /// The existing GET inputs after its connection and any TLS are ready.
-pub(crate) struct Prepared<'a> {
+pub struct Prepared<'a> {
     stream: Stream,
     url: std::borrow::Cow<'a, url::Url>,
     target: http::Uri,
@@ -105,14 +105,14 @@ impl Drop for Driver {
     }
 }
 
-pub(crate) struct ResponseBody {
+pub struct ResponseBody {
     body: Incoming,
     driver: Driver,
 }
 
 impl ResponseBody {
     /// The next data of the body; `None` at its end.
-    pub(crate) async fn chunk(&mut self) -> hyper::Result<Option<bytes::Bytes>> {
+    pub async fn chunk(&mut self) -> hyper::Result<Option<bytes::Bytes>> {
         while let Some(frame) =
             std::future::poll_fn(|cx| Pin::new(&mut self.body).poll_frame(cx)).await
         {
@@ -125,7 +125,7 @@ impl ResponseBody {
 }
 
 /// reqwest has no socket-mark hook; keep Hyper's framing on our marked dialer.
-pub(crate) struct Client {
+pub struct Client {
     /// `None` only for [`Client::plain`], which never dials `https`.
     tls: Option<SslConnector>,
 }
@@ -133,7 +133,7 @@ pub(crate) struct Client {
 impl Client {
     /// Fallible where `reqwest::Client::new` panics: a TLS setup failure must
     /// fail the download, not the task running it.
-    pub(crate) fn new() -> anyhow::Result<Self> {
+    pub fn new() -> anyhow::Result<Self> {
         let mut builder = SslConnector::builder(SslMethod::tls())?;
         builder.set_alpn_protos(b"\x08http/1.1")?;
         #[cfg(target_os = "android")]
@@ -157,12 +157,12 @@ impl Client {
     }
 
     /// A client for `http` only: no TLS config, so no system CA store.
-    pub(crate) fn plain() -> Self {
+    pub fn plain() -> Self {
         Self { tls: None }
     }
 
     #[cfg(all(test, feature = "clash-api"))]
-    pub(crate) fn with_tls(connector: SslConnector) -> Self {
+    pub fn with_tls(connector: SslConnector) -> Self {
         Self {
             tls: Some(connector),
         }
@@ -209,7 +209,7 @@ impl Client {
     }
 
     /// Execute one GET; the caller owns redirects and the whole-body deadline.
-    pub(crate) async fn get(
+    pub async fn get(
         &self,
         url: &url::Url,
         headers: &http::HeaderMap,
@@ -221,7 +221,7 @@ impl Client {
     }
 
     /// Prepare the direct GET, including environment proxy CONNECT and TLS.
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         &self,
         url: &url::Url,
         headers: &http::HeaderMap,
@@ -290,7 +290,7 @@ impl Client {
     }
 
     /// Prepare a GET over the caller's stream, with TLS complete by `by`.
-    pub(crate) async fn prepare_over<'a>(
+    pub async fn prepare_over<'a>(
         &self,
         stream: Stream,
         url: &'a url::Url,
@@ -319,7 +319,7 @@ impl Client {
 }
 
 /// Send the prepared GET; only the actual response completes this future.
-pub(crate) async fn send(prepared: Prepared<'_>) -> Result<Response, Error> {
+pub async fn send(prepared: Prepared<'_>) -> Result<Response, Error> {
     send_inner(prepared)
         .await
         .map_err(|error| Error::caused("http_failed", error))
@@ -364,13 +364,13 @@ async fn send_inner(prepared: Prepared<'_>) -> anyhow::Result<Response> {
 }
 
 /// The answer to one GET. `body` is empty unless the caller wanted it.
-pub(crate) struct Reply {
-    pub(crate) status: http::StatusCode,
+pub struct Reply {
+    pub status: http::StatusCode,
     /// Unchecked, so a caller that follows it can reject one that is not text.
-    pub(crate) location: Option<http::HeaderValue>,
-    pub(crate) etag: Option<http::HeaderValue>,
-    pub(crate) subscription_userinfo: Option<http::HeaderValue>,
-    pub(crate) body: Arc<[u8]>,
+    pub location: Option<http::HeaderValue>,
+    pub etag: Option<http::HeaderValue>,
+    pub subscription_userinfo: Option<http::HeaderValue>,
+    pub body: Arc<[u8]>,
 }
 
 /// When a GET gives up. The answer's headers have to arrive by `headers`.
@@ -378,9 +378,9 @@ pub(crate) struct Reply {
 /// `idle: Some((pause, end))` it may run until `end`, as long as no wait for
 /// more of it lasts `pause`.
 #[derive(Clone, Copy)]
-pub(crate) struct Deadline {
-    pub(crate) headers: Instant,
-    pub(crate) idle: Option<(Duration, Instant)>,
+pub struct Deadline {
+    pub headers: Instant,
+    pub idle: Option<(Duration, Instant)>,
 }
 
 impl From<Instant> for Deadline {
@@ -396,7 +396,7 @@ impl From<Instant> for Deadline {
 /// headers, so an unwanted answer is neither waited for nor size checked.
 /// The connection is closed before this returns. Errors name the stage that
 /// failed.
-pub(crate) async fn read(
+pub async fn read(
     response: Response,
     wants_body: fn(http::StatusCode, &http::HeaderMap) -> bool,
     deadline: Deadline,
@@ -484,15 +484,12 @@ pub(crate) async fn read(
 
 /// The redirect statuses a caller follows when they carry a Location. Every
 /// request here is a bodiless GET, so 303 and 301/302 need no method change.
-pub(crate) fn followed_redirect(status: http::StatusCode) -> bool {
+pub fn followed_redirect(status: http::StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
 
 /// Move initial URL credentials into headers before a caller follows redirects.
-pub(crate) fn normalize_url(
-    url: &mut url::Url,
-    headers: &mut http::HeaderMap,
-) -> anyhow::Result<()> {
+pub fn normalize_url(url: &mut url::Url, headers: &mut http::HeaderMap) -> anyhow::Result<()> {
     if (!url.username().is_empty() || url.password().is_some())
         && !headers.contains_key(AUTHORIZATION)
     {

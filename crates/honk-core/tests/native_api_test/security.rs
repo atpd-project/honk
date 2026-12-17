@@ -473,7 +473,7 @@ async fn preflight_uses_route_methods_but_never_grants_authorization() {
 #[cfg(feature = "clash-api")]
 #[tokio::test]
 async fn native_and_clash_tokens_do_not_cross_authorize() {
-    use honk_core::clash_api::{self, ClashState};
+    use honk_clash_api::gateway::{self as clash_api, ClashState};
     use honk_core::mode::ModeState;
 
     let mut app = TestApp::new(|config| {

@@ -3,7 +3,7 @@
 mod bootstrap;
 pub(crate) use bootstrap::PreparedControlPlane;
 mod cache;
-pub(crate) mod client;
+pub mod client;
 mod connection;
 pub mod dns_control;
 mod dns_listener;
@@ -457,7 +457,7 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "clash-api")]
-    pub(crate) fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
+    pub fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.clash_api_ready = Some(tx);
         rx

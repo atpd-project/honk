@@ -1,10 +1,10 @@
 use super::{canonical_socks5, control_plane};
-use crate::clash_api::{self, ClashState};
 use crate::control::ControlPlane;
 use crate::control::tests::support::changed_routing_config;
 use crate::ebpf::RoutingPushPhase;
 use crate::mode::ModeState;
 use crate::test_support::{Socks5Relay, socks5_chain, socks5_relay};
+use honk_clash_api::gateway::{self as clash_api, ClashState};
 use honk_config::{
     Config,
     group::GroupPolicy,

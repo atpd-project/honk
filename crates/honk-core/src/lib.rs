@@ -19,7 +19,7 @@ mod audit;
 mod audit_feature_tests;
 pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
-pub use experimental::clash_api;
+pub mod clash_log;
 pub mod config_diagnostics;
 #[cfg(unix)]
 pub(crate) mod configuration;
@@ -32,7 +32,7 @@ pub mod daens;
 pub(crate) mod degradations;
 pub(crate) mod digest;
 pub mod dns;
-pub(crate) mod download_route;
+pub mod download_route;
 #[cfg(unix)]
 pub mod ebpf;
 pub mod experimental;
@@ -57,7 +57,7 @@ pub(crate) mod logging {
     pub(crate) use warn_on_entry;
     pub(crate) use warn_throttled;
 }
-pub(crate) mod marked_http;
+pub mod marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]

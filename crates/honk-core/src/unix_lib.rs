@@ -442,7 +442,51 @@ async fn prepare_control_plane_inputs(
     .map_err(|error| anyhow::anyhow!("control-plane preparation blocking task panicked: {error}"))?
 }
 
+/// Runtime handles passed from `honk-core` into the external `honk-clash-api`
+/// crate so `honk-core` stays free of Clash HTTP/WebSocket server dependencies.
+#[cfg(feature = "clash-api")]
+pub struct ClashApiLaunch {
+    pub listen: std::net::SocketAddr,
+    pub ready_rx: tokio::sync::oneshot::Receiver<()>,
+    pub diagnostics: config_diagnostics::SharedDiagnostics,
+    pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
+    pub stats: Arc<stats::StatsManager>,
+    pub alive_set: Arc<outbound::AliveDialerSet>,
+    pub group_manager: group::SharedGroupManager,
+    pub cache_db: Option<Arc<state::cache::CacheDb>>,
+    pub connection_tracker: Arc<connection_tracker::ConnectionTracker>,
+    pub proxy_registry: Arc<proxy::ProxyRegistry>,
+    pub runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
+    pub mode_state: mode::SharedModeState,
+    pub datapath_flags: mode::DatapathFlagsHandle,
+    pub control: Option<control::ControlClient>,
+    pub ui_download: Arc<tokio::sync::Mutex<Option<control::ui_download::UiDownloadTask>>>,
+    pub secret: String,
+    pub connection_pool: Arc<pool::ConnectionPool>,
+    pub external_ui: String,
+    pub router: Arc<tokio::sync::RwLock<routing::Router>>,
+    pub log_handle: clash_log::ClashLogHandle,
+    pub dns_service: dns::DnsService,
+}
+
+#[cfg(feature = "clash-api")]
+pub type ClashApiLauncher = Box<dyn FnOnce(ClashApiLaunch) + Send>;
+
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(feature = "clash-api")]
+    {
+        run_with_clash_api(cli, None).await
+    }
+    #[cfg(not(feature = "clash-api"))]
+    {
+        run_with_clash_api(cli).await
+    }
+}
+
+pub async fn run_with_clash_api(
+    cli: Cli,
+    #[cfg(feature = "clash-api")] clash_api_launcher: Option<ClashApiLauncher>,
+) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
     #[cfg(feature = "native-api")]
@@ -593,7 +637,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     // Console, optional file, and Clash API output use independent layers.
     // With no `/logs` subscription, the API layer contributes no callsite interest.
     #[cfg(feature = "clash-api")]
-    let (clash_log_layer, clash_log_handle) = clash_api::logs::layer();
+    let (clash_log_layer, clash_log_handle) = clash_log::layer();
     #[cfg(feature = "native-api")]
     let (native_log_layer, native_log_binding) = native_api::logs::tracing_layer();
 
@@ -1319,34 +1363,35 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         };
         match listen_str.parse::<std::net::SocketAddr>() {
             Ok(listen) => {
-                let stream_samplers = std::sync::Arc::new(clash_api::StreamSamplers::new());
-                let connection_tracker = control_plane.connection_tracker();
-                let state = std::sync::Arc::new(clash_api::ClashState {
-                    diagnostics: control_plane.diagnostics_handle(),
-                    config: control_plane.config_handle(),
-                    stats: control_plane.stats_handle(),
-                    alive_set: control_plane.alive_set(),
-                    group_manager: control_plane.group_manager(),
-                    cache_db: control_plane.cache_db(),
-                    connection_tracker,
-                    proxy_registry: control_plane.proxy_registry(),
-                    runtime_registry: control_plane.runtime_registry(),
-                    mode_state,
-                    datapath_flags: control_plane
-                        .datapath_flags_handle()
-                        .expect("datapath flags writer started above"),
-                    control: Some(control_plane.control_client()),
-                    ui_download: control_plane.ui_download_handle(),
-                    secret: clash_cfg.secret.clone(),
-                    connection_pool: control_plane.connection_pool(),
-                    external_ui,
-                    router: control_plane.traffic_router(),
-                    log_handle: clash_log_handle.clone(),
-                    dns_service: control_plane.dns_service(),
-                    stream_samplers,
-                });
-                let ready_rx = control_plane.subscribe_clash_api_ready();
-                tokio::spawn(clash_api::serve_when_ready(state, listen, ready_rx));
+                if let Some(launcher) = clash_api_launcher {
+                    let connection_tracker = control_plane.connection_tracker();
+                    let ready_rx = control_plane.subscribe_clash_api_ready();
+                    launcher(ClashApiLaunch {
+                        listen,
+                        ready_rx,
+                        diagnostics: control_plane.diagnostics_handle(),
+                        config: control_plane.config_handle(),
+                        stats: control_plane.stats_handle(),
+                        alive_set: control_plane.alive_set(),
+                        group_manager: control_plane.group_manager(),
+                        cache_db: control_plane.cache_db(),
+                        connection_tracker,
+                        proxy_registry: control_plane.proxy_registry(),
+                        runtime_registry: control_plane.runtime_registry(),
+                        mode_state,
+                        datapath_flags: control_plane
+                            .datapath_flags_handle()
+                            .expect("datapath flags writer started above"),
+                        control: Some(control_plane.control_client()),
+                        ui_download: control_plane.ui_download_handle(),
+                        secret: clash_cfg.secret.clone(),
+                        connection_pool: control_plane.connection_pool(),
+                        external_ui,
+                        router: control_plane.traffic_router(),
+                        log_handle: clash_log_handle.clone(),
+                        dns_service: control_plane.dns_service(),
+                    });
+                }
             }
             Err(error) => {
                 warn!(

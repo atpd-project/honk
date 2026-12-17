@@ -75,9 +75,6 @@ serde_path_to_error = { workspace = true, optional = true }
 # The embedded UI keeps only compressed text; clients without gzip or br get it decoded.
 flate2 = { workspace = true, optional = true }
 
-# External UI auto-download (clash-api)
-zip = { workspace = true, optional = true }
-
 [target.'cfg(unix)'.dependencies]
 aes-gcm.workspace = true
 aho-corasick.workspace = true
@@ -107,8 +104,8 @@ server = ["userspace", "honk-inbound/server-inbounds"]
 mcp = ["dep:honk-mcp"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue", "honk-router/ebpf"]
-# Enable the Clash-compatible REST API (experimental.clash_api)
-clash-api = ["dep:axum", "axum/ws", "dep:tower-http", "dep:zip"]
+# Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
+clash-api = []
 native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
 native-ui = ["native-api", "dep:brotli", "dep:flate2"]
@@ -141,6 +138,8 @@ tempfile.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
+axum.workspace = true
+honk-clash-api.workspace = true
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true

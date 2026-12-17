@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,11 @@ pub struct EngineOptions {
     pub advertise_exit_node: bool,
     pub advertise_routes: Vec<IpNet>,
     pub inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
+    pub relay_server_port: Option<u16>,
+    pub taildrop_dir: Option<PathBuf>,
+    pub ssh: bool,
+    pub system_interface: bool,
+    pub system_interface_name: Option<String>,
 }
 
 /// DNS answer materialized from the control-plane MagicDNS table.
@@ -156,6 +162,10 @@ struct EngineInner {
     advertise_exit_node: bool,
     advertise_routes: Vec<IpNet>,
     inbound_handler: Option<Arc<dyn TailscaleInboundHandler>>,
+    taildrop_dir: Option<PathBuf>,
+    ssh: bool,
+    system_interface: bool,
+    system_interface_name: Option<String>,
     wg: Arc<WgRouter>,
     netstack: Arc<ShardedNetstack>,
     derp: Arc<DerpPool>,
@@ -411,6 +421,24 @@ impl TailscaleHandle {
             .collect()
     }
 
+    /// Whether `system_interface` (OS TUN) mode is enabled for this instance.
+    pub fn is_system_interface_enabled(&self) -> bool {
+        self.inner.system_interface
+    }
+
+    /// Configured OS TUN interface name when `system_interface` is enabled (defaults to `"tailscale0"`).
+    pub fn system_interface_name(&self) -> Option<&str> {
+        if !self.inner.system_interface {
+            return None;
+        }
+        Some(
+            self.inner
+                .system_interface_name
+                .as_deref()
+                .unwrap_or("tailscale0"),
+        )
+    }
+
     /// Signal background workers to stop and close the netstack + DERP pool.
     pub async fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
@@ -511,7 +539,19 @@ impl TailscaleEngine {
             advertise_exit_node: config.advertise_exit_node,
             advertise_routes: config.advertise_routes.clone(),
             inbound_handler,
+            ..Default::default()
         };
+        Self::start_with_options(config, identity, transport, options, on_identity_rotated)
+    }
+
+    /// Start a live engine with full [`EngineOptions`] (Peer Relay, Taildrop, TailSSH, system_interface).
+    pub fn start_with_options(
+        config: ControlConfig,
+        identity: NodeIdentity,
+        transport: Arc<dyn TailscaleTransport>,
+        options: EngineOptions,
+        on_identity_rotated: Option<IdentityRotationCallback>,
+    ) -> (Self, TailscaleHandle) {
         let (event_tx, event_rx) = mpsc::channel(64);
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
         let (engine, handle) = Self::spawn_with_events(
@@ -599,8 +639,10 @@ impl TailscaleEngine {
             wg: wg.clone(),
             out_tx: out_tx.clone(),
         });
+        let need_inbound =
+            options.inbound_handler.is_some() || options.taildrop_dir.is_some() || options.ssh;
         let (inbound_tcp_tx, mut inbound_tcp_rx, inbound_udp_tx, mut inbound_udp_rx, netstack) =
-            if options.inbound_handler.is_some() {
+            if need_inbound {
                 let (tcp_tx, tcp_rx) = mpsc::channel(256);
                 let (udp_tx, udp_rx) = mpsc::channel(512);
                 let ns = ShardedNetstack::new_with_inbound(
@@ -626,6 +668,7 @@ impl TailscaleEngine {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let (endpoints_tx, endpoints_rx) = watch::channel(Vec::new());
 
+        let relay_port = options.relay_server_port;
         let inner = Arc::new(EngineInner {
             identity: RwLock::new(identity),
             accept_routes: options.accept_routes,
@@ -633,6 +676,10 @@ impl TailscaleEngine {
             advertise_exit_node: options.advertise_exit_node,
             advertise_routes: options.advertise_routes,
             inbound_handler: options.inbound_handler,
+            taildrop_dir: options.taildrop_dir,
+            ssh: options.ssh,
+            system_interface: options.system_interface,
+            system_interface_name: options.system_interface_name,
             wg,
             netstack,
             derp,
@@ -656,50 +703,92 @@ impl TailscaleEngine {
 
         let mut tasks = Vec::new();
 
-        if let Some(handler) = inner.inbound_handler.clone() {
-            if let Some(mut tcp_rx) = inbound_tcp_rx.take() {
-                let tcp_handler = handler.clone();
-                let mut tcp_shutdown = shutdown_rx.clone();
-                tasks.push(tokio::spawn(async move {
-                    // Owning the connection tasks here aborts them when the engine stops.
-                    let mut conns = tokio::task::JoinSet::new();
-                    loop {
-                        tokio::select! {
-                            _ = tcp_shutdown.changed() => return,
-                            Some(_) = conns.join_next(), if !conns.is_empty() => {}
-                            conn = tcp_rx.recv() => match conn {
-                                Some(conn) if conns.len() < MAX_INBOUND_TCP_CONNS => {
-                                    let h = tcp_handler.clone();
+        if let Some(port) = relay_port {
+            let mut relay_shutdown = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
+                match crate::relay::PeerRelayServer::bind(bind_addr).await {
+                    Ok(server) => {
+                        let _ = relay_shutdown.changed().await;
+                        server.shutdown();
+                    }
+                    Err(err) => {
+                        tracing::warn!(%bind_addr, error = %err, "failed to bind Tailscale Peer Relay UDP port");
+                    }
+                }
+            }));
+        }
+
+        if let Some(mut tcp_rx) = inbound_tcp_rx.take() {
+            let tcp_handler = inner.inbound_handler.clone();
+            let taildrop_dir = inner.taildrop_dir.clone();
+            let ssh_enabled = inner.ssh;
+            let mut tcp_shutdown = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                // Owning the connection tasks here aborts them when the engine stops.
+                let mut conns = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        _ = tcp_shutdown.changed() => return,
+                        Some(_) = conns.join_next(), if !conns.is_empty() => {}
+                        conn = tcp_rx.recv() => match conn {
+                            Some(conn) if conns.len() < MAX_INBOUND_TCP_CONNS => {
+                                if ssh_enabled && conn.dst.port() == 22 {
+                                    conns.spawn(async move {
+                                        let local_ssh: SocketAddr = crate::ssh::DEFAULT_LOCAL_SSH_ADDR
+                                            .parse()
+                                            .expect("static loopback ssh addr");
+                                        let _ = crate::ssh::handle_tailssh_stream(
+                                            conn.src,
+                                            conn.stream,
+                                            local_ssh,
+                                        )
+                                        .await;
+                                    });
+                                } else if conn.dst.port() == 5252
+                                    && let Some(dir) = taildrop_dir.clone()
+                                {
+                                    conns.spawn(async move {
+                                        let _ = crate::taildrop::handle_peerapi_http(
+                                            conn.stream,
+                                            &dir,
+                                        )
+                                        .await;
+                                    });
+                                } else if let Some(h) = tcp_handler.clone() {
                                     conns.spawn(async move {
                                         h.handle_tcp(conn.src, conn.dst, conn.stream).await;
                                     });
                                 }
-                                Some(_) => {}
-                                None => return,
                             }
+                            Some(_) => {}
+                            None => return,
                         }
                     }
-                }));
-            }
-            if let Some(mut udp_rx) = inbound_udp_rx.take() {
-                let udp_handler = handler;
-                let ns = inner.netstack.clone();
-                let mut udp_shutdown = shutdown_rx.clone();
-                tasks.push(tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = udp_shutdown.changed() => return,
-                            pkt = udp_rx.recv() => match pkt {
-                                // Handled in order: a task per datagram would reorder a flow.
-                                Some(InboundUdpPacket { src, dst, payload }) => {
-                                    udp_handler.handle_udp(src, dst, payload, ns.clone()).await;
-                                }
-                                None => return,
+                }
+            }));
+        }
+
+        if let Some(handler) = inner.inbound_handler.clone()
+            && let Some(mut udp_rx) = inbound_udp_rx.take()
+        {
+            let udp_handler = handler;
+            let ns = inner.netstack.clone();
+            let mut udp_shutdown = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = udp_shutdown.changed() => return,
+                        pkt = udp_rx.recv() => match pkt {
+                            // Handled in order: a task per datagram would reorder a flow.
+                            Some(InboundUdpPacket { src, dst, payload }) => {
+                                udp_handler.handle_udp(src, dst, payload, ns.clone()).await;
                             }
+                            None => return,
                         }
                     }
-                }));
-            }
+                }
+            }));
         }
 
         // Coordinator task handling ControlEvent updates

@@ -5,6 +5,7 @@
 //! connections, delay, and cache-flush endpoints over HTTP.
 
 #![cfg(unix)]
+#![allow(clippy::clone_on_ref_ptr)]
 
 use honk_clash_api::gateway::{self as clash_api, ClashState};
 use honk_config::Config;

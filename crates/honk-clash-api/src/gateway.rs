@@ -170,7 +170,7 @@ pub fn router(state: Arc<ClashState>) -> Router {
         .route("/providers/proxies", get(get_proxy_providers))
         .route("/providers/rules", get(get_rule_providers))
         .route_layer(middleware::from_fn_with_state(
-            state.clone(),
+            Arc::clone(&state),
             auth_middleware,
         ));
 
@@ -185,11 +185,11 @@ pub fn router(state: Arc<ClashState>) -> Router {
         {
             *owner = Some(ui::spawn_ui_download_if_needed(ui::UiDownloadContext {
                 external_ui: state.external_ui.clone(),
-                router: state.router.clone(),
-                config: state.config.clone(),
-                group_manager: state.group_manager.clone(),
-                proxy_registry: state.proxy_registry.clone(),
-                runtime_registry: state.runtime_registry.clone(),
+                router: Arc::clone(&state.router),
+                config: Arc::clone(&state.config),
+                group_manager: Arc::clone(&state.group_manager),
+                proxy_registry: Arc::clone(&state.proxy_registry),
+                runtime_registry: Arc::clone(&state.runtime_registry),
             }));
         }
         app = app
@@ -236,7 +236,7 @@ pub async fn serve(state: Arc<ClashState>, listen: std::net::SocketAddr) {
     let Some(listener) = bind_listener(listen, &state.connection_tracker).await else {
         return;
     };
-    let app = router(state.clone());
+    let app = router(Arc::clone(&state));
     tracing::info!("clash API listening on http://{listen}");
     if let Err(error) = axum::serve(listener, app).await {
         tracing::error!("clash API server error: {}", error);
@@ -849,7 +849,7 @@ async fn proxy_delay(
                 "no handler for the node protocol",
             );
         };
-        let tcp = entry.tcp.clone();
+        let tcp = Arc::clone(&entry.tcp);
         let warmable = entry.warmable.clone();
         let measured = urltest_node_in_generation_with_feedback(
             &generation,
@@ -1416,7 +1416,7 @@ fn spawn_connection_sampler(
 ) {
     tokio::spawn(async move {
         let _task_guard = ConnectionSamplerTaskGuard {
-            samplers: samplers.clone(),
+            samplers: Weak::clone(&samplers),
             interval,
             tx: tx.clone(),
         };

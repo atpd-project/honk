@@ -49,7 +49,7 @@ pub(crate) fn raise_nofile_rlimit() -> anyhow::Result<usize> {
 }
 
 #[cfg(feature = "ebpf")]
-fn apply_memlock_rlimit<T, E, G, S>(
+pub(crate) fn apply_memlock_rlimit<T, E, G, S>(
     infinity: T,
     get_limit: G,
     mut set_limit: S,

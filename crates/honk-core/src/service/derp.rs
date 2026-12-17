@@ -434,8 +434,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut resp = vec![0u8; 77];
-        s.read_exact(&mut resp).await.unwrap();
+        let mut resp = Vec::with_capacity(96);
+        let mut byte = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            s.read_exact(&mut byte).await.unwrap();
+            resp.push(byte[0]);
+            assert!(resp.len() <= 512, "HTTP upgrade header too large");
+        }
         assert!(resp.starts_with(b"HTTP/1.1 101"));
         let (ftype, key_frame) = read_frame(&mut s).await.unwrap().unwrap();
         assert_eq!(ftype, FRAME_SERVER_KEY);

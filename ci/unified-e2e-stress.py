@@ -1510,7 +1510,11 @@ def main():
         # Also logs each server TLS handshake timeline (honk_inbound::tls_trace).
         server_env = {
             **proc_env,
-            "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug,honk_inbound::tuic=debug",
+            "RUST_LOG": (
+                f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug,honk_inbound::tuic=debug,quinn=debug,quinn_proto=debug"
+                if selected_protocols is not None and "tuic" in selected_protocols
+                else f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug"
+            ),
         }
         server_proc = subprocess.Popen(
             [honk_bin, "--config", server_cfg],
@@ -1562,9 +1566,9 @@ def main():
                 cenv = (
                     {
                         **proc_env,
-                        "RUST_LOG": "warn,honk_inbound::mixed=debug,honk_outbound::proxy::tuic=debug,honk_outbound::quic=debug",
+                        "RUST_LOG": "warn,honk_inbound::mixed=debug,honk_outbound::proxy::tuic=debug,honk_outbound::quic=debug,quinn=debug,quinn_proto=debug",
                     }
-                    if name == "tuic"
+                    if name == "tuic" and selected_protocols is not None
                     else proc_env
                 )
                 proc = subprocess.Popen(

@@ -70,9 +70,9 @@ policy 内不可变的已编译 matcher registry。规则名只用于展示，�
   `@` 处分开，属性 key 按不区分大小写的方式筛选。启动时，流量路由和 DNS 路由共用
   同一份 Geo 资源快照；两者编译完成后就释放原始快照，已编译的 matcher 和指纹仍由
   各自的 router 持有。
-- [`crates/honk-core/src/control/routing_matcher.rs`](../../../crates/honk-core/src/control/routing_matcher.rs)：
+- [`crates/honk-ebpf-runtime/src/routing_matcher.rs`](../../../crates/honk-ebpf-runtime/src/routing_matcher.rs)：
   把 IR 编译成 `RoutingPushPlan`，不改 map。
-  [`crates/honk-core/src/ebpf/real/routing.rs`](../../../crates/honk-core/src/ebpf/real/routing.rs)
+  [`crates/honk-ebpf-runtime/src/ebpf/real/routing.rs`](../../../crates/honk-ebpf-runtime/src/ebpf/real/routing.rs)
   负责 generation map、扩展加载、目标挂接和发布。
 - [`crates/honk-ebpf/src/route.rs`](../../../crates/honk-ebpf/src/route.rs) — 静
   态根和槽位接口，以及固定 ABI 的分派，不含解释器或备用规则引擎。静态 TC 调用方

@@ -64,6 +64,8 @@ pub struct Config {
     pub endpoints: Vec<crate::endpoint::EndpointConfig>,
     pub http_clients: Vec<HttpClientConfig>,
     pub mcp: Option<crate::experimental::McpServiceConfig>,
+    pub services: Vec<crate::experimental::SystemServiceConfig>,
+    pub certificate_providers: Vec<crate::experimental::CertificateProviderConfig>,
 }
 
 #[derive(Serialize)]

@@ -191,6 +191,15 @@ mod userspace_entry {
         {
             box_rt.register_component(Arc::new(clash_api));
         }
+        #[cfg(feature = "native-api")]
+        if let Some(native_api) =
+            honk_core::service::userspace_native_api::UserspaceNativeApiComponent::from_config(
+                &cfg,
+                Arc::clone(&userspace),
+            )
+        {
+            box_rt.register_component(Arc::new(native_api));
+        }
         box_rt.start().await?;
 
         let wintun_bridge = if cli.tun {

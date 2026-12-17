@@ -70,7 +70,6 @@ pub use honk_router as routing;
 mod routing_memory_tests;
 #[cfg(all(unix, test))]
 mod routing_tests;
-#[cfg(unix)]
 pub mod service;
 pub mod sniffing;
 pub use experimental::state;

@@ -352,6 +352,7 @@ impl AliveDialerSet {
         let Ok(permit) = self.acquire_health_probe() else {
             return;
         };
+        #[allow(clippy::needless_collect)]
         let nodes: Vec<_> = self
             .registered
             .read()
@@ -393,7 +394,7 @@ impl AliveDialerSet {
             if !tcp_due && !udp_due {
                 return None;
             }
-            let this = self.clone();
+            let this = Arc::clone(self);
             Some(async move {
                 if tcp_due {
                     this.probe_node(id, timeout).await;
@@ -649,7 +650,7 @@ impl AliveDialerSet {
             if !tcp_due && !self.should_probe(id, ProbeDomain::DataUdp, IpVersion::V4) {
                 return None;
             }
-            let this = self.clone();
+            let this = Arc::clone(self);
             Some(async move {
                 if tcp_due {
                     this.probe_node(id, timeout).await;
@@ -697,9 +698,9 @@ impl AliveDialerSet {
                 if !self.should_probe_url(&member.tag, &url) {
                     continue;
                 }
-                let this = self.clone();
+                let this = Arc::clone(self);
                 let url = url.clone();
-                let permit = semaphore.clone();
+                let permit = Arc::clone(&semaphore);
                 join_set.spawn(async move {
                     let _p = permit.acquire().await;
                     this.probe_node_with_url(

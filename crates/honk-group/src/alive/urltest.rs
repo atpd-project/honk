@@ -368,9 +368,10 @@ impl AliveDialerSet {
         let key = (node_id.to_string(), url.to_string());
         let coll = {
             let mut cols = self.url_collections.write();
-            cols.entry(key)
-                .or_insert_with(|| Arc::new(DialerCollection::new()))
-                .clone()
+            Arc::clone(
+                cols.entry(key)
+                    .or_insert_with(|| Arc::new(DialerCollection::new())),
+            )
         };
         if self.is_alive_for_url(node_id, url) {
             coll.mark_available(latency);

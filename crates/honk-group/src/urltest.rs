@@ -658,10 +658,10 @@ async fn urltest_group_impl(
         let ticket = ticket.clone();
         let generation = Arc::clone(generation);
         let published = Arc::clone(published);
-        let registry = registry.clone();
-        let alive_set = alive_set.clone();
+        let registry = Arc::clone(registry);
+        let alive_set = Arc::clone(alive_set);
         let url = url.clone();
-        let permit = semaphore.clone();
+        let permit = Arc::clone(&semaphore);
         let group_manager = group_manager.clone();
         let cancel = cancel.clone();
         join_set.spawn(async move {

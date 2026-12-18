@@ -250,6 +250,7 @@ impl GroupManager {
     }
 
     #[inline(never)]
+    #[allow(clippy::unnecessary_box_returns)]
     fn own_route(&self, route: Route) -> Box<RoutedTarget> {
         Box::new(RoutedTarget {
             hop_names: route

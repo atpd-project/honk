@@ -225,6 +225,12 @@ impl DeviceImpl {
             Driver::Tun(tun) => tun.try_send(buf),
         }
     }
+    pub(crate) fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match &self.driver {
+            Driver::Tap(_) => Err(io::Error::from(io::ErrorKind::Unsupported)),
+            Driver::Tun(tun) => tun.try_send_vectored(bufs),
+        }
+    }
     pub(crate) fn shutdown(&self) -> io::Result<()> {
         match &self.driver {
             Driver::Tun(tun) => tun.shutdown(),

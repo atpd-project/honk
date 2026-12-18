@@ -371,6 +371,11 @@ impl AsyncDevice {
     pub fn try_send(&self, buf: &[u8]) -> io::Result<usize> {
         self.inner.try_send(buf)
     }
+    /// Attempts to write a vectored packet directly into the Wintun ring without blocking.
+    #[inline]
+    pub fn try_send_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.inner.try_send_vectored(bufs)
+    }
 }
 
 struct ExitSignalGuard {

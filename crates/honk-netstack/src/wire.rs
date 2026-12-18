@@ -67,6 +67,26 @@ pub fn sum_bytes(mut sum: u64, data: &[u8]) -> u64 {
     added + u64::from(carry)
 }
 
+/// The one's-complement sum of `slices` added to `sum`, preserving odd-byte alignment across slices.
+pub fn sum_slices(mut sum: u64, slices: &[std::io::IoSlice<'_>]) -> u64 {
+    let mut odd = false;
+    for slice in slices {
+        let bytes: &[u8] = slice;
+        if bytes.is_empty() {
+            continue;
+        }
+        if !odd {
+            sum = sum_bytes(sum, bytes);
+        } else {
+            let sub = sum_bytes(0, bytes);
+            let (added, carry) = sum.overflowing_add(u64::from(fold(sub).swap_bytes()));
+            sum = added + u64::from(carry);
+        }
+        odd ^= (bytes.len() & 1) != 0;
+    }
+    sum
+}
+
 pub fn fold(mut sum: u64) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -744,6 +764,36 @@ pub fn emit_tcp_head(
     Some(head_len)
 }
 
+/// Like [`emit_tcp_head`], but also supports [`L4Checksum::Full`] over vectored `payload_slices`
+/// so devices without checksum offload (e.g. Windows TUN) can still use zero-copy `send_in_place`.
+pub fn emit_tcp_head_with_checksum(
+    out: &mut [u8],
+    header: &TcpHeader,
+    options: &TcpOptions,
+    checksum: L4Checksum,
+    payload_len: usize,
+    payload_slices: &[std::io::IoSlice<'_>],
+) -> Option<usize> {
+    let (ip_len, head_len) = emit_tcp_headers(out, header, options, payload_len)?;
+    let pseudo = pseudo_header(
+        header.src.ip(),
+        header.dst.ip(),
+        PROTO_TCP,
+        head_len - ip_len + payload_len,
+    );
+    let tcp_head = out.get_mut(ip_len..head_len)?;
+    let sum = match checksum {
+        L4Checksum::Pseudo => fold(pseudo),
+        L4Checksum::Full => {
+            // TCP headers (including options) are always 4-byte aligned, so `tcp_head.len()` is even.
+            let with_head = sum_bytes(pseudo, tcp_head);
+            finish(sum_slices(with_head, payload_slices))
+        }
+    };
+    put16(tcp_head, 16, sum)?;
+    Some(head_len)
+}
+
 fn emit_tcp_headers(
     out: &mut [u8],
     header: &TcpHeader,
@@ -1071,5 +1121,56 @@ mod tests {
         let packet = udp_packet("8.8.8.8:53", "10.0.0.2:5000", &[1; 100]);
         assert_eq!(fragment_count(&packet, 1500), Some(1));
         assert_eq!(fragment_count(&packet, 24), None);
+    }
+
+    #[test]
+    fn emit_tcp_head_with_checksum_matches_emit_tcp_across_odd_slices() {
+        let header = TcpHeader {
+            src: "10.0.0.2:443".parse().unwrap(),
+            dst: "10.0.0.1:54321".parse().unwrap(),
+            seq: 0x1234_5678,
+            ack: 0x9abc_def0,
+            flags: FLAG_ACK | FLAG_PSH,
+            window: 65_535,
+        };
+        let options = TcpOptions::default();
+        let payload: Vec<u8> = (0u8..28)
+            .map(|i| i.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        let mut single = vec![0u8; 128];
+        let single_len = emit_tcp(
+            &mut single,
+            &header,
+            &options,
+            payload.len(),
+            L4Checksum::Full,
+            |dst| {
+                dst.copy_from_slice(&payload);
+                Some(())
+            },
+        )
+        .unwrap();
+        single.truncate(single_len);
+
+        let slices = [
+            std::io::IoSlice::new(&payload[0..1]),
+            std::io::IoSlice::new(&payload[1..4]),
+            std::io::IoSlice::new(&payload[4..6]),
+            std::io::IoSlice::new(&payload[6..11]),
+            std::io::IoSlice::new(&payload[11..28]),
+        ];
+        let mut head = [0u8; 128];
+        let head_len = emit_tcp_head_with_checksum(
+            &mut head,
+            &header,
+            &options,
+            L4Checksum::Full,
+            payload.len(),
+            &slices,
+        )
+        .unwrap();
+        let mut vectored = head[..head_len].to_vec();
+        vectored.extend_from_slice(&payload);
+        assert_eq!(vectored, single);
     }
 }

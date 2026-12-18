@@ -5,7 +5,7 @@ use crate::seq::Seq;
 use crate::stream::SharedState;
 use crate::wire::{
     FLAG_ACK, FLAG_FIN, FLAG_PSH, FLAG_SYN, IPV4_HEADER, IPV6_HEADER, L4Checksum, TCP_HEADER,
-    TcpHeader, TcpOptions, emit_tcp, emit_tcp_head, options_len,
+    TcpHeader, TcpOptions, emit_tcp, emit_tcp_head_with_checksum, options_len,
 };
 
 use super::{Egress, Phase, Sent, State, Tcb, mss_for};
@@ -124,15 +124,22 @@ impl Tcb {
         let mut slices = [IoSlice::new(&[]); PAYLOAD_SLICES];
         let mut encoded = false;
         let direct = if payload > 0
-            && checksum == L4Checksum::Pseudo
+            && (checksum == L4Checksum::Pseudo || segment.is_none())
             && let Some(count) = state.send.slices_at(offset, payload, &mut slices)
-            && let Some(head_len) = emit_tcp_head(&mut head, &header, &options, payload)
-        {
+            && let Some(payload_slices) = slices.get(..count)
+            && let Some(head_len) = emit_tcp_head_with_checksum(
+                &mut head,
+                &header,
+                &options,
+                checksum,
+                payload,
+                payload_slices,
+            ) {
             encoded = true;
             egress.send_in_place(
                 segment.unwrap_or(0),
                 head.get(..head_len).unwrap_or_default(),
-                slices.get(..count).unwrap_or_default(),
+                payload_slices,
             )
         } else {
             false

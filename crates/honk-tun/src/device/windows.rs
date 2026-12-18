@@ -21,6 +21,13 @@ impl Device for TunDevice {
         Poll::Ready(sent)
     }
 
+    fn try_send_parts(&self, parts: &[IoSlice<'_>], segment: u16) -> io::Result<usize> {
+        if segment != 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.inner.try_send_vectored(parts)
+    }
+
     fn poll_recv_batch(
         &self,
         cx: &mut Context<'_>,

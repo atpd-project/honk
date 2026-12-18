@@ -20,8 +20,8 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 #[cfg(test)]
 use super::seal_chunks_into;
 use super::{
-    AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
-    seal_chunks_append,
+    AeadCipher, CHUNK_MAX_LEN, CHUNK_MAX_LEN_2022, CipherConf, RELAY_BATCH,
+    decrypt_chunks_in_place, hkdf_sha1_derive, seal_chunks_append_with_limit,
 };
 use honk_transport::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
@@ -33,6 +33,9 @@ const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 /// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
 const BULK_COALESCE_MIN: usize = 16_000;
+/// Maximum plaintext bytes sealed per `TxPipeline` batch (covers 144 KiB
+/// `RELAY_BUF_SIZE` writes without splitting into a tiny tail chunk).
+const TX_PIPELINE_MAX_PLAIN: usize = 192 * 1024;
 
 /// Legacy and 2022 response prologues run on the read path because servers may wait for payload.
 type PrologueFuture<R> = Pin<
@@ -318,7 +321,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
             let min_full_chunk = if this.is_2022 {
-                0xFFFF + 2 + 2 * tag_len
+                CHUNK_MAX_LEN_2022 + 2 + 2 * tag_len
             } else {
                 CHUNK_MAX_LEN + 2 + 2 * tag_len
             };
@@ -447,7 +450,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             let this = self.as_mut().get_mut();
             let tag_len = this.tag_len();
             let min_full_chunk = if this.is_2022 {
-                0xFFFF + 2 + 2 * tag_len
+                CHUNK_MAX_LEN_2022 + 2 + 2 * tag_len
             } else {
                 CHUNK_MAX_LEN + 2 + 2 * tag_len
             };
@@ -604,16 +607,22 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
                 }
             }
         }
+        let max_chunk_len = if this.is_2022 {
+            CHUNK_MAX_LEN_2022
+        } else {
+            CHUNK_MAX_LEN
+        };
         if let Some(pipe) = &this.tx_pipeline {
             if buf.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            let mut dst = std::task::ready!(pipe.poll_acquire(cx, 128 * 1024 + 1024))?;
-            let accepted = buf.len().min(128 * 1024);
-            seal_chunks_append(
+            let mut dst = std::task::ready!(pipe.poll_acquire(cx, TX_PIPELINE_MAX_PLAIN + 1024))?;
+            let accepted = buf.len().min(TX_PIPELINE_MAX_PLAIN);
+            seal_chunks_append_with_limit(
                 &this.send_cipher,
                 &mut this.send_nonce,
                 &buf[..accepted],
+                max_chunk_len,
                 &mut dst,
             )
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -640,7 +649,7 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         }
         let room = SEND_BUF_CAP.saturating_sub(this.send_buf.len());
         let chunk_overhead = 2 + 2 * this.tag_len();
-        let max_chunks = (room / CHUNK_MAX_LEN).saturating_add(1);
+        let max_chunks = (room / max_chunk_len).saturating_add(1);
         let max_plain = room.saturating_sub(max_chunks * chunk_overhead);
         if max_plain < 1024 && flush_pending {
             return Poll::Pending;
@@ -649,10 +658,11 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
         if accepted == 0 {
             return Poll::Pending;
         }
-        seal_chunks_append(
+        seal_chunks_append_with_limit(
             &this.send_cipher,
             &mut this.send_nonce,
             &buf[..accepted],
+            max_chunk_len,
             &mut this.send_buf,
         )
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;

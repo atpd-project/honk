@@ -36,9 +36,9 @@ pub(super) const CHUNK_HDR: usize = 2 + TAG_LEN;
 /// One chunk in wire order: sealed length, payload, payload tag.
 #[cfg_attr(windows, allow(dead_code))]
 const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
-/// 2 × 64 KiB chunks (131,138 bytes wire) keeps working set inside per-core L2
-/// cache and aligns 1:1 with the honk-core 144 KiB relay buffer.
-const READ_SLOTS: usize = 2;
+/// 4 × 64 KiB chunks (256 KiB plaintext batch) amortizes vectored reads and
+/// AEAD seals under bulk downloads.
+const READ_SLOTS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {
@@ -217,17 +217,14 @@ pub(crate) async fn spawn(
     Ok(handles)
 }
 
-async fn handle_tcp<S>(
+async fn handle_tcp<S: ClientSplit>(
     mut stream: S,
     peer: SocketAddr,
     key: &Ss2022ServerKey,
     inbound_name: &str,
     mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+) -> io::Result<()> {
     let key_len = key.cipher.key_len();
     let mut client_salt = vec![0u8; key_len];
     stream.read_exact(&mut client_salt).await?;
@@ -394,7 +391,7 @@ async fn relay_ss2022_tcp<S, R, W>(
     key_len: usize,
 ) -> io::Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    S: ClientSplit,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -402,7 +399,7 @@ where
         u_write.write_all(initial_payload).await?;
     }
 
-    let (c_r, mut c_write) = tokio::io::split(stream);
+    let (c_r, mut c_write) = stream.split_client();
 
     let c2u = crate::ss::relay_aead_c2u(c_r, u_write, req_aead, req_nonce, MAX_CHUNK, false);
 
@@ -753,6 +750,36 @@ fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io
         .map_err(io::Error::other)?;
     increment_nonce(nonce);
     Ok(out)
+}
+
+/// Splits an inbound client stream into independent read/write halves.
+/// `TcpStream` uses lock-free `into_split()`, while boxed transports fall back
+/// to `tokio::io::split`.
+pub(super) trait ClientSplit:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
+{
+    type Read: tokio::io::AsyncRead + Unpin + Send + 'static;
+    type Write: tokio::io::AsyncWrite + Unpin + Send + 'static;
+
+    fn split_client(self) -> (Self::Read, Self::Write);
+}
+
+impl ClientSplit for TcpStream {
+    type Read = tokio::net::tcp::OwnedReadHalf;
+    type Write = tokio::net::tcp::OwnedWriteHalf;
+
+    fn split_client(self) -> (Self::Read, Self::Write) {
+        self.into_split()
+    }
+}
+
+impl ClientSplit for Box<dyn honk_adapter::AsyncReadWrite> {
+    type Read = tokio::io::ReadHalf<Self>;
+    type Write = tokio::io::WriteHalf<Self>;
+
+    fn split_client(self) -> (Self::Read, Self::Write) {
+        tokio::io::split(self)
+    }
 }
 
 /// Target reads that fill the payload areas of consecutive chunk slots.

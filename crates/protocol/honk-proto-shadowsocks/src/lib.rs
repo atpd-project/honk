@@ -24,6 +24,8 @@ pub use udp::{LegacyUdpCrypto, SsUdpCrypto, SsUdpTransport, UdpDatagram, dial_ud
 
 pub const SS_SUBKEY_INFO: &[u8] = b"ss-subkey";
 pub const CHUNK_MAX_LEN: usize = 0x3FFF; // 2^14 - 1
+/// Maximum plaintext bytes per SIP022 (Shadowsocks 2022) AEAD chunk (2^16 - 1).
+pub const CHUNK_MAX_LEN_2022: usize = 0xFFFF;
 /// Maximum plaintext payload accepted in one bulk stream batch (16 × 0x3FFF).
 /// Aligned to `CHUNK_MAX_LEN` so saturated reads never emit a tiny tail chunk.
 pub const RELAY_BATCH: usize = 16 * CHUNK_MAX_LEN;
@@ -501,18 +503,31 @@ pub fn seal_chunks_into(
     seal_chunks_append(cipher, nonce, payload, out)
 }
 
-/// Seal `payload` as Shadowsocks chunks, appending onto `out`.
+/// Seal `payload` as legacy Shadowsocks chunks (`CHUNK_MAX_LEN`), appending onto `out`.
 pub fn seal_chunks_append(
     cipher: &AeadCipher,
     nonce: &mut [u8],
     payload: &[u8],
     out: &mut Vec<u8>,
 ) -> anyhow::Result<()> {
-    let chunks = payload.len().div_ceil(CHUNK_MAX_LEN);
+    seal_chunks_append_with_limit(cipher, nonce, payload, CHUNK_MAX_LEN, out)
+}
+
+/// Seal `payload` as Shadowsocks chunks up to `max_chunk_len` bytes each,
+/// appending onto `out`.
+pub fn seal_chunks_append_with_limit(
+    cipher: &AeadCipher,
+    nonce: &mut [u8],
+    payload: &[u8],
+    max_chunk_len: usize,
+    out: &mut Vec<u8>,
+) -> anyhow::Result<()> {
+    let max_chunk_len = max_chunk_len.clamp(1, u16::MAX as usize);
+    let chunks = payload.len().div_ceil(max_chunk_len);
     out.reserve(payload.len() + chunks * (2 + 2 * cipher.tag_len()));
     let mut offset = 0;
     while offset < payload.len() {
-        let end = (offset + CHUNK_MAX_LEN).min(payload.len());
+        let end = (offset + max_chunk_len).min(payload.len());
         let chunk = &payload[offset..end];
         let len = (chunk.len() as u16).to_be_bytes();
         cipher

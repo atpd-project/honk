@@ -24,7 +24,7 @@ use tracing::debug;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr};
 use crate::ss_managed::ManagedShadowsocksHandle;
-use crate::ss2022::{self, CHUNK_HDR, ChunkSource, increment_nonce};
+use crate::ss2022::{self, CHUNK_HDR, ChunkSource, ClientSplit, increment_nonce};
 use crate::{InboundMeta, InboundRouter, TargetAddr};
 
 struct CountingWriter<W> {
@@ -275,7 +275,7 @@ async fn read_aead_chunk<R: AsyncReadExt + Unpin>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_tcp<S>(
+async fn handle_tcp<S: ClientSplit>(
     mut stream: S,
     src_addr: SocketAddr,
     name: &str,
@@ -284,10 +284,7 @@ async fn handle_tcp<S>(
     managed: Option<Arc<ManagedShadowsocksHandle>>,
     mux_enabled: bool,
     router: Arc<dyn InboundRouter>,
-) -> io::Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+) -> io::Result<()> {
     let key_len = kind.key_len();
     let mut rx_salt = [0u8; 32];
     stream.read_exact(&mut rx_salt[..key_len]).await?;
@@ -369,11 +366,6 @@ where
     let tx_ctx = kind.new_ctx(&tx_subkey[..key_len])?;
     let tx_nonce = [0u8; NONCE_LEN];
     let initial_payload = &first_plain[consumed..];
-    let max_slots = if matches!(kind, CipherKind::ChaCha20Poly1305) {
-        8
-    } else {
-        READ_SLOTS
-    };
 
     if mux_enabled && crate::mux::is_mux_target(&target) {
         let (mux_side, ss_side) = tokio::io::duplex(256 * 1024);
@@ -391,7 +383,6 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
-            max_slots,
             accounting,
         )
         .await;
@@ -416,7 +407,6 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
-            max_slots,
             accounting,
         )
         .await
@@ -432,7 +422,6 @@ where
             tx_ctx,
             tx_nonce,
             &tx_salt[..key_len],
-            max_slots,
             accounting,
         )
         .await
@@ -593,7 +582,7 @@ where
             }
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }
-        if n == spare && rx_buf.capacity() < RX_MAX {
+        if n >= spare / 2 && rx_buf.capacity() < RX_MAX {
             rx_buf.reserve(rx_buf.capacity());
         }
     }
@@ -612,11 +601,10 @@ async fn relay_ss_tcp<S, R, W>(
     tx_ctx: AeadCtx,
     mut tx_nonce: [u8; NONCE_LEN],
     tx_salt: &[u8],
-    max_slots: usize,
     accounting: Option<(Arc<ManagedShadowsocksHandle>, String)>,
 ) -> io::Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    S: ClientSplit,
     R: tokio::io::AsyncRead + ChunkSource + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -626,7 +614,7 @@ where
 
     let up_bytes = Arc::new(AtomicU64::new(initial_payload.len() as u64));
     let down_bytes = Arc::new(AtomicU64::new(0));
-    let (c_r, mut c_w) = tokio::io::split(stream);
+    let (c_r, mut c_w) = stream.split_client();
     c_w.write_all(tx_salt).await?;
 
     let c2u_writer = CountingWriter {
@@ -663,8 +651,8 @@ where
             down_counter.fetch_add(n as u64, Ordering::Relaxed);
             let wire = ss2022::seal_slots(&tx_ctx, &mut tx_nonce, &mut slot_buf, n, MAX_CHUNK)?;
             c_w.write_all(&slot_buf[..wire]).await?;
-            if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < max_slots {
-                slots = max_slots;
+            if R::MULTI_SLOT && n == slots * MAX_CHUNK && slots < READ_SLOTS {
+                slots = READ_SLOTS;
                 slot_buf.resize(slots * CHUNK_SLOT, 0);
             }
         }

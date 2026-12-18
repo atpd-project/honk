@@ -36,7 +36,7 @@ pub use metrics::{
     quic_stats_snapshot, record_quic_path_stall, record_quic_send_timeout,
     record_quic_session_rx_drop, spawn_quic_client_connection_monitor,
 };
-pub use path_health::{QuicPathHealth, spawn_quic_path_watchdog};
+pub use path_health::spawn_quic_path_watchdog;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BbrProfile {

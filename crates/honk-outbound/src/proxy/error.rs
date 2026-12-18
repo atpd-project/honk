@@ -174,7 +174,7 @@ fn find_cause<'a, T: std::error::Error + 'static>(
 }
 
 /// The innermost shared fan-out carrying this cause, independent of its scope.
-pub(crate) fn shared_failure_cause<'a>(
+pub fn shared_failure_cause<'a>(
     error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a crate::SharedError> {
     std::iter::successors(Some(error), |&error| next_cause(error))
@@ -192,7 +192,7 @@ fn is_local_dial_rejection(error: &(dyn std::error::Error + 'static)) -> bool {
 /// Carrier provenance, with the episode of the innermost fanned-out failure delivering it.
 /// Recipients of one fanned-out failure must not report separate node failures, while
 /// independently constructed failures stay separate however they settle.
-pub(crate) fn node_failure_cause<'a>(
+pub fn node_failure_cause<'a>(
     mut error: &'a (dyn std::error::Error + 'static),
 ) -> Option<Option<&'a crate::SharedError>> {
     let mut episode = None;
@@ -222,9 +222,7 @@ pub(crate) fn node_failure_cause<'a>(
     }
 }
 
-pub(crate) fn node_failure_episode(
-    error: &(dyn std::error::Error + 'static),
-) -> Option<Option<u64>> {
+pub fn node_failure_episode(error: &(dyn std::error::Error + 'static)) -> Option<Option<u64>> {
     node_failure_cause(error).map(|cause| cause.and_then(crate::SharedError::episode))
 }
 
@@ -248,7 +246,7 @@ pub fn target_failure(error: &anyhow::Error) -> bool {
     is_target_failure(error.as_ref())
 }
 
-pub(crate) fn io_target_failure(error: &std::io::Error) -> bool {
+pub fn io_target_failure(error: &std::io::Error) -> bool {
     is_target_failure(error)
 }
 
@@ -388,7 +386,7 @@ pub fn packet_rejection(error: &anyhow::Error) -> Option<PacketRejection> {
 }
 
 /// Recover a typed packet rejection retained inside an I/O error chain.
-pub(crate) fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
+pub fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
     find_cause::<PacketRejection>(error).copied()
 }
 

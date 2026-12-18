@@ -82,7 +82,8 @@ pub(crate) fn validate_dns_check_targets(
                 crate::error::ErrorCategory::Validation,
                 "invalid-dns-check-target",
                 crate::diagnostic::DiagnosticSources::new(None).root(),
-                crate::diagnostic::SettingPath::new("global")
+                crate::diagnostic::SettingPath::new("experimental")
+                    .field("runtime")
                     .field("udp_check_dns")
                     .index(ordinal),
                 "DNS check target requires a host and a valid nonzero port; omitted port is 53",
@@ -197,4 +198,20 @@ pub fn valid_syslog_header_field(value: &str, max_bytes: usize) -> bool {
     !value.is_empty()
         && value.len() <= max_bytes
         && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_dns_check_targets;
+
+    #[test]
+    fn invalid_dns_check_target_reports_experimental_runtime_path() {
+        let err = validate_dns_check_targets(&["resolver.test:0".to_owned()])
+            .expect_err("port 0 must fail validation");
+        assert_eq!(err.diagnostic.code, "invalid-dns-check-target");
+        assert_eq!(
+            err.diagnostic.setting.to_string(),
+            "experimental.runtime.udp_check_dns[1]"
+        );
+    }
 }

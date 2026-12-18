@@ -471,7 +471,6 @@ struct XhttpTransportWire {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum TransportWire {
-    #[serde(alias = "")]
     Tcp(TcpTransportWire),
     Ws(WsTransportWire),
     Http(HttpTransportWire),

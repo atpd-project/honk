@@ -185,7 +185,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.routing = routing;
                 }
                 Field::Dns => {
-                    let mut dns: crate::dns::DnsConfig = map.next_value()?;
+                    let mut dns_val: serde_json::Value = map.next_value()?;
+                    strip_compat_dns_fields(&mut dns_val, self.diagnostics, &self.source);
+                    let mut dns: crate::dns::DnsConfig =
+                        serde_json::from_value(dns_val).map_err(A::Error::custom)?;
                     dns.normalize();
                     config.dns = dns;
                 }
@@ -200,7 +203,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.services.extend(sys_services);
                 }
                 Field::Experimental => {
-                    config.experimental = map.next_value()?;
+                    let mut exp_val: serde_json::Value = map.next_value()?;
+                    strip_compat_experimental_fields(&mut exp_val, self.diagnostics, &self.source);
+                    config.experimental =
+                        serde_json::from_value(exp_val).map_err(A::Error::custom)?;
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -313,6 +319,87 @@ fn record_experimental_warnings(
 ) {
     if let Some(diagnostic) = experimental.clash_api.exposure_diagnostic(source.clone()) {
         diagnostics.push(diagnostic);
+    }
+}
+
+fn strip_compat_experimental_fields(
+    value: &mut serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["v2ray_api", "debug"] {
+        if obj.remove(key).is_some() {
+            diagnostics.push(DetailedDiagnostic::warning(
+                "ignored-experimental-field",
+                source.clone(),
+                SettingPath::new("experimental").field(key),
+                crate::diagnostic::SafeValue::Redacted,
+                "sing-box experimental setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+            ));
+        }
+    }
+}
+
+fn strip_compat_dns_fields(
+    value: &mut serde_json::Value,
+    diagnostics: &mut Vec<DetailedDiagnostic>,
+    source: &SourceRef,
+) {
+    let Some(servers) = value
+        .get_mut("servers")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for (idx, server) in servers.iter_mut().enumerate() {
+        let Some(server_obj) = server.as_object_mut() else {
+            continue;
+        };
+        let index = idx + 1;
+        for key in [
+            "domain_resolver",
+            "inet4_bind_address",
+            "inet6_bind_address",
+            "bind_interface",
+            "routing_mark",
+            "connect_timeout",
+        ] {
+            if server_obj.remove(key).is_some() {
+                diagnostics.push(DetailedDiagnostic::warning(
+                    "ignored-dns-server-field",
+                    source.clone(),
+                    SettingPath::new("dns")
+                        .field("servers")
+                        .index(index)
+                        .field(key),
+                    crate::diagnostic::SafeValue::Redacted,
+                    "sing-box dns server setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+                ));
+            }
+        }
+        if let Some(tls_obj) = server_obj
+            .get_mut("tls")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for key in ["insecure", "alpn", "utls"] {
+                if tls_obj.remove(key).is_some() {
+                    diagnostics.push(DetailedDiagnostic::warning(
+                        "ignored-dns-server-field",
+                        source.clone(),
+                        SettingPath::new("dns")
+                            .field("servers")
+                            .index(index)
+                            .field("tls")
+                            .field(key),
+                        crate::diagnostic::SafeValue::Redacted,
+                        "sing-box dns server tls setting is accepted for compatibility but not implemented by honk-box; it has no effect",
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -771,5 +858,89 @@ impl<'de> Deserialize<'de> for Config {
         .deserialize(deserializer);
         report_detailed_diagnostics(&diagnostics);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn sing_box_compat_experimental_and_dns_server_fields_warn_not_fail() {
+        let input = r#"{
+            "dns": {
+                "servers": [
+                    {
+                        "type": "https",
+                        "tag": "doh",
+                        "server": "dns.example",
+                        "domain_resolver": "local",
+                        "inet4_bind_address": "127.0.0.1",
+                        "inet6_bind_address": "::1",
+                        "bind_interface": "eth0",
+                        "routing_mark": 255,
+                        "connect_timeout": "5s",
+                        "tls": {
+                            "enabled": true,
+                            "server_name": "dns.example",
+                            "insecure": true,
+                            "alpn": ["h2"],
+                            "utls": { "enabled": true, "fingerprint": "chrome" }
+                        }
+                    },
+                    {
+                        "type": "local",
+                        "tag": "local"
+                    }
+                ]
+            },
+            "experimental": {
+                "v2ray_api": { "listen": "127.0.0.1:8080" },
+                "debug": { "listen": "127.0.0.1:6060" }
+            }
+        }"#;
+        let mut diagnostics = Vec::new();
+        Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+            .expect("sing-box compat fields should parse with warnings");
+
+        let by_code = |code: &str| {
+            diagnostics
+                .iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.setting.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by_code("ignored-experimental-field"),
+            ["experimental.v2ray_api", "experimental.debug"]
+        );
+        assert_eq!(
+            by_code("ignored-dns-server-field"),
+            [
+                "dns.servers[1].domain_resolver",
+                "dns.servers[1].inet4_bind_address",
+                "dns.servers[1].inet6_bind_address",
+                "dns.servers[1].bind_interface",
+                "dns.servers[1].routing_mark",
+                "dns.servers[1].connect_timeout",
+                "dns.servers[1].tls.insecure",
+                "dns.servers[1].tls.alpn",
+                "dns.servers[1].tls.utls",
+            ]
+        );
+    }
+
+    #[test]
+    fn typos_in_experimental_and_dns_server_still_fail_closed() {
+        for raw in [
+            r#"{"experimental":{"clash_api_typo":{}}}"#,
+            r#"{"dns":{"servers":[{"type":"udp","tag":"u","server":"1.1.1.1","domain_resolvre":"local"}]}}"#,
+            r#"{"dns":{"servers":[{"type":"tls","tag":"t","server":"1.1.1.1","tls":{"enabled":true,"insecrue":true}}]}}"#,
+        ] {
+            assert!(
+                Config::from_json_str_with_detailed_diagnostics(raw, &mut Vec::new()).is_err(),
+                "expected typo config to fail closed: {raw}"
+            );
+        }
     }
 }

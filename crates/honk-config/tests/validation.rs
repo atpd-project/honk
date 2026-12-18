@@ -119,7 +119,7 @@ mod check_targets {
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
             assert_eq!(
                 error.diagnostic.setting.to_string(),
-                "global.udp_check_dns[1]"
+                "experimental.runtime.udp_check_dns[1]"
             );
             assert!(!format!("{error:?}").contains("PRIVATE"));
         }

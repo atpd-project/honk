@@ -225,6 +225,13 @@ impl DeviceIo {
             Self::Tokio(device) => device.try_send(buf),
         }
     }
+
+    #[cfg(windows)]
+    fn try_send_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Tokio(device) => device.try_send_vectored(bufs),
+        }
+    }
 }
 
 #[cfg(unix)]

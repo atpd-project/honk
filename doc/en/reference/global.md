@@ -70,7 +70,7 @@ The legacy `.dae` DSL parser has been removed; configuration is JSON (see the [c
 | `auto_config_kernel_parameter` | `false` | Best-effort sysctl setup flag on Linux (ignored on Android). |
 | `nfqueue_enable` | Linux: `true`; Android: `false` | Held-first-packet NFQUEUE 320 staging for ambiguous LAN-forwarded UDP. Requires real eBPF and a restart. |
 | `dial_mode` | `"domain"` | Destination-domain discovery mode: `ip`, `domain`, `domain+`, or `domain++`; see [Dial modes](#dial-modes). |
-| `vpn_server_bypass` | omitted (disabled) | External VPN server bypass object; see [VPN server bypass](#vpn-server-bypass). |
+| `vpn_server_bypass` | omitted (disabled) | External VPN server bypass object; see [`vpn_server_bypass`](#vpn_server_bypass). |
 
 ### `vpn_server_bypass`
 

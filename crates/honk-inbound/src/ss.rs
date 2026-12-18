@@ -136,6 +136,24 @@ pub async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let kind = CipherKind::from_method(cfg.method.as_deref().unwrap_or(""))?;
+    let password = cfg
+        .password
+        .as_deref()
+        .or_else(|| cfg.users.first().map(|u| u.credential.as_str()))
+        .unwrap_or("");
+    let master_key = Arc::new(evp_bytes_to_key(password, kind.key_len()));
+    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
+    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
+
+    // Bind both TCP and (optional) UDP sockets before spawning any task so a
+    // UDP bind failure never leaks an already-spawned TCP listener task.
+    let tcp_listener = crate::bind_tcp_listener(listen).await?;
+    let udp_socket = if cfg.udp_enabled() {
+        Some(Arc::new(UdpSocket::bind(listen).await?))
+    } else {
+        None
+    };
+
     let managed_handle = if cfg.managed {
         let initial: Vec<(String, String)> = cfg
             .effective_users()
@@ -148,18 +166,9 @@ pub async fn spawn(
     } else {
         None
     };
-    let password = cfg
-        .password
-        .as_deref()
-        .or_else(|| cfg.users.first().map(|u| u.credential.as_str()))
-        .unwrap_or("");
-    let master_key = Arc::new(evp_bytes_to_key(password, kind.key_len()));
-    let mux_enabled = cfg.multiplex.as_ref().is_some_and(|m| m.enabled);
-    let server_transport = crate::transport::ServerTransport::from_config(cfg.transport.as_ref())?;
     let mut tasks = Vec::new();
 
     // TCP listener
-    let tcp_listener = crate::bind_tcp_listener(listen).await?;
     let tcp_name = cfg.tag.clone();
     let tcp_key = Arc::clone(&master_key);
     let tcp_managed = managed_handle.clone();
@@ -224,8 +233,7 @@ pub async fn spawn(
     }));
 
     // Optional UDP listener
-    if cfg.udp_enabled() {
-        let udp_socket = Arc::new(UdpSocket::bind(listen).await?);
+    if let Some(udp_socket) = udp_socket {
         let udp_name = cfg.tag.clone();
         tasks.push(tokio::spawn(async move {
             run_udp(
@@ -670,10 +678,35 @@ where
     Ok(())
 }
 
+const MAX_UDP_SESSIONS: usize = 2048;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+
 struct UdpSessionEntry {
     transport: Arc<dyn honk_adapter::PacketTransport>,
     last_active: Arc<Mutex<Instant>>,
     reply_task: JoinHandle<()>,
+}
+
+fn evict_udp_sessions(map: &mut HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>, now: Instant) {
+    map.retain(|_, v| {
+        let alive = now.saturating_duration_since(*v.last_active.lock()) < UDP_SESSION_IDLE_TTL;
+        if !alive {
+            v.reply_task.abort();
+        }
+        alive
+    });
+    while map.len() >= MAX_UDP_SESSIONS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, v)| *v.last_active.lock())
+            .map(|(k, _)| k.clone())
+            && let Some(evicted) = map.remove(&oldest)
+        {
+            evicted.reply_task.abort();
+        } else {
+            break;
+        }
+    }
 }
 
 async fn run_udp(
@@ -744,17 +777,7 @@ async fn run_udp(
         let key = (client_addr, target.clone());
 
         let transport = {
-            let mut map = sessions.lock();
-            if map.len() > 4096 {
-                let cutoff = Instant::now() - Duration::from_secs(60);
-                map.retain(|_, v| {
-                    let alive = *v.last_active.lock() > cutoff;
-                    if !alive {
-                        v.reply_task.abort();
-                    }
-                    alive
-                });
-            }
+            let map = sessions.lock();
             map.get(&key).map(|entry| {
                 *entry.last_active.lock() = Instant::now();
                 Arc::clone(&entry.transport)
@@ -816,14 +839,18 @@ async fn run_udp(
                         }
                     }
                 });
-                sessions.lock().insert(
+                let mut map = sessions.lock();
+                evict_udp_sessions(&mut map, Instant::now());
+                if let Some(prev) = map.insert(
                     key,
                     UdpSessionEntry {
                         transport: Arc::clone(&t),
                         last_active,
                         reply_task,
                     },
-                );
+                ) {
+                    prev.reply_task.abort();
+                }
                 t
             }
         };
@@ -1037,5 +1064,138 @@ mod tests {
         let (res, got) = run_relay(wire, 128 * 1024, MAX_CHUNK, true).await;
         res.unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[derive(Debug)]
+    struct DummyUdpTransport;
+
+    #[async_trait::async_trait]
+    impl honk_adapter::PacketTransport for DummyUdpTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            "127.0.0.1:0".parse().unwrap()
+        }
+        async fn send_packet(&self, _data: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        async fn recv_packet(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            std::future::pending().await
+        }
+    }
+
+    struct DummyRouter;
+
+    #[async_trait::async_trait]
+    impl InboundRouter for DummyRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            Ok(Arc::new(DummyUdpTransport))
+        }
+    }
+
+    #[tokio::test]
+    async fn ss_spawn_binds_udp_before_spawning_tcp_task() {
+        // Occupy a UDP port while leaving the same TCP port free.
+        let occupied_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listen = occupied_udp.local_addr().unwrap();
+
+        let cfg = SsInboundConfig {
+            tag: "ss-bind-test".into(),
+            listen: Some(listen.to_string()),
+            method: Some("aes-128-gcm".into()),
+            password: Some("test-pw".into()),
+            network: Some("tcp,udp".into()),
+            ..Default::default()
+        };
+
+        let res = spawn(cfg, listen, Arc::new(DummyRouter)).await;
+        assert!(
+            res.is_err(),
+            "spawn must fail when UDP port is already bound"
+        );
+
+        // TCP port must not be leaked by an already-spawned accept loop.
+        let probe_tcp = std::net::TcpListener::bind(listen);
+        assert!(
+            probe_tcp.is_ok(),
+            "TCP listener must be dropped on UDP bind failure"
+        );
+        drop(occupied_udp);
+    }
+
+    #[tokio::test]
+    async fn ss_udp_session_eviction_enforces_hard_cap_and_aborts_tasks() {
+        let mut map: HashMap<(SocketAddr, TargetAddr), UdpSessionEntry> = HashMap::new();
+        let transport: Arc<dyn honk_adapter::PacketTransport> = Arc::new(DummyUdpTransport);
+        let now = Instant::now();
+
+        // Insert MAX_UDP_SESSIONS fresh entries; index 0 is least-recently active.
+        let mut oldest_task_probe = None;
+        for i in 0..MAX_UDP_SESSIONS {
+            let client = SocketAddr::from(([127, 0, 0, 1], 10000 + i as u16));
+            let target = TargetAddr::Ip("1.1.1.1:53".parse().unwrap());
+            let last_active = Arc::new(Mutex::new(
+                now - Duration::from_millis((MAX_UDP_SESSIONS - i) as u64),
+            ));
+            let reply_task = tokio::spawn(std::future::pending::<()>());
+            if i == 0 {
+                oldest_task_probe = Some(reply_task.abort_handle());
+            }
+            map.insert(
+                (client, target),
+                UdpSessionEntry {
+                    transport: Arc::clone(&transport),
+                    last_active,
+                    reply_task,
+                },
+            );
+        }
+
+        evict_udp_sessions(&mut map, now);
+        tokio::task::yield_now().await;
+
+        assert_eq!(map.len(), MAX_UDP_SESSIONS - 1);
+        let oldest_key = (
+            SocketAddr::from(([127, 0, 0, 1], 10000)),
+            TargetAddr::Ip("1.1.1.1:53".parse().unwrap()),
+        );
+        assert!(!map.contains_key(&oldest_key));
+        assert!(oldest_task_probe.unwrap().is_finished());
+
+        // Also verify idle expiry aborts reply_task.
+        let expired_key = (
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            TargetAddr::Ip("8.8.8.8:53".parse().unwrap()),
+        );
+        let expired_task = tokio::spawn(std::future::pending::<()>());
+        let expired_probe = expired_task.abort_handle();
+        map.insert(
+            expired_key.clone(),
+            UdpSessionEntry {
+                transport,
+                last_active: Arc::new(Mutex::new(
+                    now - UDP_SESSION_IDLE_TTL - Duration::from_secs(1),
+                )),
+                reply_task: expired_task,
+            },
+        );
+        evict_udp_sessions(&mut map, now);
+        tokio::task::yield_now().await;
+
+        assert!(!map.contains_key(&expired_key));
+        assert!(expired_probe.is_finished());
+
+        for (_, entry) in map.drain() {
+            entry.reply_task.abort();
+        }
     }
 }

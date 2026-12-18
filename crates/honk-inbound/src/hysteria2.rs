@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
@@ -19,7 +19,7 @@ use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -32,6 +32,9 @@ const MAX_FIELD_SECTION: u64 = 64 * 1024;
 const MAX_ADDRESS_LENGTH: u64 = 2048;
 const MAX_PADDING_LENGTH: u64 = 4096;
 const MAX_MASQUERADE_BODY: usize = 2 * 1024 * 1024;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Hy2ServerPolicy {
@@ -87,7 +90,6 @@ pub async fn spawn(
     let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "hysteria2", &[b"h3"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
-    transport.keep_alive_interval(Some(Duration::from_secs(10)));
     transport.initial_rtt(Duration::from_millis(20));
     transport.initial_mtu(1252);
     let mut mtud = quinn::MtuDiscoveryConfig::default();
@@ -193,21 +195,40 @@ async fn handle_connection(
     });
 
     let authed_user: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+    let (auth_tx, mut auth_rx) = watch::channel(false);
+
+    let auth_watchdog = {
+        let conn = conn.clone();
+        let authed = Arc::clone(&authed_user);
+        let name = inbound_name.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(AUTH_TIMEOUT, auth_rx.wait_for(|&ok| ok))
+                .await
+                .is_err()
+                && authed.get().is_none()
+            {
+                debug!(inbound = %name, %peer, "hysteria2 auth deadline exceeded");
+                conn.close(quinn::VarInt::from_u32(0), b"auth timeout");
+            }
+        })
+    };
 
     // Bidirectional streams: H3 auth / masquerade and TCP 0x401 requests.
     let bi_conn = conn.clone();
     let bi_auth = Arc::clone(&authed_user);
+    let bi_auth_tx = auth_tx.clone();
     let bi_router = Arc::clone(&router);
     let bi_name = inbound_name.clone();
     let bi_policy = policy.clone();
     let bi_task = tokio::spawn(async move {
         while let Ok((send, recv)) = bi_conn.accept_bi().await {
             let auth = Arc::clone(&bi_auth);
+            let auth_tx = bi_auth_tx.clone();
             let policy = bi_policy.clone();
             let router = Arc::clone(&bi_router);
             let name = bi_name.clone();
             tokio::spawn(async move {
-                handle_bi_stream(send, recv, peer, auth, &policy, &name, router).await;
+                handle_bi_stream(send, recv, peer, auth, auth_tx, &policy, &name, router).await;
             });
         }
     });
@@ -215,6 +236,7 @@ async fn handle_connection(
     // QUIC datagrams: Hysteria2 UDP sessions with multi-fragment reassembly.
     struct UdpSession {
         transport: Arc<dyn PacketTransport>,
+        last_active: Arc<parking_lot::Mutex<Instant>>,
         reply_task: JoinHandle<()>,
     }
     let sessions: Arc<Mutex<HashMap<u32, UdpSession>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -254,11 +276,16 @@ async fn handle_connection(
             assembled.into_vec()
         };
 
-        let transport = {
-            let mut guard = sessions.lock().await;
-            if let Some(existing) = guard.get(&session_id) {
+        let existing = {
+            let guard = sessions.lock().await;
+            guard.get(&session_id).map(|existing| {
+                *existing.last_active.lock() = Instant::now();
                 Arc::clone(&existing.transport)
-            } else {
+            })
+        };
+        let transport = match existing {
+            Some(t) => t,
+            None => {
                 let meta = InboundMeta {
                     inbound_name: inbound_name.clone(),
                     inbound_type: "hysteria2",
@@ -268,15 +295,18 @@ async fn handle_connection(
                 };
                 match router.open_udp(&meta, &target).await {
                     Ok(t) => {
+                        let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
                         let t_recv = Arc::clone(&t);
                         let conn_reply = conn.clone();
                         let pkt_counter = Arc::clone(&next_pkt_id);
+                        let reply_active = Arc::clone(&last_active);
                         let reply_task = tokio::spawn(async move {
                             let mut buf = vec![0u8; MAX_UDP_SIZE];
                             loop {
                                 let Ok((n, src)) = t_recv.recv_packet(&mut buf).await else {
                                     break;
                                 };
+                                *reply_active.lock() = Instant::now();
                                 let addr_str = src.to_string();
                                 let pkt_id = pkt_counter.fetch_add(1, Ordering::Relaxed);
                                 let max_dg = conn_reply.max_datagram_size().unwrap_or(1200);
@@ -296,13 +326,40 @@ async fn handle_connection(
                                 }
                             }
                         });
-                        guard.insert(
+                        let mut guard = sessions.lock().await;
+                        let now = Instant::now();
+                        guard.retain(|id, s| {
+                            let alive = now.saturating_duration_since(*s.last_active.lock())
+                                < UDP_SESSION_IDLE_TTL;
+                            if !alive {
+                                s.reply_task.abort();
+                                defrags.remove(id);
+                            }
+                            alive
+                        });
+                        while guard.len() >= MAX_UDP_SESSIONS {
+                            if let Some(oldest) = guard
+                                .iter()
+                                .min_by_key(|(_, s)| *s.last_active.lock())
+                                .map(|(&k, _)| k)
+                                && let Some(evicted) = guard.remove(&oldest)
+                            {
+                                evicted.reply_task.abort();
+                                defrags.remove(&oldest);
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(prev) = guard.insert(
                             session_id,
                             UdpSession {
                                 transport: Arc::clone(&t),
+                                last_active,
                                 reply_task,
                             },
-                        );
+                        ) {
+                            prev.reply_task.abort();
+                        }
                         t
                     }
                     Err(err) => {
@@ -318,6 +375,7 @@ async fn handle_connection(
         }
     }
 
+    auth_watchdog.abort();
     uni_task.abort();
     bi_task.abort();
     for (_, sess) in sessions.lock().await.drain() {
@@ -325,11 +383,13 @@ async fn handle_connection(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_bi_stream(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     peer: SocketAddr,
     authed_user: Arc<OnceLock<String>>,
+    auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
     inbound_name: &str,
     router: Arc<dyn InboundRouter>,
@@ -339,7 +399,7 @@ async fn handle_bi_stream(
     };
     match frame_type {
         H3_FRAME_HEADERS => {
-            handle_http3_request(&mut send, &mut recv, authed_user, policy).await;
+            handle_http3_request(&mut send, &mut recv, authed_user, auth_tx, policy).await;
         }
         FRAME_TYPE_TCP_REQUEST => {
             if let Some(auth_user) = authed_user.get() {
@@ -354,6 +414,7 @@ async fn handle_http3_request(
     send: &mut quinn::SendStream,
     recv: &mut quinn::RecvStream,
     authed_user_slot: Arc<OnceLock<String>>,
+    auth_tx: watch::Sender<bool>,
     policy: &Hy2ServerPolicy,
 ) {
     let Ok(len) = read_varint_stream(recv).await else {
@@ -391,6 +452,7 @@ async fn handle_http3_request(
     {
         debug!(user = user_name, "hysteria2 user authenticated");
         let _ = authed_user_slot.set(user_name.to_owned());
+        let _ = auth_tx.send(true);
         let padding = random_padding(64, 512);
         let section = qpack_encode_response_fields(&[
             (":status", "233"),

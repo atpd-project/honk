@@ -28,8 +28,9 @@ use tracing::debug;
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const COMMAND_PING: u8 = 0;
-const QUIC_PROXY_MAX_SESSIONS: usize = 1024;
-const QUIC_PROXY_IDLE_TTL: Duration = Duration::from_secs(120);
+const MAX_UDP_SESSIONS: usize = 2048;
+const MAX_CONN_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 
 enum ServerSnellStream<S> {
     V4(V4Conn<S>),
@@ -309,9 +310,14 @@ async fn handle_snell_udp_loop<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    struct SnellUdpSession {
+        transport: Arc<dyn PacketTransport>,
+        last_active: Arc<parking_lot::Mutex<Instant>>,
+        reply_task: JoinHandle<()>,
+    }
+
     let (reply_tx, mut reply_rx) = mpsc::channel::<(SocketAddr, Vec<u8>)>(256);
-    let mut sessions: HashMap<TargetAddr, Arc<dyn PacketTransport>> = HashMap::new();
-    let mut reply_tasks: Vec<JoinHandle<()>> = Vec::new();
+    let mut sessions: HashMap<TargetAddr, SnellUdpSession> = HashMap::new();
     let mut frame_buf = vec![0u8; max_frame];
     let meta = InboundMeta {
         inbound_name: inbound_name.to_owned(),
@@ -329,8 +335,8 @@ where
                     Ok(n) => n,
                     Err(e) if is_zero_chunk(&e) => break,
                     Err(e) => {
-                        for t in reply_tasks {
-                            t.abort();
+                        for (_, s) in sessions.drain() {
+                            s.reply_task.abort();
                         }
                         return Err(e);
                     }
@@ -338,23 +344,57 @@ where
                 let Some((target, payload)) = parse_udp_request_frame(&frame_buf[..n]) else {
                     continue;
                 };
-                let transport = if let Some(t) = sessions.get(&target) {
-                    Arc::clone(t)
+                let transport = if let Some(s) = sessions.get(&target) {
+                    *s.last_active.lock() = Instant::now();
+                    Arc::clone(&s.transport)
                 } else {
                     let Ok(t) = router.open_udp(&meta, &target).await else {
                         continue;
                     };
+                    let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
                     let t_recv = Arc::clone(&t);
                     let tx = reply_tx.clone();
-                    reply_tasks.push(tokio::spawn(async move {
+                    let reply_active = Arc::clone(&last_active);
+                    let reply_task = tokio::spawn(async move {
                         let mut rbuf = vec![0u8; 65535];
                         while let Ok((rn, src)) = t_recv.recv_packet(&mut rbuf).await {
+                            *reply_active.lock() = Instant::now();
                             if tx.send((src, rbuf[..rn].to_vec())).await.is_err() {
                                 break;
                             }
                         }
-                    }));
-                    sessions.insert(target, Arc::clone(&t));
+                    });
+                    let now = Instant::now();
+                    sessions.retain(|_, s| {
+                        let alive =
+                            now.saturating_duration_since(*s.last_active.lock()) < UDP_SESSION_IDLE_TTL;
+                        if !alive {
+                            s.reply_task.abort();
+                        }
+                        alive
+                    });
+                    while sessions.len() >= MAX_CONN_UDP_SESSIONS {
+                        if let Some(oldest) = sessions
+                            .iter()
+                            .min_by_key(|(_, s)| *s.last_active.lock())
+                            .map(|(k, _)| k.clone())
+                            && let Some(evicted) = sessions.remove(&oldest)
+                        {
+                            evicted.reply_task.abort();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(prev) = sessions.insert(
+                        target,
+                        SnellUdpSession {
+                            transport: Arc::clone(&t),
+                            last_active,
+                            reply_task,
+                        },
+                    ) {
+                        prev.reply_task.abort();
+                    }
                     t
                 };
                 let _ = transport.send_packet(payload).await;
@@ -368,8 +408,8 @@ where
         }
     }
 
-    for t in reply_tasks {
-        t.abort();
+    for (_, s) in sessions.drain() {
+        s.reply_task.abort();
     }
     Ok(())
 }
@@ -438,6 +478,35 @@ fn encode_udp_response_frame(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+struct QuicSession {
+    target: TargetAddr,
+    transport: Arc<dyn PacketTransport>,
+    reply_task: JoinHandle<()>,
+    last_used: Instant,
+}
+
+fn evict_quic_sessions(guard: &mut HashMap<SocketAddr, QuicSession>, now: Instant) {
+    guard.retain(|_, s| {
+        let alive = now.saturating_duration_since(s.last_used) < UDP_SESSION_IDLE_TTL;
+        if !alive {
+            s.reply_task.abort();
+        }
+        alive
+    });
+    while guard.len() >= MAX_UDP_SESSIONS {
+        if let Some(oldest) = guard
+            .iter()
+            .min_by_key(|(_, s)| s.last_used)
+            .map(|(&k, _)| k)
+            && let Some(evicted) = guard.remove(&oldest)
+        {
+            evicted.reply_task.abort();
+        } else {
+            break;
+        }
+    }
+}
+
 async fn run_quic_proxy_udp(
     sock: Arc<UdpSocket>,
     psk: Arc<[u8]>,
@@ -445,13 +514,6 @@ async fn run_quic_proxy_udp(
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
 ) {
-    struct QuicSession {
-        target: TargetAddr,
-        transport: Arc<dyn PacketTransport>,
-        reply_task: JoinHandle<()>,
-        last_used: Instant,
-    }
-
     let sessions: Arc<Mutex<HashMap<SocketAddr, QuicSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let mut buf = vec![0u8; 65535];
@@ -523,16 +585,7 @@ async fn run_quic_proxy_udp(
                 }
             });
             let mut guard = sessions.lock().await;
-            guard.retain(|_, s| now.duration_since(s.last_used) < QUIC_PROXY_IDLE_TTL);
-            if guard.len() >= QUIC_PROXY_MAX_SESSIONS
-                && let Some(oldest) = guard
-                    .iter()
-                    .min_by_key(|(_, s)| s.last_used)
-                    .map(|(k, _)| *k)
-                && let Some(evicted) = guard.remove(&oldest)
-            {
-                evicted.reply_task.abort();
-            }
+            evict_quic_sessions(&mut guard, now);
             if let Some(replaced) = guard.insert(
                 peer,
                 QuicSession {
@@ -750,7 +803,10 @@ mod tests {
         client.write_packet_frame(&uot).await.unwrap();
 
         let mut rbuf = [0u8; 256];
-        let n = client.read(&mut rbuf).await.unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(5), client.read(&mut rbuf))
+            .await
+            .expect("snell uot reply timeout")
+            .unwrap();
         assert_eq!(&rbuf[7..n], b"snell-uot-ping");
         assert_eq!(router.last_user.lock().unwrap().as_deref(), Some("alice"));
         drop(client);
@@ -780,12 +836,18 @@ mod tests {
         .unwrap();
         cli_udp.send(&init).await.unwrap();
         let mut got = [0u8; 64];
-        let gn = cli_udp.recv(&mut got).await.unwrap();
+        let gn = tokio::time::timeout(Duration::from_secs(5), cli_udp.recv(&mut got))
+            .await
+            .expect("snell quic_proxy init reply timeout")
+            .unwrap();
         assert_eq!(&got[..gn], &init_payload);
 
         let short_pkt = [0x41u8, 0x11, 0x22, 0x33];
         cli_udp.send(&short_pkt).await.unwrap();
-        let sn = cli_udp.recv(&mut got).await.unwrap();
+        let sn = tokio::time::timeout(Duration::from_secs(5), cli_udp.recv(&mut got))
+            .await
+            .expect("snell quic_proxy short reply timeout")
+            .unwrap();
         assert_eq!(&got[..sn], &short_pkt);
 
         qp_task.abort();
@@ -810,5 +872,82 @@ mod tests {
 
         assert_eq!(resolve_snell_user(&[], b"").unwrap(), None);
         assert_eq!(resolve_snell_user(&[], b"spoofed-user").unwrap(), None);
+    }
+
+    #[derive(Debug)]
+    struct DummyUdpTransport;
+
+    #[async_trait]
+    impl PacketTransport for DummyUdpTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            "127.0.0.1:0".parse().unwrap()
+        }
+        async fn send_packet(&self, _data: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        async fn recv_packet(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn snell_quic_session_eviction_aborts_expired_and_lru_reply_tasks() {
+        let mut guard: HashMap<SocketAddr, QuicSession> = HashMap::new();
+        let transport: Arc<dyn PacketTransport> = Arc::new(DummyUdpTransport);
+        let now = Instant::now();
+
+        // 1. Expired session removed by retain() must abort its reply_task (B-M8).
+        let expired_peer = SocketAddr::from(([127, 0, 0, 1], 9000));
+        let expired_task = tokio::spawn(std::future::pending::<()>());
+        let expired_probe = expired_task.abort_handle();
+        guard.insert(
+            expired_peer,
+            QuicSession {
+                target: TargetAddr::Ip("1.1.1.1:443".parse().unwrap()),
+                transport: Arc::clone(&transport),
+                reply_task: expired_task,
+                last_used: now - UDP_SESSION_IDLE_TTL - Duration::from_secs(1),
+            },
+        );
+
+        evict_quic_sessions(&mut guard, now);
+        tokio::task::yield_now().await;
+        assert!(guard.is_empty());
+        assert!(
+            expired_probe.is_finished(),
+            "retain eviction must abort expired reply_task"
+        );
+
+        // 2. Hard cap MAX_UDP_SESSIONS evicts oldest active session and aborts its reply_task.
+        let mut oldest_probe = None;
+        for i in 0..MAX_UDP_SESSIONS {
+            let peer = SocketAddr::from(([127, 0, 0, 1], 10000 + i as u16));
+            let reply_task = tokio::spawn(std::future::pending::<()>());
+            if i == 0 {
+                oldest_probe = Some(reply_task.abort_handle());
+            }
+            guard.insert(
+                peer,
+                QuicSession {
+                    target: TargetAddr::Ip("1.1.1.1:443".parse().unwrap()),
+                    transport: Arc::clone(&transport),
+                    reply_task,
+                    last_used: now - Duration::from_millis((MAX_UDP_SESSIONS - i) as u64),
+                },
+            );
+        }
+
+        evict_quic_sessions(&mut guard, now);
+        tokio::task::yield_now().await;
+        assert_eq!(guard.len(), MAX_UDP_SESSIONS - 1);
+        assert!(!guard.contains_key(&SocketAddr::from(([127, 0, 0, 1], 10000))));
+        assert!(
+            oldest_probe.unwrap().is_finished(),
+            "LRU eviction must abort oldest reply_task"
+        );
+
+        for (_, s) in guard.drain() {
+            s.reply_task.abort();
+        }
     }
 }

@@ -31,6 +31,35 @@ struct UdpSession {
     reply_task: JoinHandle<()>,
 }
 
+fn evict_udp_sessions(
+    map: &mut HashMap<(SocketAddr, SocketAddr), UdpSession>,
+    udp_timeout: Duration,
+    now: Instant,
+) {
+    if map.len() < MAX_UDP_SESSIONS {
+        return;
+    }
+    map.retain(|_, v| {
+        let alive = now.saturating_duration_since(*v.last_active.lock()) < udp_timeout;
+        if !alive {
+            v.reply_task.abort();
+        }
+        alive
+    });
+    while map.len() >= MAX_UDP_SESSIONS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, v)| *v.last_active.lock())
+            .map(|(&k, _)| k)
+            && let Some(evicted) = map.remove(&oldest)
+        {
+            evicted.reply_task.abort();
+        } else {
+            break;
+        }
+    }
+}
+
 /// Bridges [`honk_tun::FlowSink`] TCP/UDP flows into any [`InboundRouter`].
 pub struct RouterFlowSink {
     inbound_name: String,
@@ -87,17 +116,7 @@ impl FlowSink for RouterFlowSink {
     fn udp(&self, flow: FlowKey, payload: &[u8], reply: &Arc<dyn UdpReply>) {
         let key = (flow.src, flow.dst);
         let existing = {
-            let mut map = self.udp_sessions.lock();
-            if map.len() >= MAX_UDP_SESSIONS {
-                let cutoff = Instant::now() - self.udp_timeout;
-                map.retain(|_, v| {
-                    let alive = *v.last_active.lock() > cutoff;
-                    if !alive {
-                        v.reply_task.abort();
-                    }
-                    alive
-                });
-            }
+            let map = self.udp_sessions.lock();
             map.get(&key).map(|entry| {
                 *entry.last_active.lock() = Instant::now();
                 Arc::clone(&entry.transport)
@@ -116,6 +135,7 @@ impl FlowSink for RouterFlowSink {
         let sessions = Arc::clone(&self.udp_sessions);
         let reply = Arc::clone(reply);
         let name = self.inbound_name.clone();
+        let udp_timeout = self.udp_timeout;
         tokio::spawn(async move {
             let meta = InboundMeta {
                 inbound_name: name,
@@ -146,6 +166,9 @@ impl FlowSink for RouterFlowSink {
             });
             let _ = transport.send_packet(&payload).await;
             let mut map = sessions.lock();
+            if !map.contains_key(&key) {
+                evict_udp_sessions(&mut map, udp_timeout, Instant::now());
+            }
             if let Some(prev) = map.insert(
                 key,
                 UdpSession {
@@ -347,5 +370,65 @@ mod tests {
             ..Default::default()
         };
         assert!(build_tun_options("tun-bad", &tun).is_err());
+    }
+
+    #[derive(Debug)]
+    struct DummyUdpTransport;
+
+    #[async_trait::async_trait]
+    impl PacketTransport for DummyUdpTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            "127.0.0.1:0".parse().unwrap()
+        }
+        async fn send_packet(&self, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv_packet(&self, _buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn tun_udp_session_eviction_enforces_hard_cap_4096_and_aborts_oldest() {
+        let mut map: HashMap<(SocketAddr, SocketAddr), UdpSession> = HashMap::new();
+        let transport: Arc<dyn PacketTransport> = Arc::new(DummyUdpTransport);
+        let now = Instant::now();
+        let dst: SocketAddr = "1.1.1.1:53".parse().unwrap();
+
+        let mut oldest_probe = None;
+        for i in 0..MAX_UDP_SESSIONS {
+            let src =
+                SocketAddr::from(([10, 0, (i / 256) as u8, (i % 256) as u8], 10000 + i as u16));
+            let last_active = Arc::new(Mutex::new(
+                now - Duration::from_millis((MAX_UDP_SESSIONS - i) as u64),
+            ));
+            let reply_task = tokio::spawn(std::future::pending::<()>());
+            if i == 0 {
+                oldest_probe = Some(reply_task.abort_handle());
+            }
+            map.insert(
+                (src, dst),
+                UdpSession {
+                    transport: Arc::clone(&transport),
+                    last_active,
+                    reply_task,
+                },
+            );
+        }
+
+        evict_udp_sessions(&mut map, DEFAULT_UDP_TIMEOUT, now);
+        tokio::task::yield_now().await;
+
+        assert_eq!(map.len(), MAX_UDP_SESSIONS - 1);
+        let oldest_key = (SocketAddr::from(([10, 0, 0, 0], 10000)), dst);
+        assert!(!map.contains_key(&oldest_key));
+        assert!(
+            oldest_probe.unwrap().is_finished(),
+            "hard-cap LRU eviction must abort oldest reply_task"
+        );
+
+        for (_, s) in map.drain() {
+            s.reply_task.abort();
+        }
     }
 }

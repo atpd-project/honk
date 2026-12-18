@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
+use std::time::{Duration, Instant};
 
 use honk_adapter::PacketTransport;
 use honk_config::inbound::VlessInboundConfig;
@@ -36,6 +37,40 @@ const VISION_FLOW: &str = "xtls-rprx-vision";
 const VISION_CMD_CONTINUE: u8 = 0x00;
 const VISION_CMD_END: u8 = 0x01;
 const VISION_CMD_DIRECT: u8 = 0x02;
+
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+
+struct UdpSession {
+    transport: Arc<dyn PacketTransport>,
+    last_active: Arc<parking_lot::Mutex<Instant>>,
+    reply_task: JoinHandle<()>,
+}
+
+fn evict_udp_sessions<K: Eq + std::hash::Hash + Clone>(
+    sessions: &mut HashMap<K, UdpSession>,
+    now: Instant,
+) {
+    sessions.retain(|_, s| {
+        let alive = now.saturating_duration_since(*s.last_active.lock()) < UDP_SESSION_IDLE_TTL;
+        if !alive {
+            s.reply_task.abort();
+        }
+        alive
+    });
+    while sessions.len() >= MAX_UDP_SESSIONS {
+        if let Some(oldest) = sessions
+            .iter()
+            .min_by_key(|(_, s)| *s.last_active.lock())
+            .map(|(k, _)| k.clone())
+            && let Some(evicted) = sessions.remove(&oldest)
+        {
+            evicted.reply_task.abort();
+        } else {
+            break;
+        }
+    }
+}
 
 struct VlessUser {
     name: String,
@@ -352,11 +387,7 @@ where
             }
         }
     });
-    let mut sessions: std::collections::HashMap<
-        TargetAddr,
-        Arc<dyn honk_adapter::PacketTransport>,
-    > = std::collections::HashMap::new();
-    let mut reply_tasks = Vec::new();
+    let mut sessions: HashMap<TargetAddr, UdpSession> = HashMap::new();
     let mut len_buf = [0u8; 2];
     let mut pkt_buf = Vec::new();
     while rd.read_exact(&mut len_buf).await.is_ok() {
@@ -382,23 +413,37 @@ where
         let port = u16::from_be_bytes([after_ip[0], after_ip[1]]);
         let dst = TargetAddr::Ip(SocketAddr::new(ip, port));
         let payload = &after_ip[2..];
-        let transport = if let Some(t) = sessions.get(&dst) {
-            Arc::clone(t)
+        let transport = if let Some(s) = sessions.get(&dst) {
+            *s.last_active.lock() = Instant::now();
+            Arc::clone(&s.transport)
         } else {
             let Ok(t) = router.open_udp(meta, &dst).await else {
                 continue;
             };
+            let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
             let t_recv = Arc::clone(&t);
             let tx = reply_tx.clone();
-            reply_tasks.push(tokio::spawn(async move {
+            let reply_active = Arc::clone(&last_active);
+            let reply_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];
                 while let Ok((n, src)) = t_recv.recv_packet(&mut buf).await {
+                    *reply_active.lock() = Instant::now();
                     if tx.send((src, buf[..n].to_vec())).await.is_err() {
                         break;
                     }
                 }
-            }));
-            sessions.insert(dst, Arc::clone(&t));
+            });
+            evict_udp_sessions(&mut sessions, Instant::now());
+            if let Some(prev) = sessions.insert(
+                dst,
+                UdpSession {
+                    transport: Arc::clone(&t),
+                    last_active,
+                    reply_task,
+                },
+            ) {
+                prev.reply_task.abort();
+            }
             t
         };
         if transport.send_packet(payload).await.is_err() {
@@ -406,8 +451,8 @@ where
         }
     }
     writer_task.abort();
-    for t in reply_tasks {
-        t.abort();
+    for (_, s) in sessions.drain() {
+        s.reply_task.abort();
     }
     Ok(())
 }
@@ -1702,7 +1747,7 @@ where
     stream.flush().await?;
     let (mut reader, writer) = tokio::io::split(stream);
     let writer = Arc::new(Mutex::new(writer));
-    let mut sessions: HashMap<u16, (Arc<dyn PacketTransport>, JoinHandle<()>)> = HashMap::new();
+    let mut sessions: HashMap<u16, UdpSession> = HashMap::new();
     let mut meta_buf = Vec::new();
     let mut payload_buf = Vec::new();
 
@@ -1711,8 +1756,8 @@ where
             Ok(n) => n as usize,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(e) => {
-                for (_, (_, t)) in sessions.drain() {
-                    t.abort();
+                for (_, s) in sessions.drain() {
+                    s.reply_task.abort();
                 }
                 return Err(e);
             }
@@ -1744,12 +1789,15 @@ where
                     && let Some(target) = parse_xudp_target(&meta_buf[4..])
                     && let Ok(udp) = router.open_udp(&meta, &target).await
                 {
+                    let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
                     let reply_udp = Arc::clone(&udp);
                     let reply_writer = Arc::clone(&writer);
+                    let reply_active = Arc::clone(&last_active);
                     let reply_task = tokio::spawn(async move {
                         let mut rbuf = vec![0u8; 65535];
                         let mut frame = Vec::with_capacity(2048);
                         while let Ok((n, remote_src)) = reply_udp.recv_packet(&mut rbuf).await {
+                            *reply_active.lock() = Instant::now();
                             let Ok(data_len) = u16::try_from(n) else {
                                 continue;
                             };
@@ -1785,15 +1833,28 @@ where
                             }
                         }
                     });
-                    sessions.insert(id, (udp, reply_task));
+                    evict_udp_sessions(&mut sessions, Instant::now());
+                    if let Some(prev) = sessions.insert(
+                        id,
+                        UdpSession {
+                            transport: udp,
+                            last_active,
+                            reply_task,
+                        },
+                    ) {
+                        prev.reply_task.abort();
+                    }
                 }
-                if has_data && let Some((udp, _)) = sessions.get(&id) {
-                    let _ = udp.send_packet(&payload_buf).await;
+                if let Some(s) = sessions.get(&id) {
+                    *s.last_active.lock() = Instant::now();
+                    if has_data {
+                        let _ = s.transport.send_packet(&payload_buf).await;
+                    }
                 }
             }
             XUDP_STATUS_END => {
-                if let Some((_, task)) = sessions.remove(&id) {
-                    task.abort();
+                if let Some(s) = sessions.remove(&id) {
+                    s.reply_task.abort();
                 }
             }
             XUDP_STATUS_KEEPALIVE => {}
@@ -1801,8 +1862,8 @@ where
         }
     }
 
-    for (_, (_, task)) in sessions.drain() {
-        task.abort();
+    for (_, s) in sessions.drain() {
+        s.reply_task.abort();
     }
     Ok(())
 }

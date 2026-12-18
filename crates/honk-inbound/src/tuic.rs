@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use honk_adapter::PacketTransport;
@@ -30,7 +30,9 @@ const ATYP_IPV4: u8 = 0x01;
 const ATYP_IPV6: u8 = 0x02;
 const ATYP_NONE: u8 = 0xff;
 
-const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct TuicCredential {
@@ -241,7 +243,6 @@ pub async fn spawn(
     let crypto = crate::tls::build_quic_server_config(cfg.tls.as_ref(), "tuic", &[b"h3", b"tuic"])?;
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
-    transport.keep_alive_interval(Some(Duration::from_secs(10)));
     transport.initial_rtt(Duration::from_millis(20));
     transport.initial_mtu(1252);
     let mut mtud = quinn::MtuDiscoveryConfig::default();
@@ -306,6 +307,7 @@ pub async fn spawn(
 
 struct UdpSessionEntry {
     transport: Arc<dyn PacketTransport>,
+    last_active: Arc<parking_lot::Mutex<Instant>>,
     recv_task: JoinHandle<()>,
 }
 
@@ -313,10 +315,13 @@ async fn wait_authenticated(
     auth_user: &Arc<RwLock<Option<String>>>,
     auth_notify: &Arc<Notify>,
 ) -> Option<String> {
+    let notified = auth_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     if let Some(u) = auth_user.read().await.clone() {
         return Some(u);
     }
-    let _ = tokio::time::timeout(AUTH_TIMEOUT, auth_notify.notified()).await;
+    let _ = tokio::time::timeout(AUTH_TIMEOUT, notified).await;
     auth_user.read().await.clone()
 }
 
@@ -331,6 +336,19 @@ async fn serve_connection(
     let auth_notify = Arc::new(Notify::new());
     let udp_sessions: Arc<Mutex<HashMap<u16, UdpSessionEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
+
+    let auth_watchdog = {
+        let conn = conn.clone();
+        let auth_user = Arc::clone(&auth_user);
+        let auth_notify = Arc::clone(&auth_notify);
+        let name = inbound_name.clone();
+        tokio::spawn(async move {
+            if wait_authenticated(&auth_user, &auth_notify).await.is_none() {
+                debug!(inbound = %name, %peer, "tuic auth deadline exceeded");
+                conn.close(quinn::VarInt::from_u32(1), b"auth timeout");
+            }
+        })
+    };
 
     // 1. Unidirectional streams: CMD_AUTHENTICATE, CMD_PACKET (quic mode), CMD_DISSOCIATE
     let uni_conn = conn.clone();
@@ -389,6 +407,9 @@ async fn serve_connection(
                         }
                     }
                     CMD_DISSOCIATE => {
+                        if auth_user.read().await.is_none() {
+                            return;
+                        }
                         let mut id_buf = [0u8; 2];
                         if recv.read_exact(&mut id_buf).await.is_ok() {
                             let assoc_id = u16::from_be_bytes(id_buf);
@@ -440,6 +461,9 @@ async fn serve_connection(
             }
             match dg[1] {
                 CMD_HEARTBEAT => {
+                    if dg_auth.read().await.is_none() {
+                        continue;
+                    }
                     let _ =
                         dg_conn.send_datagram(Bytes::from_static(&[TUIC_VERSION, CMD_HEARTBEAT]));
                 }
@@ -525,6 +549,7 @@ async fn serve_connection(
         });
     }
 
+    auth_watchdog.abort();
     uni_task.abort();
     dg_task.abort();
     let mut sessions = udp_sessions.lock().await;
@@ -546,11 +571,10 @@ async fn forward_udp_packet(
     user: &str,
     router: &Arc<dyn InboundRouter>,
 ) {
-    let existing = sessions
-        .lock()
-        .await
-        .get(&assoc_id)
-        .map(|e| Arc::clone(&e.transport));
+    let existing = sessions.lock().await.get(&assoc_id).map(|e| {
+        *e.last_active.lock() = Instant::now();
+        Arc::clone(&e.transport)
+    });
     let transport = match existing {
         Some(t) => t,
         None => {
@@ -564,13 +588,16 @@ async fn forward_udp_packet(
             let Ok(t) = router.open_udp(&meta, &target).await else {
                 return;
             };
+            let last_active = Arc::new(parking_lot::Mutex::new(Instant::now()));
             let t_rx = Arc::clone(&t);
             let conn_rx = conn.clone();
             let reply_target = target.clone();
+            let reply_active = Arc::clone(&last_active);
             let recv_task = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65535];
                 let mut pkt_id = 0u16;
                 while let Ok((n, _from)) = t_rx.recv_packet(&mut buf).await {
+                    *reply_active.lock() = Instant::now();
                     pkt_id = pkt_id.wrapping_add(1);
                     let frame = encode_tuic_packet(assoc_id, pkt_id, &reply_target, &buf[..n]);
                     if over_stream {
@@ -583,13 +610,38 @@ async fn forward_udp_packet(
                     }
                 }
             });
-            sessions.lock().await.insert(
+            let mut guard = sessions.lock().await;
+            let now = Instant::now();
+            guard.retain(|_, e| {
+                let alive =
+                    now.saturating_duration_since(*e.last_active.lock()) < UDP_SESSION_IDLE_TTL;
+                if !alive {
+                    e.recv_task.abort();
+                }
+                alive
+            });
+            while guard.len() >= MAX_UDP_SESSIONS {
+                if let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, e)| *e.last_active.lock())
+                    .map(|(&k, _)| k)
+                    && let Some(evicted) = guard.remove(&oldest)
+                {
+                    evicted.recv_task.abort();
+                } else {
+                    break;
+                }
+            }
+            if let Some(prev) = guard.insert(
                 assoc_id,
                 UdpSessionEntry {
                     transport: Arc::clone(&t),
+                    last_active,
                     recv_task,
                 },
-            );
+            ) {
+                prev.recv_task.abort();
+            }
             t
         }
     };
@@ -754,6 +806,101 @@ mod tests {
         ps.stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"hello-tuic");
         drop(ps);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn tuic_rejects_pre_auth_heartbeat_and_dissociate() {
+        use boring::asn1::Asn1Time;
+        use boring::ec::{EcGroup, EcKey};
+        use boring::hash::MessageDigest;
+        use boring::nid::Nid;
+        use boring::pkey::PKey;
+        use boring::x509::{X509Builder, X509NameBuilder};
+        use honk_transport::quic::boring::{BoringQuicClientConfig, BoringQuicOptions};
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = EcKey::generate(&group).unwrap();
+        let pkey = PKey::from_ec_key(ec).unwrap();
+        let mut name_b = X509NameBuilder::new().unwrap();
+        name_b.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name_b.build();
+        let mut cert_b = X509Builder::new().unwrap();
+        cert_b.set_version(2).unwrap();
+        cert_b.set_subject_name(&name).unwrap();
+        cert_b.set_issuer_name(&name).unwrap();
+        cert_b.set_pubkey(&pkey).unwrap();
+        let nb = Asn1Time::days_from_now(0).unwrap();
+        let na = Asn1Time::days_from_now(30).unwrap();
+        cert_b.set_not_before(&nb).unwrap();
+        cert_b.set_not_after(&na).unwrap();
+        cert_b.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert_pem = String::from_utf8(cert_b.build().to_pem().unwrap()).unwrap();
+        let key_pem = String::from_utf8(pkey.private_key_to_pem_pkcs8().unwrap()).unwrap();
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listen = probe.local_addr().unwrap();
+        drop(probe);
+
+        let cfg = TuicInboundConfig {
+            tag: "tuic-preauth-test".into(),
+            listen: Some(listen.to_string()),
+            uuid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+            password: Some("secret-pw".into()),
+            tls: Some(honk_config::inbound::InboundTlsConfig {
+                enabled: Some(true),
+                certificate: vec![cert_pem],
+                key: vec![key_pem],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let task = spawn(cfg, listen, Arc::new(EchoRouter))
+            .await
+            .expect("spawn tuic");
+
+        let crypto = BoringQuicClientConfig::new(BoringQuicOptions {
+            alpn_wire: b"\x02h3".to_vec(),
+            skip_cert_verify: true,
+            ..Default::default()
+        })
+        .expect("boring quic client config");
+        let client_cfg = quinn::ClientConfig::new(Arc::new(crypto));
+        let mut endpoint =
+            Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client endpoint");
+        endpoint.set_default_client_config(client_cfg);
+
+        let conn = endpoint
+            .connect(listen, "localhost")
+            .expect("connect")
+            .await
+            .expect("handshake");
+
+        // Unauthenticated peer sends CMD_HEARTBEAT datagram: must be ignored.
+        conn.send_datagram(Bytes::from_static(&[TUIC_VERSION, CMD_HEARTBEAT]))
+            .expect("send heartbeat");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), conn.read_datagram())
+                .await
+                .is_err(),
+            "unauthenticated peer must not receive heartbeat reply"
+        );
+
+        // Unauthenticated peer sends CMD_DISSOCIATE uni stream: must be ignored without reply.
+        let mut uni = conn.open_uni().await.expect("open uni");
+        uni.write_all(&[TUIC_VERSION, CMD_DISSOCIATE, 0x00, 0x01])
+            .await
+            .expect("write dissociate");
+        let _ = uni.finish();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), conn.read_datagram())
+                .await
+                .is_err(),
+            "unauthenticated dissociate must not trigger datagram response"
+        );
+
+        conn.close(quinn::VarInt::from_u32(0), b"done");
         task.abort();
     }
 }

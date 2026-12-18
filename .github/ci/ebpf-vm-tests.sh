@@ -79,7 +79,7 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
     ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes
   )
 else
-  "$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
+  (exec -a "$(basename "$HONK_EBPF_RUNTIME_TEST_BIN")" "$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::tests --ignored --test-threads=1) \
     2>&1 | tee "$log_dir/honk-core-real.log"
   required_real_tests=(
     ebpf::real::tests::bare_load_holds_no_tracing_links

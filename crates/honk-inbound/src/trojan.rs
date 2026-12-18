@@ -1,20 +1,91 @@
 //! Trojan TLS TCP/UDP server inbound (BoringSSL 5.2).
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use honk_config::inbound::TrojanInboundConfig;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::debug;
 
 use crate::socks_addr::{encode_socket_addr, read_socks_addr};
-use crate::{InboundMeta, InboundRouter, relay_bidirectional};
+use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
 const CMD_CONNECT: u8 = 0x01;
 const CMD_UDP_ASSOCIATE: u8 = 0x03;
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const UDP_REPLY_QUEUE_CAP: usize = 256;
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct UdpSession {
+    transport: Arc<dyn honk_adapter::PacketTransport>,
+    reply_task: JoinHandle<()>,
+    last_active_ms: Arc<AtomicU64>,
+}
+
+impl Drop for UdpSession {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
+fn elapsed_ms(started_at: Instant) -> u64 {
+    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn prune_idle_sessions(sessions: &mut HashMap<TargetAddr, UdpSession>, now_ms: u64) {
+    let idle_ms = u64::try_from(UDP_SESSION_IDLE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    sessions.retain(|_, sess| {
+        !sess.reply_task.is_finished()
+            && now_ms.saturating_sub(sess.last_active_ms.load(Ordering::Relaxed)) < idle_ms
+    });
+}
+
+fn spawn_udp_reply_task(
+    udp_recv: Arc<dyn honk_adapter::PacketTransport>,
+    reply_tx: mpsc::Sender<(SocketAddr, Vec<u8>)>,
+    started_at: Instant,
+    last_active_ms: Arc<AtomicU64>,
+) -> JoinHandle<()> {
+    let idle_ms = u64::try_from(UDP_SESSION_IDLE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65535];
+        loop {
+            match tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, udp_recv.recv_packet(&mut buf))
+                .await
+            {
+                Ok(Ok((n, src))) => {
+                    last_active_ms.store(elapsed_ms(started_at), Ordering::Relaxed);
+                    if reply_tx.send((src, buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    let now_ms = elapsed_ms(started_at);
+                    if now_ms.saturating_sub(last_active_ms.load(Ordering::Relaxed)) >= idle_ms {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
 
 pub async fn spawn(
     cfg: TrojanInboundConfig,
@@ -176,33 +247,37 @@ where
             Ok(())
         }
         CMD_UDP_ASSOCIATE => {
-            let udp = router.open_udp(&meta, &target).await?;
             reader.finish_head();
             let (mut reader, mut writer) = tokio::io::split(reader);
-            let udp_recv = Arc::clone(&udp);
-            let reply_task = tokio::spawn(async move {
-                let mut buf = vec![0u8; 65535];
+            let (reply_tx, mut reply_rx) =
+                mpsc::channel::<(SocketAddr, Vec<u8>)>(UDP_REPLY_QUEUE_CAP);
+            let _writer_guard = AbortOnDrop(tokio::spawn(async move {
                 let mut frame = Vec::with_capacity(2048);
-                while let Ok((n, src)) = udp_recv.recv_packet(&mut buf).await {
-                    let Ok(len) = u16::try_from(n) else {
+                while let Some((src, data)) = reply_rx.recv().await {
+                    let Ok(len) = u16::try_from(data.len()) else {
                         continue;
                     };
                     frame.clear();
                     encode_socket_addr(src, &mut frame);
                     frame.extend_from_slice(&len.to_be_bytes());
                     frame.extend_from_slice(b"\r\n");
-                    frame.extend_from_slice(&buf[..n]);
+                    frame.extend_from_slice(&data);
                     if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
                         break;
                     }
                 }
-            });
+            }));
 
+            let started_at = Instant::now();
+            let mut sessions: HashMap<TargetAddr, UdpSession> = HashMap::new();
             let mut pkt_buf = Vec::new();
             loop {
-                if read_socks_addr(&mut reader).await.is_err() {
+                if reply_tx.is_closed() {
                     break;
                 }
+                let Ok(dst) = read_socks_addr(&mut reader).await else {
+                    break;
+                };
                 let mut hdr = [0u8; 4];
                 if reader.read_exact(&mut hdr).await.is_err() {
                     break;
@@ -215,16 +290,221 @@ where
                 if reader.read_exact(&mut pkt_buf).await.is_err() {
                     break;
                 }
-                if udp.send_packet(&pkt_buf).await.is_err() {
-                    break;
+
+                let now_ms = elapsed_ms(started_at);
+                let transport = if let Some(sess) = sessions.get(&dst)
+                    && !sess.reply_task.is_finished()
+                {
+                    sess.last_active_ms.store(now_ms, Ordering::Relaxed);
+                    Arc::clone(&sess.transport)
+                } else {
+                    sessions.remove(&dst);
+                    prune_idle_sessions(&mut sessions, now_ms);
+                    if sessions.len() >= MAX_UDP_SESSIONS
+                        && let Some(oldest_key) = sessions
+                            .iter()
+                            .min_by_key(|(_, s)| s.last_active_ms.load(Ordering::Relaxed))
+                            .map(|(k, _)| k.clone())
+                    {
+                        sessions.remove(&oldest_key);
+                    }
+                    let Ok(t) = router.open_udp(&meta, &dst).await else {
+                        debug!(inbound = inbound_name, ?dst, "trojan open_udp failed");
+                        continue;
+                    };
+                    let last_active_ms = Arc::new(AtomicU64::new(elapsed_ms(started_at)));
+                    let reply_task = spawn_udp_reply_task(
+                        Arc::clone(&t),
+                        reply_tx.clone(),
+                        started_at,
+                        Arc::clone(&last_active_ms),
+                    );
+                    sessions.insert(
+                        dst.clone(),
+                        UdpSession {
+                            transport: Arc::clone(&t),
+                            reply_task,
+                            last_active_ms,
+                        },
+                    );
+                    t
+                };
+
+                if transport.send_packet(&pkt_buf).await.is_err() {
+                    sessions.remove(&dst);
                 }
             }
-            reply_task.abort();
             Ok(())
         }
         _ => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "unsupported trojan command",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use honk_adapter::PacketTransport;
+    use parking_lot::Mutex as SyncMutex;
+
+    #[derive(Debug)]
+    struct MockTargetTransport {
+        target: SocketAddr,
+        log: Arc<SyncMutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        tx: mpsc::Sender<Vec<u8>>,
+        rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
+    }
+
+    #[async_trait]
+    impl PacketTransport for MockTargetTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            self.target
+        }
+
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            self.log.lock().push((self.target, data.to_vec()));
+            let mut reply = b"echo:".to_vec();
+            reply.extend_from_slice(data);
+            self.tx
+                .send(reply)
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mock closed"))
+        }
+
+        async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            let mut rx = self.rx.lock().await;
+            let Some(pkt) = rx.recv().await else {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mock closed"));
+            };
+            let n = pkt.len().min(buf.len());
+            buf[..n].copy_from_slice(&pkt[..n]);
+            Ok((n, self.target))
+        }
+    }
+
+    struct MultiTargetUdpRouter {
+        log: Arc<SyncMutex<Vec<(SocketAddr, Vec<u8>)>>>,
+    }
+
+    #[async_trait]
+    impl InboundRouter for MultiTargetUdpRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            let TargetAddr::Ip(addr) = *target else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "ip only"));
+            };
+            let (tx, rx) = mpsc::channel(16);
+            Ok(Arc::new(MockTargetTransport {
+                target: addr,
+                log: Arc::clone(&self.log),
+                tx,
+                rx: tokio::sync::Mutex::new(rx),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn trojan_udp_multi_target_routes_per_packet() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let password = "secret-trojan-password";
+        let user_hashes = vec![("alice".to_owned(), trojan_password_hash(password))];
+        let peer: SocketAddr = "127.0.0.1:46000".parse().unwrap();
+        let log = Arc::new(SyncMutex::new(Vec::new()));
+        let router = Arc::new(MultiTargetUdpRouter {
+            log: Arc::clone(&log),
+        });
+
+        let server_task = tokio::spawn(async move {
+            handle_client(server, peer, &user_hashes, "trojan-in", false, router).await
+        });
+
+        let target_a: SocketAddr = "198.51.100.1:5353".parse().unwrap();
+        let target_b: SocketAddr = "203.0.113.2:4433".parse().unwrap();
+
+        // Trojan UDP associate handshake referencing target_a.
+        let mut req = Vec::new();
+        req.extend_from_slice(&trojan_password_hash(password));
+        req.extend_from_slice(b"\r\n");
+        req.push(CMD_UDP_ASSOCIATE);
+        encode_socket_addr(target_a, &mut req);
+        req.extend_from_slice(b"\r\n");
+
+        // Packet 1 -> target_a
+        encode_socket_addr(target_a, &mut req);
+        req.extend_from_slice(&(6u16).to_be_bytes());
+        req.extend_from_slice(b"\r\n");
+        req.extend_from_slice(b"ping-a");
+
+        // Packet 2 -> target_b (must NOT be misrouted to target_a)
+        encode_socket_addr(target_b, &mut req);
+        req.extend_from_slice(&(6u16).to_be_bytes());
+        req.extend_from_slice(b"\r\n");
+        req.extend_from_slice(b"ping-b");
+
+        client.write_all(&req).await.unwrap();
+        client.flush().await.unwrap();
+
+        let mut replies = HashMap::new();
+        for _ in 0..2 {
+            let src = read_socks_addr(&mut client).await.unwrap();
+            let mut hdr = [0u8; 4];
+            client.read_exact(&mut hdr).await.unwrap();
+            assert_eq!(&hdr[2..4], b"\r\n");
+            let len = u16::from_be_bytes([hdr[0], hdr[1]]) as usize;
+            let mut payload = vec![0u8; len];
+            client.read_exact(&mut payload).await.unwrap();
+            replies.insert(src, payload);
+        }
+
+        assert_eq!(
+            replies.get(&TargetAddr::Ip(target_a)).map(Vec::as_slice),
+            Some(b"echo:ping-a".as_slice())
+        );
+        assert_eq!(
+            replies.get(&TargetAddr::Ip(target_b)).map(Vec::as_slice),
+            Some(b"echo:ping-b".as_slice())
+        );
+
+        let recorded = log.lock().clone();
+        assert!(recorded.contains(&(target_a, b"ping-a".to_vec())));
+        assert!(recorded.contains(&(target_b, b"ping-b".to_vec())));
+
+        drop(client);
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn trojan_rejects_wrong_password() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let user_hashes = vec![("alice".to_owned(), trojan_password_hash("correct"))];
+        let peer: SocketAddr = "127.0.0.1:46001".parse().unwrap();
+        let router = Arc::new(MultiTargetUdpRouter {
+            log: Arc::new(SyncMutex::new(Vec::new())),
+        });
+
+        let server_task = tokio::spawn(async move {
+            handle_client(server, peer, &user_hashes, "trojan-in", false, router).await
+        });
+
+        client
+            .write_all(&trojan_password_hash("wrong"))
+            .await
+            .unwrap();
+        let err = server_task.await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 }

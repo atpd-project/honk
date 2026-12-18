@@ -5,7 +5,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use honk_config::inbound::AnyTlsInboundConfig;
@@ -14,6 +16,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::PollSender;
 use tracing::debug;
 
@@ -36,8 +39,74 @@ const CMD_SERVER_SETTINGS: u8 = 10;
 const MAX_FRAME_PAYLOAD: usize = 16 * 1024;
 const WRITER_QUEUE_CAP: usize = 256;
 const STREAM_QUEUE_CAP: usize = 64;
+const MAX_UOT_SESSIONS: usize = 256;
+const UOT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const UOT_REPLY_QUEUE_CAP: usize = 256;
 const UOT_V1_MAGIC_HOST: &str = "sp.udp-over-tcp.arpa";
 const UOT_V2_MAGIC_HOST: &str = "sp.v2.udp-over-tcp.arpa";
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct UotUdpSession {
+    transport: Arc<dyn honk_adapter::PacketTransport>,
+    reply_task: JoinHandle<()>,
+    last_active_ms: Arc<AtomicU64>,
+}
+
+impl Drop for UotUdpSession {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
+fn elapsed_ms(started_at: Instant) -> u64 {
+    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn prune_idle_uot_sessions(sessions: &mut HashMap<TargetAddr, UotUdpSession>, now_ms: u64) {
+    let idle_ms = u64::try_from(UOT_SESSION_IDLE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    sessions.retain(|_, sess| {
+        !sess.reply_task.is_finished()
+            && now_ms.saturating_sub(sess.last_active_ms.load(Ordering::Relaxed)) < idle_ms
+    });
+}
+
+fn spawn_uot_reply_task(
+    udp_recv: Arc<dyn honk_adapter::PacketTransport>,
+    reply_tx: mpsc::Sender<(SocketAddr, Vec<u8>)>,
+    started_at: Instant,
+    last_active_ms: Arc<AtomicU64>,
+) -> JoinHandle<()> {
+    let idle_ms = u64::try_from(UOT_SESSION_IDLE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65535];
+        loop {
+            match tokio::time::timeout(UOT_SESSION_IDLE_TIMEOUT, udp_recv.recv_packet(&mut buf))
+                .await
+            {
+                Ok(Ok((n, src))) => {
+                    last_active_ms.store(elapsed_ms(started_at), Ordering::Relaxed);
+                    if reply_tx.send((src, buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    let now_ms = elapsed_ms(started_at);
+                    if now_ms.saturating_sub(last_active_ms.load(Ordering::Relaxed)) >= idle_ms {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
 
 struct OutboundFrame {
     cmd: u8,
@@ -361,7 +430,8 @@ async fn handle_logical_stream(
                 payload: Bytes::new(),
             })
             .await;
-        let _ = handle_uot_stream(&mut reader, is_v2, &meta, router).await;
+        reader.finish_head();
+        let _ = handle_uot_stream(reader, is_v2, &meta, router).await;
         let _ = writer_tx
             .send(OutboundFrame {
                 cmd: CMD_FIN,
@@ -403,17 +473,17 @@ async fn handle_logical_stream(
 }
 
 async fn handle_uot_stream<S>(
-    stream: &mut S,
+    mut stream: S,
     is_v2: bool,
     meta: &InboundMeta,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (is_connect, initial_target) = if is_v2 {
         let flag = stream.read_u8().await?;
-        let dst = read_socks_addr(stream).await?;
+        let dst = read_socks_addr(&mut stream).await?;
         (flag != 0, Some(dst))
     } else {
         (false, None)
@@ -459,46 +529,92 @@ where
     } else {
         // Non-connect UoT: each packet carries `[UoT v1 ATYP addr][u16 BE len][payload]`
         // where UoT v1 ATYP is IPv4=0x00, IPv6=0x01, Domain=0x02.
-        let mut transport_opt: Option<Arc<dyn honk_adapter::PacketTransport>> = match initial_target
-        {
-            Some(ref dst) if !matches!(dst, TargetAddr::Ip(s) if s.ip().is_unspecified() && s.port() == 0) => {
-                Some(router.open_udp(meta, dst).await?)
+        let (mut r, mut w) = tokio::io::split(stream);
+        let (reply_tx, mut reply_rx) = mpsc::channel::<(SocketAddr, Vec<u8>)>(UOT_REPLY_QUEUE_CAP);
+        let _writer_guard = AbortOnDrop(tokio::spawn(async move {
+            let mut frame = Vec::with_capacity(2048);
+            while let Some((from, data)) = reply_rx.recv().await {
+                let Ok(len) = u16::try_from(data.len()) else {
+                    continue;
+                };
+                frame.clear();
+                encode_uot_v1_socket_addr(from, &mut frame);
+                frame.extend_from_slice(&len.to_be_bytes());
+                frame.extend_from_slice(&data);
+                if w.write_all(&frame).await.is_err() || w.flush().await.is_err() {
+                    break;
+                }
             }
-            _ => None,
-        };
-        let mut buf = vec![0u8; 65535];
+        }));
+
+        let started_at = Instant::now();
+        let mut sessions: HashMap<TargetAddr, UotUdpSession> = HashMap::new();
+        let mut pkt_buf = Vec::new();
         loop {
-            let dst = match read_uot_v1_addr(stream).await {
+            if reply_tx.is_closed() {
+                break;
+            }
+            let dst = match read_uot_v1_addr(&mut r).await {
                 Ok(d) => d,
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
                 Err(e) => return Err(e),
             };
-            let len = stream.read_u16().await? as usize;
-            let mut payload = vec![0u8; len];
-            stream.read_exact(&mut payload).await?;
-            let transport = match transport_opt.as_ref() {
-                Some(t) => Arc::clone(t),
-                None => {
-                    let t = router.open_udp(meta, &dst).await?;
-                    transport_opt = Some(Arc::clone(&t));
-                    t
-                }
+            let len = match r.read_u16().await {
+                Ok(n) => n as usize,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                Err(e) => return Err(e),
             };
-            transport.send_packet(&payload).await?;
-            if let Ok(Ok((n, from))) = tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                transport.recv_packet(&mut buf),
-            )
-            .await
+            pkt_buf.resize(len, 0);
+            match r.read_exact(&mut pkt_buf).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                Err(e) => return Err(e),
+            }
+
+            let now_ms = elapsed_ms(started_at);
+            let transport = if let Some(sess) = sessions.get(&dst)
+                && !sess.reply_task.is_finished()
             {
-                let mut frame = Vec::with_capacity(32 + n);
-                encode_uot_v1_socket_addr(from, &mut frame);
-                frame.extend_from_slice(&(n as u16).to_be_bytes());
-                frame.extend_from_slice(&buf[..n]);
-                stream.write_all(&frame).await?;
-                stream.flush().await?;
+                sess.last_active_ms.store(now_ms, Ordering::Relaxed);
+                Arc::clone(&sess.transport)
+            } else {
+                sessions.remove(&dst);
+                prune_idle_uot_sessions(&mut sessions, now_ms);
+                if sessions.len() >= MAX_UOT_SESSIONS
+                    && let Some(oldest_key) = sessions
+                        .iter()
+                        .min_by_key(|(_, s)| s.last_active_ms.load(Ordering::Relaxed))
+                        .map(|(k, _)| k.clone())
+                {
+                    sessions.remove(&oldest_key);
+                }
+                let Ok(t) = router.open_udp(meta, &dst).await else {
+                    debug!(inbound = %meta.inbound_name, ?dst, "anytls UoT open_udp failed");
+                    continue;
+                };
+                let last_active_ms = Arc::new(AtomicU64::new(elapsed_ms(started_at)));
+                let reply_task = spawn_uot_reply_task(
+                    Arc::clone(&t),
+                    reply_tx.clone(),
+                    started_at,
+                    Arc::clone(&last_active_ms),
+                );
+                sessions.insert(
+                    dst.clone(),
+                    UotUdpSession {
+                        transport: Arc::clone(&t),
+                        reply_task,
+                        last_active_ms,
+                    },
+                );
+                t
+            };
+
+            if transport.send_packet(&pkt_buf).await.is_err() {
+                sessions.remove(&dst);
             }
         }
+        Ok(())
     }
 }
 
@@ -823,5 +939,164 @@ mod tests {
         client.write_all(&0u16.to_be_bytes()).await.unwrap();
         let err = server_task.await.unwrap().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[derive(Debug)]
+    struct MockUotTargetTransport {
+        target: SocketAddr,
+        log: Arc<parking_lot::Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        tx: mpsc::Sender<Vec<u8>>,
+        rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
+    }
+
+    #[async_trait]
+    impl honk_adapter::PacketTransport for MockUotTargetTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            self.target
+        }
+
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            self.log.lock().push((self.target, data.to_vec()));
+            let mut reply = b"echo:".to_vec();
+            reply.extend_from_slice(data);
+            self.tx
+                .send(reply)
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mock closed"))
+        }
+
+        async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            let mut rx = self.rx.lock().await;
+            let Some(pkt) = rx.recv().await else {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mock closed"));
+            };
+            let n = pkt.len().min(buf.len());
+            buf[..n].copy_from_slice(&pkt[..n]);
+            Ok((n, self.target))
+        }
+    }
+
+    struct MultiTargetUotRouter {
+        log: Arc<parking_lot::Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+    }
+
+    #[async_trait]
+    impl InboundRouter for MultiTargetUotRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            let TargetAddr::Ip(addr) = *target else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "ip only"));
+            };
+            let (tx, rx) = mpsc::channel(16);
+            Ok(Arc::new(MockUotTargetTransport {
+                target: addr,
+                log: Arc::clone(&self.log),
+                tx,
+                rx: tokio::sync::Mutex::new(rx),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn anytls_uot_v2_non_connect_multi_target_routing() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let password = "secret-anytls-uot";
+        let user_hashes = vec![(
+            "alice".to_owned(),
+            Sha256::digest(password.as_bytes()).into(),
+        )];
+        let peer: SocketAddr = "127.0.0.1:45002".parse().unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let router = Arc::new(MultiTargetUotRouter {
+            log: Arc::clone(&log),
+        });
+
+        let server_task = tokio::spawn(async move {
+            serve_session(server, peer, &user_hashes, None, "anytls-in", router).await
+        });
+
+        // 1. Auth header
+        let hash: [u8; 32] = Sha256::digest(password.as_bytes()).into();
+        client.write_all(&hash).await.unwrap();
+        client.write_all(&0u16.to_be_bytes()).await.unwrap();
+
+        // 2. Open UoT v2 non-connect stream on sid=1
+        write_frame(&mut client, CMD_SYN, 1, &[]).await.unwrap();
+        let target_a: SocketAddr = "198.51.100.10:5300".parse().unwrap();
+        let target_b: SocketAddr = "203.0.113.20:8443".parse().unwrap();
+
+        let mut uot_payload = Vec::new();
+        // SOCKS5 domain target: sp.v2.udp-over-tcp.arpa:0
+        uot_payload.push(0x03);
+        uot_payload.push(UOT_V2_MAGIC_HOST.len() as u8);
+        uot_payload.extend_from_slice(UOT_V2_MAGIC_HOST.as_bytes());
+        uot_payload.extend_from_slice(&0u16.to_be_bytes());
+        // UoT v2 header: isConnect = 0, destination = 0.0.0.0:0
+        uot_payload.push(0);
+        encode_socket_addr("0.0.0.0:0".parse().unwrap(), &mut uot_payload);
+        // Packet 1 -> target_a
+        encode_uot_v1_socket_addr(target_a, &mut uot_payload);
+        uot_payload.extend_from_slice(&(5u16).to_be_bytes());
+        uot_payload.extend_from_slice(b"uot-a");
+        // Packet 2 -> target_b
+        encode_uot_v1_socket_addr(target_b, &mut uot_payload);
+        uot_payload.extend_from_slice(&(5u16).to_be_bytes());
+        uot_payload.extend_from_slice(b"uot-b");
+
+        write_frame(&mut client, CMD_PSH, 1, &uot_payload)
+            .await
+            .unwrap();
+
+        let (cmd_ack, sid_ack, pay_ack) = read_frame(&mut client).await.unwrap();
+        assert_eq!((cmd_ack, sid_ack), (CMD_SYNACK, 1));
+        assert!(pay_ack.is_empty());
+
+        // Read PSH frames until both UoT v1 replies are assembled.
+        // Each IPv4 reply is 1(atyp) + 4(ip) + 2(port) + 2(len) + 10("echo:uot-x") = 19 bytes.
+        let mut raw_replies = Vec::new();
+        while raw_replies.len() < 38 {
+            let (cmd, sid, pay) = read_frame(&mut client).await.unwrap();
+            assert_eq!(sid, 1);
+            assert_eq!(cmd, CMD_PSH);
+            raw_replies.extend_from_slice(&pay);
+        }
+
+        let mut cursor = io::Cursor::new(raw_replies);
+        let mut replies = HashMap::new();
+        for _ in 0..2 {
+            let src = read_uot_v1_addr(&mut cursor).await.unwrap();
+            let len = cursor.read_u16().await.unwrap() as usize;
+            let mut body = vec![0u8; len];
+            cursor.read_exact(&mut body).await.unwrap();
+            replies.insert(src, body);
+        }
+
+        assert_eq!(
+            replies.get(&TargetAddr::Ip(target_a)).map(Vec::as_slice),
+            Some(b"echo:uot-a".as_slice())
+        );
+        assert_eq!(
+            replies.get(&TargetAddr::Ip(target_b)).map(Vec::as_slice),
+            Some(b"echo:uot-b".as_slice())
+        );
+
+        let recorded = log.lock().clone();
+        assert!(recorded.contains(&(target_a, b"uot-a".to_vec())));
+        assert!(recorded.contains(&(target_b, b"uot-b".to_vec())));
+
+        write_frame(&mut client, CMD_FIN, 1, &[]).await.unwrap();
+        drop(client);
+        server_task.await.unwrap().unwrap();
     }
 }

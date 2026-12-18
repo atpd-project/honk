@@ -223,6 +223,21 @@ fn tun_redirect_tproxy_direct_roundtrip_and_validation() {
     bad_direct.override_port = Some(0);
     assert!(bad_direct.validate().is_err());
 
+    // Reject direct inbound with neither override_address nor override_port.
+    let mut no_override_direct = dir.clone();
+    no_override_direct.override_address = None;
+    no_override_direct.override_port = None;
+    assert!(no_override_direct.validate().is_err());
+
+    // Allow direct inbound with only override_address or only override_port.
+    let mut addr_only_direct = dir.clone();
+    addr_only_direct.override_port = None;
+    assert!(addr_only_direct.validate().is_ok());
+
+    let mut port_only_direct = dir.clone();
+    port_only_direct.override_address = None;
+    assert!(port_only_direct.validate().is_ok());
+
     // Reject invalid dns_mode and congestion values.
     let mut bad_dns_mode = cfg.inbounds[0].clone();
     bad_dns_mode.as_tun_mut().unwrap().dns_mode = Some("bogus".into());

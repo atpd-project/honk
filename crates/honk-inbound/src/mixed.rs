@@ -2,16 +2,21 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use honk_adapter::PacketTransport;
 use honk_config::inbound::MixedInboundConfig;
+use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tracing::debug;
+
+const MAX_UDP_SESSIONS: usize = 256;
+const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
@@ -296,14 +301,69 @@ async fn handle_socks5(
     }
 }
 
+struct UdpAssocSession {
+    transport: Arc<dyn PacketTransport>,
+    last_active: Arc<Mutex<Instant>>,
+    reply_task: JoinHandle<()>,
+}
+
+impl Drop for UdpAssocSession {
+    fn drop(&mut self) {
+        self.reply_task.abort();
+    }
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+fn same_peer_addr(a: SocketAddr, b: SocketAddr) -> bool {
+    normalize_ip(a.ip()) == normalize_ip(b.ip()) && a.port() == b.port()
+}
+
+fn prune_udp_sessions(
+    sessions: &mut HashMap<TargetAddr, UdpAssocSession>,
+    now: Instant,
+    idle_timeout: Duration,
+) {
+    sessions.retain(|_, s| {
+        !s.reply_task.is_finished()
+            && now.saturating_duration_since(*s.last_active.lock()) < idle_timeout
+    });
+}
+
 async fn handle_socks5_udp_associate(
-    mut stream: TcpStream,
+    stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
     auth_user: Option<String>,
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
-    let _client_hint = read_socks_addr(&mut stream).await?;
+    handle_socks5_udp_associate_with_limits(
+        stream,
+        src_addr,
+        name,
+        auth_user,
+        router,
+        MAX_UDP_SESSIONS,
+        UDP_SESSION_IDLE_TIMEOUT,
+    )
+    .await
+}
+
+async fn handle_socks5_udp_associate_with_limits(
+    mut stream: TcpStream,
+    src_addr: SocketAddr,
+    name: &str,
+    auth_user: Option<String>,
+    router: Arc<dyn InboundRouter>,
+    max_sessions: usize,
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    let client_hint = read_socks_addr(&mut stream).await?;
     let bind_addr = SocketAddr::new(stream.local_addr()?.ip(), 0);
     let udp_sock = Arc::new(UdpSocket::bind(bind_addr).await?);
     let local_udp = udp_sock.local_addr()?;
@@ -313,10 +373,23 @@ async fn handle_socks5_udp_associate(
     encode_socket_addr(local_udp, &mut reply);
     stream.write_all(&reply).await?;
 
-    let mut sessions: HashMap<TargetAddr, (Arc<dyn PacketTransport>, JoinHandle<()>)> =
-        HashMap::new();
+    let peer_ip = normalize_ip(src_addr.ip());
+    let mut bound_client: Option<SocketAddr> = match client_hint {
+        TargetAddr::Ip(hint)
+            if hint.port() != 0
+                && (hint.ip().is_unspecified() || normalize_ip(hint.ip()) == peer_ip) =>
+        {
+            Some(SocketAddr::new(src_addr.ip(), hint.port()))
+        }
+        _ => None,
+    };
+
+    let mut sessions: HashMap<TargetAddr, UdpAssocSession> = HashMap::new();
     let mut udp_buf = vec![0u8; 65535];
     let mut ctrl_buf = [0u8; 64];
+    let cleanup_period = idle_timeout.clamp(Duration::from_millis(50), Duration::from_secs(15));
+    let mut cleanup = tokio::time::interval(cleanup_period);
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -326,10 +399,37 @@ async fn handle_socks5_udp_associate(
                     Ok(_) => continue,
                 }
             }
+            _ = cleanup.tick() => {
+                prune_udp_sessions(&mut sessions, Instant::now(), idle_timeout);
+            }
             recv = udp_sock.recv_from(&mut udp_buf) => {
                 let Ok((n, client_udp)) = recv else {
                     break;
                 };
+                if normalize_ip(client_udp.ip()) != peer_ip {
+                    debug!(
+                        inbound = %name,
+                        %client_udp,
+                        %peer_ip,
+                        "dropping SOCKS5 UDP packet from mismatched peer IP"
+                    );
+                    continue;
+                }
+                match bound_client {
+                    Some(expected) if !same_peer_addr(client_udp, expected) => {
+                        debug!(
+                            inbound = %name,
+                            %client_udp,
+                            %expected,
+                            "dropping SOCKS5 UDP packet from unexpected client port"
+                        );
+                        continue;
+                    }
+                    None => {
+                        bound_client = Some(client_udp);
+                    }
+                    Some(_) => {}
+                }
                 if n < 4 || udp_buf[0] != 0 || udp_buf[1] != 0 || udp_buf[2] != 0 {
                     continue;
                 }
@@ -337,9 +437,31 @@ async fn handle_socks5_udp_associate(
                     continue;
                 };
                 let payload = &udp_buf[3 + consumed..n];
-                let transport = if let Some((t, _)) = sessions.get(&target) {
-                    Arc::clone(t)
+                let now = Instant::now();
+                let existing = sessions.get(&target).and_then(|s| {
+                    if s.reply_task.is_finished() {
+                        None
+                    } else {
+                        *s.last_active.lock() = now;
+                        Some(Arc::clone(&s.transport))
+                    }
+                });
+                let transport = if let Some(t) = existing {
+                    t
                 } else {
+                    sessions.remove(&target);
+                    if sessions.len() >= max_sessions {
+                        prune_udp_sessions(&mut sessions, now, idle_timeout);
+                    }
+                    if sessions.len() >= max_sessions {
+                        debug!(
+                            inbound = %name,
+                            %src_addr,
+                            max_sessions,
+                            "SOCKS5 UDP session cap reached; dropping packet"
+                        );
+                        continue;
+                    }
                     let meta = InboundMeta {
                         inbound_name: name.to_owned(),
                         inbound_type: "mixed",
@@ -350,12 +472,15 @@ async fn handle_socks5_udp_associate(
                     let Ok(t) = router.open_udp(&meta, &target).await else {
                         continue;
                     };
+                    let last_active = Arc::new(Mutex::new(now));
                     let reply_t = Arc::clone(&t);
                     let reply_sock = Arc::clone(&udp_sock);
+                    let reply_active = Arc::clone(&last_active);
                     let reply_task = tokio::spawn(async move {
                         let mut rbuf = vec![0u8; 65535];
                         let mut out = Vec::with_capacity(2048);
                         while let Ok((rn, remote_src)) = reply_t.recv_packet(&mut rbuf).await {
+                            *reply_active.lock() = Instant::now();
                             out.clear();
                             out.extend_from_slice(&[0x00, 0x00, 0x00]);
                             encode_socket_addr(remote_src, &mut out);
@@ -365,7 +490,14 @@ async fn handle_socks5_udp_associate(
                             }
                         }
                     });
-                    sessions.insert(target, (Arc::clone(&t), reply_task));
+                    sessions.insert(
+                        target,
+                        UdpAssocSession {
+                            transport: Arc::clone(&t),
+                            last_active,
+                            reply_task,
+                        },
+                    );
                     t
                 };
                 let _ = transport.send_packet(payload).await;
@@ -373,9 +505,7 @@ async fn handle_socks5_udp_associate(
         }
     }
 
-    for (_, (_, task)) in sessions.drain() {
-        task.abort();
-    }
+    sessions.clear();
     Ok(())
 }
 
@@ -516,7 +646,8 @@ fn parse_authority(authority: &str, default_port: u16) -> io::Result<TargetAddr>
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use parking_lot::Mutex;
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
 
     struct RecordingRouter {
@@ -721,6 +852,268 @@ mod tests {
         let n = cli.read(&mut resp).await.unwrap();
         assert!(std::str::from_utf8(&resp[..n]).unwrap().contains("407"));
         assert!(router.take_user().is_none());
+        srv.await.unwrap();
+    }
+
+    #[derive(Debug)]
+    struct EchoPacketTransport {
+        target: SocketAddr,
+        tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+        rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>,
+    }
+
+    #[async_trait]
+    impl PacketTransport for EchoPacketTransport {
+        fn relay_addr(&self) -> SocketAddr {
+            self.target
+        }
+
+        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
+            self.tx
+                .send(data.to_vec())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+
+        async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            let mut rx = self.rx.lock().await;
+            let Some(pkt) = rx.recv().await else {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+            };
+            let n = pkt.len().min(buf.len());
+            buf[..n].copy_from_slice(&pkt[..n]);
+            Ok((n, self.target))
+        }
+    }
+
+    struct UdpEchoRouter {
+        open_count: AtomicUsize,
+    }
+
+    impl UdpEchoRouter {
+        fn new() -> Self {
+            Self {
+                open_count: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl InboundRouter for UdpEchoRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            target: &TargetAddr,
+        ) -> io::Result<Arc<dyn PacketTransport>> {
+            self.open_count.fetch_add(1, Ordering::SeqCst);
+            let addr = match target {
+                TargetAddr::Ip(addr) => *addr,
+                TargetAddr::Domain(_, port) => SocketAddr::from(([127, 0, 0, 1], *port)),
+            };
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            Ok(Arc::new(EchoPacketTransport {
+                target: addr,
+                tx,
+                rx: tokio::sync::Mutex::new(rx),
+            }))
+        }
+    }
+
+    fn build_socks5_udp_datagram(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(24 + payload.len());
+        pkt.extend_from_slice(&[0x00, 0x00, 0x00]);
+        encode_socket_addr(target, &mut pkt);
+        pkt.extend_from_slice(payload);
+        pkt
+    }
+
+    async fn read_udp_associate_reply(stream: &mut TcpStream) -> SocketAddr {
+        let mut hdr = [0u8; 3];
+        stream.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(hdr, [0x05, 0x00, 0x00]);
+        let TargetAddr::Ip(addr) = read_socks_addr(stream).await.unwrap() else {
+            panic!("expected IP reply from UDP ASSOCIATE");
+        };
+        addr
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_associate_drops_mismatched_source_ip() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Arc::new(UdpEchoRouter::new());
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+
+        // Simulate a TCP control peer on a different IP than 127.0.0.1.
+        let fake_peer = SocketAddr::from(([198, 51, 100, 10], 40000));
+        let srv = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            handle_socks5_udp_associate_with_limits(
+                s,
+                fake_peer,
+                "mixed-udp-test",
+                None,
+                srv_router,
+                MAX_UDP_SESSIONS,
+                UDP_SESSION_IDLE_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        });
+
+        let mut ctrl = TcpStream::connect(addr).await.unwrap();
+        // Send DST.ADDR = 0.0.0.0:0 for UDP ASSOCIATE body.
+        ctrl.write_all(&[0x01, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let relay_udp = read_udp_associate_reply(&mut ctrl).await;
+
+        let attacker = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = SocketAddr::from(([198, 51, 100, 1], 53));
+        attacker
+            .send_to(&build_socks5_udp_datagram(target, b"spoofed"), relay_udp)
+            .await
+            .unwrap();
+
+        let mut buf = [0u8; 128];
+        let recv =
+            tokio::time::timeout(Duration::from_millis(150), attacker.recv_from(&mut buf)).await;
+        assert!(recv.is_err(), "mismatched source IP must not receive reply");
+        assert_eq!(router.open_count.load(Ordering::SeqCst), 0);
+
+        drop(ctrl);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_associate_forwards_matching_ip_and_pins_client_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Arc::new(UdpEchoRouter::new());
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+
+        // Use IPv4-mapped IPv6 peer IP to verify dual-stack normalization.
+        let mapped_peer = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 40001);
+        let srv = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            handle_socks5_udp_associate_with_limits(
+                s,
+                mapped_peer,
+                "mixed-udp-test",
+                None,
+                srv_router,
+                MAX_UDP_SESSIONS,
+                UDP_SESSION_IDLE_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        });
+
+        let mut ctrl = TcpStream::connect(addr).await.unwrap();
+        ctrl.write_all(&[0x01, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let relay_udp = read_udp_associate_reply(&mut ctrl).await;
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = SocketAddr::from(([198, 51, 100, 2], 53));
+        client
+            .send_to(&build_socks5_udp_datagram(target, b"hello"), relay_udp)
+            .await
+            .unwrap();
+
+        let mut buf = [0u8; 128];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..3], &[0x00, 0x00, 0x00]);
+        let (reply_src, consumed) = decode_socks_addr_slice(&buf[3..n]).unwrap();
+        assert_eq!(reply_src, TargetAddr::Ip(target));
+        assert_eq!(&buf[3 + consumed..n], b"hello");
+        assert_eq!(router.open_count.load(Ordering::SeqCst), 1);
+
+        // A second UDP socket on the same IP (different port) must be dropped once pinned.
+        let other_port = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target2 = SocketAddr::from(([198, 51, 100, 3], 53));
+        other_port
+            .send_to(&build_socks5_udp_datagram(target2, b"hijack"), relay_udp)
+            .await
+            .unwrap();
+        let hijack_recv =
+            tokio::time::timeout(Duration::from_millis(150), other_port.recv_from(&mut buf)).await;
+        assert!(
+            hijack_recv.is_err(),
+            "unexpected client port must be dropped"
+        );
+        assert_eq!(router.open_count.load(Ordering::SeqCst), 1);
+
+        drop(ctrl);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_associate_enforces_session_cap() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Arc::new(UdpEchoRouter::new());
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            handle_socks5_udp_associate_with_limits(
+                s,
+                peer,
+                "mixed-udp-cap",
+                None,
+                srv_router,
+                2,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        });
+
+        let mut ctrl = TcpStream::connect(addr).await.unwrap();
+        ctrl.write_all(&[0x01, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let relay_udp = read_udp_associate_reply(&mut ctrl).await;
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 128];
+
+        // First two distinct targets succeed.
+        for octet in [1u8, 2u8] {
+            let target = SocketAddr::from(([198, 51, 100, octet], 53));
+            client
+                .send_to(&build_socks5_udp_datagram(target, b"ok"), relay_udp)
+                .await
+                .unwrap();
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let (reply_src, consumed) = decode_socks_addr_slice(&buf[3..n]).unwrap();
+            assert_eq!(reply_src, TargetAddr::Ip(target));
+            assert_eq!(&buf[3 + consumed..n], b"ok");
+        }
+        assert_eq!(router.open_count.load(Ordering::SeqCst), 2);
+
+        // Third distinct target exceeds the cap of 2 and is dropped.
+        let target3 = SocketAddr::from(([198, 51, 100, 3], 53));
+        client
+            .send_to(&build_socks5_udp_datagram(target3, b"over-cap"), relay_udp)
+            .await
+            .unwrap();
+        let capped =
+            tokio::time::timeout(Duration::from_millis(150), client.recv_from(&mut buf)).await;
+        assert!(capped.is_err(), "packet beyond session cap must be dropped");
+        assert_eq!(router.open_count.load(Ordering::SeqCst), 2);
+
+        drop(ctrl);
         srv.await.unwrap();
     }
 }

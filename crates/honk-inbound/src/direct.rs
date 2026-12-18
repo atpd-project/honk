@@ -23,6 +23,32 @@ struct UdpSession {
     reply_task: JoinHandle<()>,
 }
 
+fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => {
+            if let Some(v4) = v6.ip().to_ipv4_mapped() {
+                SocketAddr::new(IpAddr::V4(v4), v6.port())
+            } else {
+                SocketAddr::V6(v6)
+            }
+        }
+        v4 => v4,
+    }
+}
+
+fn is_self_target(target: &TargetAddr, local_addr: SocketAddr) -> bool {
+    let TargetAddr::Ip(dst) = *target else {
+        return false;
+    };
+    let dst = normalize_socket_addr(dst);
+    let local = normalize_socket_addr(local_addr);
+    if dst.port() != local.port() {
+        return false;
+    }
+    dst.ip() == local.ip()
+        || (local.ip().is_unspecified() && (dst.ip().is_loopback() || dst.ip().is_unspecified()))
+}
+
 fn resolve_target(
     local_addr: SocketAddr,
     override_address: Option<&str>,
@@ -48,6 +74,7 @@ pub(crate) async fn spawn(
     let mut tasks = Vec::new();
     if cfg.allows_tcp() {
         let listener = crate::bind_tcp_listener(listen).await?;
+        let bound_listen = listener.local_addr().unwrap_or(listen);
         let router = Arc::clone(&router);
         let name = cfg.tag.clone();
         let override_address = cfg.override_address.clone();
@@ -66,6 +93,17 @@ pub(crate) async fn spawn(
                             };
                             let target =
                                 resolve_target(local, override_address.as_deref(), override_port);
+                            if is_self_target(&target, local)
+                                || is_self_target(&target, bound_listen)
+                            {
+                                debug!(
+                                    inbound = %name,
+                                    %src_addr,
+                                    %local,
+                                    "rejecting direct TCP connection resolving to listener itself"
+                                );
+                                return;
+                            }
                             let meta = InboundMeta {
                                 inbound_name: name.clone(),
                                 inbound_type: "direct",
@@ -99,6 +137,13 @@ pub(crate) async fn spawn(
             cfg.override_address.as_deref(),
             cfg.override_port,
         );
+        if is_self_target(&target, local_addr) {
+            anyhow::bail!(
+                "inbound '{}': direct UDP target resolves to listener address {}",
+                cfg.tag,
+                local_addr
+            );
+        }
         let name = cfg.tag.clone();
         tasks.push(tokio::spawn(async move {
             let sessions: Arc<Mutex<HashMap<SocketAddr, UdpSession>>> =
@@ -279,5 +324,84 @@ mod tests {
         for t in udp_tasks {
             t.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn direct_inbound_rejects_self_connect_tcp_and_udp() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingRouter(AtomicUsize);
+
+        #[async_trait]
+        impl InboundRouter for CountingRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Box<dyn AsyncReadWrite>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::other("unexpected dial"))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn PacketTransport>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::other("unexpected dial"))
+            }
+        }
+
+        // TCP: target resolving to listener itself must be rejected without dialing.
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = probe.local_addr().unwrap();
+        drop(probe);
+
+        let router = Arc::new(CountingRouter(AtomicUsize::new(0)));
+        let tcp_cfg = DirectInboundConfig {
+            tag: "direct-self-tcp".into(),
+            listen: Some(listen.to_string()),
+            network: vec!["tcp".into()],
+            override_address: None,
+            override_port: None,
+            ..Default::default()
+        };
+        let tcp_tasks = spawn(
+            tcp_cfg,
+            listen,
+            Arc::clone(&router) as Arc<dyn InboundRouter>,
+        )
+        .await
+        .unwrap();
+        let mut client = TcpStream::connect(listen).await.unwrap();
+        let mut buf = [0u8; 8];
+        let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 0, "self-connect TCP must close cleanly without relaying");
+        assert_eq!(router.0.load(Ordering::SeqCst), 0);
+        for t in tcp_tasks {
+            t.abort();
+        }
+
+        // UDP: spawning a direct UDP inbound whose target resolves to itself must fail closed.
+        let probe_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_listen = probe_udp.local_addr().unwrap();
+        drop(probe_udp);
+        let udp_cfg = DirectInboundConfig {
+            tag: "direct-self-udp".into(),
+            listen: Some(udp_listen.to_string()),
+            network: vec!["udp".into()],
+            override_address: None,
+            override_port: None,
+            ..Default::default()
+        };
+        assert!(
+            spawn(udp_cfg, udp_listen, router as Arc<dyn InboundRouter>)
+                .await
+                .is_err()
+        );
     }
 }

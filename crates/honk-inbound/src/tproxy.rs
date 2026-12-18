@@ -13,7 +13,7 @@ mod platform {
     use std::collections::HashMap;
     use std::io;
     use std::mem::{size_of, zeroed};
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
     use std::os::fd::AsRawFd;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -37,6 +37,30 @@ mod platform {
     const IPV6_TRANSPARENT: libc::c_int = 75;
     const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
     const MAX_UDP_SESSIONS: usize = 4096;
+
+    pub(super) fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
+        match addr {
+            SocketAddr::V6(v6) => {
+                if let Some(v4) = v6.ip().to_ipv4_mapped() {
+                    SocketAddr::new(IpAddr::V4(v4), v6.port())
+                } else {
+                    SocketAddr::V6(v6)
+                }
+            }
+            v4 => v4,
+        }
+    }
+
+    pub(super) fn is_self_connect(orig_dst: SocketAddr, bound_listen: SocketAddr) -> bool {
+        let dst = normalize_socket_addr(orig_dst);
+        let listen = normalize_socket_addr(bound_listen);
+        if dst.port() != listen.port() {
+            return false;
+        }
+        dst.ip() == listen.ip()
+            || (listen.ip().is_unspecified()
+                && (dst.ip().is_loopback() || dst.ip().is_unspecified()))
+    }
 
     fn set_int_sockopt(fd: libc::c_int, level: libc::c_int, opt: libc::c_int) -> io::Result<()> {
         let val: libc::c_int = 1;
@@ -201,6 +225,7 @@ mod platform {
             let sock = bind_transparent_socket(listen, Type::STREAM, false)?;
             sock.listen(1024)?;
             let listener = TcpListener::from_std(sock.into())?;
+            let bound_listen = listener.local_addr().unwrap_or(listen);
             let router = Arc::clone(&router);
             let name = cfg.tag.clone();
             tasks.push(tokio::spawn(async move {
@@ -214,6 +239,16 @@ mod platform {
                                 let Ok(orig_dst) = stream.local_addr() else {
                                     return;
                                 };
+                                let orig_dst = normalize_socket_addr(orig_dst);
+                                if is_self_connect(orig_dst, bound_listen) {
+                                    debug!(
+                                        inbound = %name,
+                                        %src_addr,
+                                        %orig_dst,
+                                        "ignoring direct non-redirected TCP connection to tproxy listener"
+                                    );
+                                    return;
+                                }
                                 let meta = InboundMeta {
                                     inbound_name: name.clone(),
                                     inbound_type: "tproxy",
@@ -242,6 +277,7 @@ mod platform {
         if cfg.allows_udp() {
             let sock = bind_transparent_socket(listen, Type::DGRAM, true)?;
             let sock = Arc::new(UdpSocket::from_std(sock.into())?);
+            let bound_listen = sock.local_addr().unwrap_or(listen);
             let name = cfg.tag;
             tasks.push(tokio::spawn(async move {
                 let sessions: Arc<Mutex<HashMap<(SocketAddr, SocketAddr), UdpSession>>> =
@@ -260,6 +296,16 @@ mod platform {
                             continue;
                         }
                     };
+                    let orig_dst = normalize_socket_addr(orig_dst);
+                    if is_self_connect(orig_dst, bound_listen) {
+                        debug!(
+                            inbound = %name,
+                            %src_addr,
+                            %orig_dst,
+                            "ignoring direct non-redirected UDP packet to tproxy listener"
+                        );
+                        continue;
+                    }
                     let key = (src_addr, orig_dst);
                     let existing = {
                         let mut map = sessions.lock();
@@ -357,4 +403,42 @@ pub(crate) async fn spawn(
     router: Arc<dyn InboundRouter>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
     platform::spawn(cfg, listen, router).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::platform::{is_self_connect, normalize_socket_addr};
+
+    #[test]
+    fn tproxy_self_connect_detection() {
+        let listen_v4: SocketAddr = "127.0.0.1:7893".parse().unwrap();
+        assert!(is_self_connect(
+            "127.0.0.1:7893".parse().unwrap(),
+            listen_v4
+        ));
+        let mapped_v4 = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 7893);
+        assert_eq!(normalize_socket_addr(mapped_v4), listen_v4);
+        assert!(is_self_connect(mapped_v4, listen_v4));
+        assert!(!is_self_connect(
+            "127.0.0.1:8080".parse().unwrap(),
+            listen_v4
+        ));
+        assert!(!is_self_connect("1.1.1.1:7893".parse().unwrap(), listen_v4));
+
+        // Unspecified listener rejects loopback/unspecified on the same port,
+        // while allowing transparently redirected remote destinations on that port.
+        let listen_any: SocketAddr = "[::]:7893".parse().unwrap();
+        assert!(is_self_connect("[::1]:7893".parse().unwrap(), listen_any));
+        assert!(is_self_connect(mapped_v4, listen_any));
+        assert!(is_self_connect(
+            "127.0.0.1:7893".parse().unwrap(),
+            listen_any
+        ));
+        assert!(!is_self_connect(
+            "93.184.216.34:7893".parse().unwrap(),
+            listen_any
+        ));
+    }
 }

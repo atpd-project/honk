@@ -57,6 +57,12 @@ The top-level `dns` object in the JSON configuration configures DNS: named serve
 | `cache.stale_reply_ttl` | omitted (`30` seconds) | TTL for served-stale positive answers; a non-zero value replaces every non-OPT RR TTL and `0` keeps cached policy-rewritten wire TTLs. See [`cache.stale_reply_ttl`](#cachestale_reply_ttl). |
 | `cache.max_size` | omitted (`10000`) | Maximum number of cache entries, at most 100,000; it also sets the per-shard byte budget. See [`cache.max_size`](#cachemax_size). |
 | `fixed_domain_ttl` | omitted (empty object) | Per-domain positive and NODATA TTL overrides as a `{domain: seconds}` object; `0` disables caching for every response code. See [`fixed_domain_ttl`](#fixed_domain_ttl). |
+| `disable_cache` | omitted (`false`) | `sing-box` option to disable DNS caching. |
+| `disable_expire` | omitted (`false`) | `sing-box` option to disable DNS cache TTL expiration. |
+| `independent_cache` | omitted (`false`) | `sing-box` option to keep an independent DNS cache per upstream server. |
+| `cache_capacity` | omitted (`None`) | Optional `sing-box` DNS cache capacity (`u32`). |
+| `reverse_mapping` | omitted (`false`) | `sing-box` option to store reverse IP→domain mappings for answered records. |
+| `timeout` | omitted (`None`) | Optional `sing-box` default DNS query timeout duration string (e.g. `"5s"`). |
 
 All keys are optional. `omitted` in the Default column marks a key you may leave out; the parenthesized text is its default value. See [Parsing rules](#parsing-rules) for accepted JSON types.
 

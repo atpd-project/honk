@@ -2,10 +2,6 @@
   "log": {
     "level": "info",
     "output": "honk-box.log",
-    "syslog_addr": "",
-    "syslog_dns_enabled": false,
-    "syslog_cee_enabled": false,
-    "syslog_hostname": "",
     "syslog_app_name": "honk-box"
   },
   "inbounds": [
@@ -23,7 +19,7 @@
     {
       "tag": "iris-1",
       "type": "socks",
-      "server": "10.10.10.1",
+      "server": "192.168.1.1",
       "server_port": 2077
     },
     {
@@ -156,7 +152,7 @@
       {
         "process_name": ["dnsmasq", "systemd-resolved"],
         "network": ["udp"],
-        "port": ["53"],
+        "port": [53],
         "outbound": "direct",
         "must": true
       },
@@ -195,21 +191,6 @@
         "must": true
       },
       {
-        "process_name": ["qbittorrent"],
-        "outbound": "direct",
-        "must": true
-      },
-      {
-        "process_name": ["iris"],
-        "outbound": "direct",
-        "must": true
-      },
-      {
-        "process_name": ["iris-meta"],
-        "outbound": "direct",
-        "must": true
-      },
-      {
         "process_name": ["sing-box"],
         "outbound": "direct",
         "must": true
@@ -225,21 +206,12 @@
         "must": true
       },
       {
-        "process_name": ["einat"],
-        "outbound": "direct",
-        "must": true
-      },
-      {
         "process_name": ["qemu-system-x86"],
         "outbound": "direct",
         "must": true
       },
       {
         "process_name": ["pacman"],
-        "outbound": "direct"
-      },
-      {
-        "source_ip_cidr": ["10.10.10.24/32"],
         "outbound": "direct"
       },
       {
@@ -265,18 +237,6 @@
         "outbound": "direct"
       },
       {
-        "domain_keyword": ["m-team"],
-        "outbound": "direct"
-      },
-      {
-        "domain_keyword": ["paradox"],
-        "outbound": "hk"
-      },
-      {
-        "domain_keyword": ["wemod"],
-        "outbound": "hk"
-      },
-      {
         "rule_set": ["geosite-google"],
         "outbound": "hk"
       },
@@ -285,7 +245,7 @@
         "outbound": "sgp"
       },
       {
-        "port": ["22", "80", "443", "8080", "6443", "9090"],
+        "port": [22, 80, 443, 8080, 6443, 9090],
         "outbound": "omg"
       }
     ],
@@ -295,12 +255,8 @@
   "experimental": {
     "runtime": {
       "data_dir": "/var/lib/honk-box",
-      "store_subscribe": true,
-      "tcp_check_url": ["https://www.gstatic.com/generate_204"],
-      "tcp_check_http_method": "HEAD",
-      "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+      "udp_check_dns": ["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"],
       "check_interval_secs": 300,
-      "udp_warm_node_count": 0,
       "preconnect_node_count": 0
     },
     "clash_api": {

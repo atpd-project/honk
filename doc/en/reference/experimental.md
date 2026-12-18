@@ -39,32 +39,34 @@ Dashboard download defaults are internal `assets` model fields (see the [assets 
 | `clash_api` | Clash-compatible HTTP API and external dashboard. |
 | `cache_file` | Runtime choices, mode, delay samples and optional DNS state in the state db. |
 | `native_api` | Opt-in observation, bounded diagnostics, runtime and source control, and the local UI directory. |
-| `udp_nfqueue` | Deprecated; use `global.nfqueue_enable`. See [`udp_nfqueue`](#udp_nfqueue). |
+| `runtime` | Cross-platform runtime tuning (data directory, health checks, timeouts, warm-up, dial budget, TLS fragmentation). |
 
 Every effective key in `native_api`, `clash_api` and `cache_file` is startup-owned. A configuration change takes effect only after a restart, and SIGHUP rejects a candidate that changes any of them, so the active listener and configuration generation stay in place. The legacy `cache_file` keys are the exception; see [Legacy keys](#legacy-keys).
 
-### `udp_nfqueue`
+## `runtime`
 
-`experimental.udp_nfqueue` is deprecated; set `nfqueue_enable` on the eBPF inbound (internal `global.nfqueue_enable`) instead. The JSON loader still accepts the object and prints a migration warning. It reads its `enabled` value for `global.nfqueue_enable` only when the global key is absent. `enabled` takes a boolean and defaults to `false`, so an empty `"udp_nfqueue": {}` disables NFQUEUE. Delete the object to keep the global setting, which defaults to `true`.
+Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalRuntimeConfig`). It is omitted during serialization when every field matches its default, keeping standard `sing-box` JSON untouched.
 
-The global key wins in this example, so NFQUEUE stays off:
-
-```json
-{
-  "inbounds": [
-    {
-      "type": "ebpf",
-      "tag": "ebpf-in",
-      "nfqueue_enable": false
-    }
-  ],
-  "experimental": {
-    "udp_nfqueue": {
-      "enabled": true
-    }
-  }
-}
-```
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `data_dir` | `"/var/lib/honk"` (Linux), `"/data/adb/honk"` (Android) | Root for generated state and relative runtime-supplied assets. |
+| `store_subscribe` | `true` | Persist fetched subscription bodies under `data_dir/state/honk.db` for startup recovery. |
+| `fallback_resolver` | `"8.8.8.8:53"` | Fallback DNS resolver address (`ip:port`). |
+| `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | URLs used for TCP/HTTP health checks. |
+| `tcp_check_http_method` | `"HEAD"` | HTTP method used for TCP/HTTP health checks. |
+| `udp_check_dns` | omitted (defaults to `["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"]`) | Explicit DNS targets for UDP health checks and routed UDP recovery. |
+| `check_interval_secs` | `30` | Health-check interval in seconds (must be positive). |
+| `check_tolerance_ms` | `50` | Latency improvement threshold in milliseconds before URLTest switches members. |
+| `connect_timeout_ms` | `3000` | Timeout for TCP connect and protocol handshakes in milliseconds. |
+| `dns_resolve_timeout_ms` | `2000` | Timeout for control-plane DNS resolution in milliseconds. |
+| `relay_idle_timeout_secs` | `300` | Relay idle timeout in seconds (`0` disables). |
+| `preconnect_node_count` | `auto` (`min(nodes, 8)`) | Startup bare-TCP warm-up node count (`0` disables). |
+| `udp_warm_node_count` | `0` | Per-group UDP warm-candidate count (`0` disables). |
+| `max_concurrent_dials` | `64` | Process-wide cap on physical proxied connects and protocol handshakes. |
+| `shutdown_wait_connections` | `false` | Give accepted connections up to five seconds to finish on ordinary shutdown. |
+| `tls_fragment` | `false` | Enable global TLS ClientHello fragmentation default. |
+| `tls_fragment_length` | `""` | Global TLS ClientHello fragment length range (e.g. `"50-100"`). |
+| `tls_fragment_interval` | `""` | Global TLS ClientHello fragment interval range (e.g. `"10ms-20ms"`). |
 
 ## `native_api`
 
@@ -222,7 +224,7 @@ Lists are JSON arrays of strings, such as `"allow_origins": ["http://localhost:3
 
 ### UI directory search
 
-A relative `ui` path follows the existing dependency search: an existing path under `global.data_dir`, then `/var/share/honk`, then the working directory. A missing dependency resolves under `global.data_dir` and fails startup. The administrator owns the directory and any symlink targets. See the [native API contract](./api.md#native-api).
+A relative `ui` path follows the existing dependency search: an existing path under `experimental.runtime.data_dir`, then `/var/share/honk`, then the working directory. A missing dependency resolves under `experimental.runtime.data_dir` and fails startup. The administrator owns the directory and any symlink targets. See the [native API contract](./api.md#native-api).
 
 ### Embedded UI
 
@@ -230,7 +232,7 @@ To serve the UI from a single binary, use a full release build. Alternatively, b
 
 ### Geodata sources
 
-An administrator controls file-configured geodata sources, and changing them requires a restart. Source writes cannot change them. With a state db, downloads can also use authenticated URL overrides or built-in sources. Userinfo, fragments, redirects and content encoding are rejected. Direct hostname sources require `global.bootstrap_resolver`; honk does not fall back to system DNS. `assets.geodata.route` or the stored route can send downloads through the routing rules or a group instead. A route that cannot carry a request never falls back to direct. Updates use the applicable configured, stored or built-in sources. The [management contract](./api.md#managed-entries-and-geodata) distinguishes network limits, verified-byte activation and partial durable replacement from rollback.
+An administrator controls file-configured geodata sources, and changing them requires a restart. Source writes cannot change them. With a state db, downloads can also use authenticated URL overrides or built-in sources. Userinfo, fragments, redirects and content encoding are rejected. Direct hostname sources resolve through `route.default_domain_resolver` when configured; honk does not fall back to system DNS. `assets.geodata.route` or the stored route can send downloads through the routing rules or a group instead. A route that cannot carry a request never falls back to direct. Updates use the applicable configured, stored or built-in sources. The [management contract](./api.md#managed-entries-and-geodata) distinguishes network limits, verified-byte activation and partial durable replacement from rollback.
 
 Geodata download URLs and routes belong to [`assets.geodata`](./assets.md). The former `native_api` keys are still accepted, with a warning for each, and the assets reference lists the replacement for each one.
 
@@ -317,7 +319,7 @@ A non-loopback bind that is explicitly enabled with an empty secret emits `unsaf
 
 ### `clash_api.external_ui`
 
-An absolute `external_ui` path is used literally. A relative path selects the first existing path, file or directory, below `global.data_dir`. If nothing exists there, it tries `/var/share/honk`, then the working directory. If the first match is a file, honk uses it instead of skipping to a directory. If none exists, honk creates the target below `global.data_dir`.
+An absolute `external_ui` path is used literally. A relative path selects the first existing path, file or directory, below `experimental.runtime.data_dir`. If nothing exists there, it tries `/var/share/honk`, then the working directory. If the first match is a file, honk uses it instead of skipping to a directory. If none exists, honk creates the target below `experimental.runtime.data_dir`.
 
 Dashboard download URL and route belong to [`assets.ui`](./assets.md). A missing or empty target triggers a background dashboard ZIP download. A non-empty `assets.ui.url` replaces the built-in zashboard URL, and `HONK_UI_DOWNLOAD_URL` has highest precedence over both.
 
@@ -437,7 +439,7 @@ With `store_dns: true`, each answer is one `dns_answer` row holding an `HDNS` ve
 
 ### Upgrading from `cache.db`
 
-On the first start with a state db and `enabled` not `false`, honk imports the legacy `cache.db` that `path` names. An absolute path is used as written. A relative path prefers an existing path below `global.data_dir`, then below `/var/share/honk`, then relative to the original config directory.
+On the first start with a state db and `enabled` not `false`, honk imports the legacy `cache.db` that `path` names. An absolute path is used as written. A relative path prefers an existing path below `experimental.runtime.data_dir`, then below `/var/share/honk`, then relative to the original config directory.
 
 Only keys under this instance's `cache_id` prefix are read. honk copies per-network Selector choices of Selector groups in the configuration, and delay samples newer than 24 hours of configured nodes. It copies the Clash mode and the Clash GLOBAL selection only when `enabled: true`, the native API is disabled and `external_controller` is set in a `clash-api` build. Rows already in the state db win. Name-only Selector choices from older releases, DNS answers and FakeIP rows are not imported, so persisted DNS answers are refetched.
 

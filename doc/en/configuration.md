@@ -7,13 +7,13 @@ honk-box configuration is JSON: canonical `honk` JSON and native `sing-box` JSON
 | Key | Purpose | Reference |
 | --- | --- | --- |
 | `log` | Log level and output. | [Global reference](./reference/global.md) |
-| `inbounds` | Traffic capture and proxy server inbounds; the `ebpf` inbound carries interface, dial-mode, health-check, and runtime-path settings. | [Global reference](./reference/global.md) |
+| `inbounds` | Traffic capture and proxy server inbounds; the `ebpf` inbound carries interface, dial-mode, NFQUEUE, mark, and VPN-bypass settings. | [Global reference](./reference/global.md) |
 | `outbounds` | Proxy nodes, groups (selector/urltest/loadbalance/fallback/score), `direct`, and `block`. | [Node reference](./reference/nodes.md), [Group reference](./reference/groups.md) |
 | `providers` | Remote subscription providers. | [Subscription reference](./reference/subscription.md) |
 | `route` | Ordered traffic rules (`route.rules`) and the fallback outbound (`route.final`). | [Routing reference](./reference/routing.md) |
 | `dns` | DNS servers (including `"type": "fakeip"`), request/response rules, and cache behavior. | [DNS reference](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoints. | [Tailscale reference](./reference/tailscale.md) |
-| `experimental` | Native API, Clash API, and persistent cache settings. | [Experimental reference](./reference/experimental.md) |
+| `experimental` | Runtime tuning (`runtime`), Native API, Clash API, and persistent cache settings. | [Experimental reference](./reference/experimental.md) |
 | CLI | Select a config, backend, object file, or local command. | [CLI reference](./reference/cli.md) |
 
 Use `direct` and `block` as built-in outbounds in groups and routing rules; do not redeclare them as proxy nodes.
@@ -24,7 +24,7 @@ Configuration files are UTF-8 JSON. Validate a file before deployment with `honk
 
 ## Runtime data directory
 
-the ebpf inbound's `data_dir` is the process-wide root for runtime state and relative runtime-supplied files. It defaults to `/var/lib/honk` and must be a non-empty absolute path. Changing it requires restart.
+`experimental.runtime.data_dir` is the process-wide root for runtime state and relative runtime-supplied files. It defaults to `/var/lib/honk` and must be a non-empty absolute path. Changing it requires restart.
 
 At startup, honk recursively creates the directory and probes it by creating and removing a new private file. If the candidate is unusable, honk falls back only to a directory that passes the same probe. `--store db` and an enabled native API password login refuse this fallback.
 
@@ -54,9 +54,7 @@ Replace `eth0` and the example node address before deployment. The comments give
       "wan_interface": ["auto"],
       "lan_interface": ["eth0"],
       "dial_mode": "domain",
-      "auto_config_kernel_parameter": true,
-      "bootstrap_resolver": "1.1.1.1:53",
-      "data_dir": "/var/lib/honk"
+      "auto_config_kernel_parameter": true
     }
   ],
   "outbounds": [
@@ -68,9 +66,14 @@ Replace `eth0` and the example node address before deployment. The comments give
   "route": {
     "rules": [
       { "ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], "outbound": "direct", "must": true },
-      { "port": ["80", "443"], "outbound": "proxy" }
+      { "port": [80, 443], "outbound": "proxy" }
     ],
     "final": "direct"
+  },
+  "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk"
+    }
   }
 }
 ```
@@ -89,10 +92,7 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
       "wan_interface": ["auto"],
       "lan_interface": ["br-lan"],
       "dial_mode": "domain++",
-      "auto_config_kernel_parameter": true,
-      "data_dir": "/var/lib/honk",
-      "bootstrap_resolver": "1.1.1.1:53",
-      "store_subscribe": true
+      "auto_config_kernel_parameter": true
     }
   ],
   "providers": [
@@ -124,6 +124,10 @@ This example combines a subscription, a static backup, a `subtag` filter, geo ro
     "final": "proxy_doh"
   },
   "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk",
+      "store_subscribe": true
+    },
     "clash_api": {
       "external_controller": "127.0.0.1:9090",
       "external_ui": "ui",
@@ -236,7 +240,7 @@ Declare each source as a `providers` entry with `tag`, `type: "remote"`, and `ur
 
 - Shared defaults: `assets.subscription` supplies `ua`, `interval` and `cache`; `assets.route` supplies the download route unless the entry overrides it.
 - Request identity: requests use `honk/<version>` unless the entry or `assets.subscription` sets `ua`. The cache key includes the configured override, so distinct request identities keep distinct stored bodies.
-- Persistence: honk stores a successfully fetched and parsed raw body in the state db only when both the ebpf inbound's `store_subscribe` (default `true`) and the entry's effective `cache` are true. Changing `store_subscribe` requires restart.
+- Persistence: honk stores a successfully fetched and parsed raw body in the state db only when both `experimental.runtime.store_subscribe` (default `true`) and the entry's effective `cache` are true. Changing `store_subscribe` requires restart.
 - Startup and reload: startup restores valid non-empty stored bodies before background refresh. SIGHUP carries active subscription nodes but does not restore from the store.
 - Failure: fetch, parse or no-usable-node failures keep the active nodes and last valid body. Subscription nodes remain runtime-only.
 

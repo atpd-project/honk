@@ -135,16 +135,22 @@ fn config_revision(config: &Config, groups: &HashMap<String, Group>) -> String {
                 .iter()
                 .filter(|name| groups.contains_key(*name))
                 .collect();
-            let mut filters: Vec<_> = group.filters.iter().collect();
-            filters.sort_unstable();
-            filters.dedup();
+            let mut outbounds: Vec<_> = group.outbounds.iter().collect();
+            outbounds.sort_unstable();
+            outbounds.dedup();
+            let mut providers: Vec<_> = group.providers.iter().collect();
+            providers.sort_unstable();
+            providers.dedup();
             json!([
                 group.name,
                 group.icon,
                 group.policy.as_str(),
                 nodes,
                 children,
-                filters,
+                outbounds,
+                group.filter,
+                group.exclude_filter,
+                providers,
                 group.default,
                 group.final_outbound,
                 check_url(group),

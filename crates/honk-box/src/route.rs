@@ -444,6 +444,7 @@ mod platform {
     }
 }
 
+#[allow(unused_imports)]
 pub use platform::RouteGuard;
 
 #[cfg(test)]

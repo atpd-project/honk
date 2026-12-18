@@ -150,21 +150,21 @@ fn random_config(rng: &mut Rng) -> String {
         .collect();
     let groups_count = 1 + rng.below(6);
     for group in 0..groups_count {
-        let mut outbounds = Vec::new();
+        let mut group_outbounds = Vec::new();
         let mut subgroups = Vec::new();
         for _ in 0..rng.below(3) {
-            outbounds.push(leaves[rng.below(leaves.len())].clone());
+            group_outbounds.push(leaves[rng.below(leaves.len())].clone());
         }
         for _ in 0..rng.below(3) {
             subgroups.push(format!("g{}", rng.below(groups_count)));
         }
-        if outbounds.is_empty() && subgroups.is_empty() {
-            outbounds.push("nothing".to_string());
+        if group_outbounds.is_empty() && subgroups.is_empty() {
+            group_outbounds.push("nothing".to_string());
         }
         let mut entry = serde_json::json!({
             "tag": format!("g{group}"),
             "type": "selector",
-            "outbounds": outbounds,
+            "outbounds": group_outbounds,
             "groups": subgroups,
         });
         let obj = entry.as_object_mut().unwrap();

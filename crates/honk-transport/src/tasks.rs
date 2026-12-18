@@ -248,7 +248,7 @@ pub(super) async fn scope_owner<F: Future>(
 }
 
 #[cfg(feature = "owned-tasks")]
-pub(super) fn sync_scope_owner<T>(
+pub fn sync_scope_owner<T>(
     owner: Option<std::sync::Weak<TaskOwner>>,
     build: impl FnOnce() -> T,
 ) -> T {
@@ -307,7 +307,7 @@ impl TaskOwner {
     }
 
     #[cfg(feature = "owned-tasks")]
-    pub(super) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.state.lock().closed
     }
 
@@ -323,7 +323,7 @@ impl TaskOwner {
         self.failed.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(super) fn reap(&self) {
+    pub fn reap(&self) {
         self.state.lock().tasks.retain_mut(|task| {
             if !task.is_finished() {
                 return true;
@@ -357,7 +357,7 @@ impl TaskOwner {
         }
     }
 
-    pub(super) fn sync_scope<T>(self: &std::sync::Arc<Self>, build: impl FnOnce() -> T) -> T {
+    pub fn sync_scope<T>(self: &std::sync::Arc<Self>, build: impl FnOnce() -> T) -> T {
         OWNER.sync_scope(Some(std::sync::Arc::downgrade(self)), build)
     }
 
@@ -395,10 +395,7 @@ impl TaskOwner {
         }
     }
 
-    pub(super) fn spawn<F>(
-        self: &std::sync::Arc<Self>,
-        future: F,
-    ) -> Option<tokio::task::AbortHandle>
+    pub fn spawn<F>(self: &std::sync::Arc<Self>, future: F) -> Option<tokio::task::AbortHandle>
     where
         F: Future<Output = ()> + Send + 'static,
     {

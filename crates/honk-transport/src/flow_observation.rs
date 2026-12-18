@@ -547,7 +547,7 @@ mod inert {
     #[inline]
     pub fn milestone(_milestone: Milestone) {}
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Default)]
     pub struct RelayedPipe;
 
     impl RelayedPipe {
@@ -578,7 +578,7 @@ mod inert {
         }
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     pub struct DriverRequest;
 
     impl DriverRequest {

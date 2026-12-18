@@ -350,10 +350,12 @@ mod tests {
     use honk_adapter::PacketTransport;
     use parking_lot::Mutex as SyncMutex;
 
+    type RecordedPackets = Arc<SyncMutex<Vec<(SocketAddr, Vec<u8>)>>>;
+
     #[derive(Debug)]
     struct MockTargetTransport {
         target: SocketAddr,
-        log: Arc<SyncMutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        log: RecordedPackets,
         tx: mpsc::Sender<Vec<u8>>,
         rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
     }
@@ -386,7 +388,7 @@ mod tests {
     }
 
     struct MultiTargetUdpRouter {
-        log: Arc<SyncMutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        log: RecordedPackets,
     }
 
     #[async_trait]

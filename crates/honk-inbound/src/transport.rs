@@ -1243,7 +1243,7 @@ mod tests {
         });
 
         let (mut sender, conn) = h2::client::handshake(cli_io).await.unwrap();
-        tokio::spawn(async move {
+        let conn_task = tokio::spawn(async move {
             let _ = conn.await;
         });
         poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
@@ -1253,7 +1253,7 @@ mod tests {
             .header("content-type", "application/grpc")
             .body(())
             .unwrap();
-        let (_resp_fut, mut send) = sender.send_request(req, false).unwrap();
+        let (resp_fut, mut send) = sender.send_request(req, false).unwrap();
         let mut bad_header = [0u8; 5];
         bad_header[1..5].copy_from_slice(&((MAX_GRPC_FRAME_LEN + 1) as u32).to_be_bytes());
         send.send_data(Bytes::copy_from_slice(&bad_header), true)
@@ -1261,8 +1261,10 @@ mod tests {
 
         let kind = err_rx.recv().await.expect("expected InvalidData error");
         assert_eq!(kind, io::ErrorKind::InvalidData);
+        drop(resp_fut);
         drop(send);
         drop(sender);
-        let _ = srv.await;
+        conn_task.abort();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), srv).await;
     }
 }

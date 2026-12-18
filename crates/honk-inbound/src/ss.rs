@@ -1161,7 +1161,14 @@ mod tests {
         }
 
         evict_udp_sessions(&mut map, now);
-        tokio::task::yield_now().await;
+        let oldest_probe = oldest_task_probe.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !oldest_probe.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("evicted reply task must finish after abort");
 
         assert_eq!(map.len(), MAX_UDP_SESSIONS - 1);
         let oldest_key = (
@@ -1169,7 +1176,6 @@ mod tests {
             TargetAddr::Ip("1.1.1.1:53".parse().unwrap()),
         );
         assert!(!map.contains_key(&oldest_key));
-        assert!(oldest_task_probe.unwrap().is_finished());
 
         // Also verify idle expiry aborts reply_task.
         let expired_key = (
@@ -1189,10 +1195,15 @@ mod tests {
             },
         );
         evict_udp_sessions(&mut map, now);
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !expired_probe.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expired reply task must finish after abort");
 
         assert!(!map.contains_key(&expired_key));
-        assert!(expired_probe.is_finished());
 
         for (_, entry) in map.drain() {
             entry.reply_task.abort();

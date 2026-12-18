@@ -941,10 +941,12 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
+    type RecordedPackets = Arc<parking_lot::Mutex<Vec<(SocketAddr, Vec<u8>)>>>;
+
     #[derive(Debug)]
     struct MockUotTargetTransport {
         target: SocketAddr,
-        log: Arc<parking_lot::Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        log: RecordedPackets,
         tx: mpsc::Sender<Vec<u8>>,
         rx: tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
     }
@@ -977,7 +979,7 @@ mod tests {
     }
 
     struct MultiTargetUotRouter {
-        log: Arc<parking_lot::Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+        log: RecordedPackets,
     }
 
     #[async_trait]

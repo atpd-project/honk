@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 #[cfg(any(feature = "native-api", test))]
 use std::time::Instant;
 
@@ -68,10 +69,14 @@ struct PublicationFence<'a>(&'a DnsCacheService);
 impl Drop for PublicationFence<'_> {
     fn drop(&mut self) {
         let mut publication = lock(&self.0.publication);
-        publication.epoch = publication
+        let next_epoch = publication
             .epoch
             .checked_add(1)
             .expect("DNS cache epoch exhausted");
+        publication.epoch = next_epoch;
+        self.0
+            .publication_epoch
+            .store(next_epoch, Ordering::Release);
         publication.accepting = true;
     }
 }
@@ -194,10 +199,12 @@ impl DnsCacheService {
         let mut deleted = 0usize;
         {
             let mut publication = lock(&self.publication);
-            publication.epoch = publication
+            let next_epoch = publication
                 .epoch
                 .checked_add(1)
                 .expect("DNS cache epoch exhausted");
+            publication.epoch = next_epoch;
+            self.publication_epoch.store(next_epoch, Ordering::Release);
             publication.accepting = false;
             fence = PublicationFence(self);
             #[cfg(any(feature = "native-api", test))]

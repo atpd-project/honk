@@ -86,7 +86,7 @@ async fn exact_ids_follow_incarnations_not_keys_or_cache_instances() {
 
 #[test]
 fn bounded_inspection_retains_every_variant_without_touching_lru_or_counters() {
-    let service = DnsCache::new(128).service();
+    let service = DnsCache::new(256).service();
     let base = key("example.com", 1, IngressProfile::Internal, "default");
     let other = key("example.com", 1, IngressProfile::Internal, "other");
     let profile = key("example.com", 1, IngressProfile::Tcp, "default");
@@ -133,7 +133,7 @@ fn bounded_inspection_retains_every_variant_without_touching_lru_or_counters() {
         CacheInspectionError
     );
     assert_eq!(service.counters(), before);
-    let lru = DnsCache::new(32).service();
+    let lru = DnsCache::new(64 * 2).service();
     lru.put_exact(
         base.clone(),
         make_test_response([192, 0, 2, 1], 300),

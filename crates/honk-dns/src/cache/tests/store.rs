@@ -112,7 +112,7 @@ fn maximum_answer_is_admitted_and_same_key_oversize_preserves_it() {
 
 #[test]
 fn exact_byte_budget_scales_and_evicts_only_the_shard_lru_one_byte_above() {
-    let cache = DnsCache::new(16 * 65);
+    let cache = DnsCache::new(64 * 65);
     let shard_count = cache.shard_capacities().len() as u64;
     let scope = RequestScope::Upstream(UpstreamTag::new("default").expect("scope"));
     let mut candidates = (0u16..=u16::MAX).map(|index| {
@@ -182,10 +182,10 @@ fn entry_count_eviction_releases_answer_bytes() {
 
 #[test]
 fn shard_capacities_sum_exactly_and_clamp_count() {
-    for capacity in (1..=33).chain([10_000, 99_999, 100_000]) {
+    for capacity in (1..=65).chain([10_000, 99_999, 100_000]) {
         let cache = DnsCache::new(capacity);
         let capacities = cache.shard_capacities();
-        assert_eq!(capacities.len(), capacity.min(16));
+        assert_eq!(capacities.len(), capacity.min(64));
         assert_eq!(capacities.iter().sum::<usize>(), capacity);
         assert!(capacities.windows(2).all(|pair| pair[0] >= pair[1]));
         assert!(capacities.windows(2).all(|pair| pair[0] - pair[1] <= 1));

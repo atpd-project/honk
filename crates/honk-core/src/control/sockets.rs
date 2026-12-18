@@ -259,6 +259,17 @@ fn build_tproxy_udp(
     Ok(UdpSocket::from_std(socket.into())?)
 }
 
+/// Per-listener cached transparent UDP reply sockets (one per address family).
+///
+/// Keeping a private socket per `udp_listener_loop` task avoids both global
+/// mutex contention and kernel `sk_lock` contention on a single shared fd
+/// across concurrent listener tasks.
+#[derive(Default)]
+pub(super) struct LocalDnsReplySocket {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sockets: [Option<UdpSocket>; 2],
+}
+
 /// Send a UDP reply for a TPROXY-received datagram using the original
 /// destination address as the source.  The client expects the response to come
 /// from the address it sent the query to (e.g. the bridge gateway at port 53),
@@ -268,14 +279,35 @@ pub(super) async fn send_udp_reply_from_orig_dst(
     client_addr: SocketAddr,
     original_dst: SocketAddr,
 ) -> io::Result<usize> {
-    // Fast path: reuse the cached per-family transparent socket instead of
-    // paying socket()+setsockopt+bind per reply. Only usable when the reply
-    // source port is the DNS port — the DNS controller always reconstructs
-    // the original destination with port 53. Anything else (or a failure to
-    // create the cached socket) falls through to the one-shot socket below.
+    send_udp_reply_from_orig_dst_with_cache(data, client_addr, original_dst, None).await
+}
+
+/// Same as [`send_udp_reply_from_orig_dst`], but uses a caller-owned
+/// [`LocalDnsReplySocket`] when provided so concurrent UDP listener tasks do
+/// not contend on the process-wide cached reply socket.
+pub(super) async fn send_udp_reply_from_orig_dst_with_cache(
+    data: &[u8],
+    client_addr: SocketAddr,
+    original_dst: SocketAddr,
+    local_cache: Option<&mut LocalDnsReplySocket>,
+) -> io::Result<usize> {
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = local_cache;
+
+    // Fast path: reuse a cached transparent socket instead of paying
+    // socket()+setsockopt+bind per reply. Only usable when the reply source
+    // port is the DNS port — the DNS controller always reconstructs the
+    // original destination with port 53. Anything else (or a failure to create
+    // the cached socket) falls through to the one-shot socket below.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if original_dst.port() == 53 {
-        match send_dns_reply_cached(data, client_addr, original_dst).await {
+        let cached_result = match local_cache {
+            Some(local_cache) => {
+                send_dns_reply_local(local_cache, data, client_addr, original_dst).await
+            }
+            None => send_dns_reply_cached(data, client_addr, original_dst).await,
+        };
+        match cached_result {
             Some(Ok(n)) => {
                 let fallback = &DNS_REPLY_FALLBACK[usize::from(original_dst.is_ipv6())];
                 if fallback.load(std::sync::atomic::Ordering::Relaxed)
@@ -515,6 +547,73 @@ fn send_error_is_destination_specific(error: &io::Error) -> bool {
                 | libc::EPERM
                 | libc::ENOBUFS
         )
+    )
+}
+
+/// Try to send a DNS reply through a listener-owned transparent socket.
+///
+/// Mirrors [`send_dns_reply_cached`] semantics without locking the global
+/// socket cache or sharing a single kernel socket across listener tasks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+async fn send_dns_reply_local(
+    local_cache: &mut LocalDnsReplySocket,
+    data: &[u8],
+    client_addr: SocketAddr,
+    original_dst: SocketAddr,
+) -> Option<io::Result<usize>> {
+    let is_v6 = original_dst.is_ipv6();
+    let slot = &mut local_cache.sockets[usize::from(is_v6)];
+    if slot.is_none() {
+        match new_dns_reply_socket(is_v6) {
+            Ok(sock) => *slot = Some(sock),
+            Err(e) => {
+                crate::logging::warn_on_entry!(
+                    !DNS_REPLY_FALLBACK[usize::from(is_v6)]
+                        .swap(true, std::sync::atomic::Ordering::Relaxed),
+                    "cached DNS reply socket unavailable ({}); falling back to one-shot",
+                    e
+                );
+                return None;
+            }
+        }
+    }
+    let sock = slot.as_ref().expect("local DNS reply socket initialized");
+    let first = sock
+        .async_io(Interest::WRITABLE, || {
+            sendmsg_with_src(sock.as_raw_fd(), data, original_dst.ip(), 0, client_addr)
+        })
+        .await;
+    match first {
+        Ok(n) => return Some(Ok(n)),
+        Err(e) if send_error_is_destination_specific(&e) => {
+            debug!("DNS reply to {} failed ({}); socket kept", client_addr, e);
+            return Some(Err(e));
+        }
+        Err(e) => {
+            debug!(
+                "local cached DNS reply socket send failed ({}); rebuilding once",
+                e
+            );
+        }
+    }
+    *slot = None;
+    let sock = match new_dns_reply_socket(is_v6) {
+        Ok(sock) => slot.insert(sock),
+        Err(e) => {
+            crate::logging::warn_on_entry!(
+                !DNS_REPLY_FALLBACK[usize::from(is_v6)]
+                    .swap(true, std::sync::atomic::Ordering::Relaxed),
+                "cached DNS reply socket rebuild failed ({}); falling back to one-shot",
+                e
+            );
+            return None;
+        }
+    };
+    Some(
+        sock.async_io(Interest::WRITABLE, || {
+            sendmsg_with_src(sock.as_raw_fd(), data, original_dst.ip(), 0, client_addr)
+        })
+        .await,
     )
 }
 

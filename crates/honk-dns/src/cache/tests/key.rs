@@ -274,7 +274,7 @@ fn combined_exact_lookup_preserves_precedence_and_counts_once() {
 
 #[test]
 fn exact_negative_hit_promotes_before_same_shard_eviction() {
-    let cache = DnsCache::new(32);
+    let cache = DnsCache::new(64 * 2);
     let shard_count = cache.shard_capacities().len() as u64;
     let scope = RequestScope::Upstream(UpstreamTag::new("default").expect("scope"));
     let keys: Vec<_> = (0u16..=u16::MAX)

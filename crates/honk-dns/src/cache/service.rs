@@ -14,12 +14,14 @@ pub struct PublicationEpoch(pub(super) u64);
 
 /// Largest accepted `max_cache_size`; larger values are clamped.
 pub const MAX_CACHE_ENTRIES: usize = 100_000;
+const MAX_CACHE_SHARDS: usize = 64;
 
 pub struct DnsCacheService {
     pub(super) shards: Vec<Mutex<CacheShard>>,
     pub(super) counters: CacheCounterSet,
     pub(super) persister: Mutex<Option<crate::persist::DnsCachePersister>>,
     pub(super) publication: Mutex<PublicationState>,
+    pub(super) publication_epoch: AtomicU64,
     pub(super) next_revision: AtomicU64,
     pub(super) mutation: tokio::sync::Mutex<()>,
     #[cfg(any(feature = "native-api", test))]
@@ -178,7 +180,7 @@ impl CacheShard {
 impl DnsCache {
     /// Create a new DNS cache with the given maximum number of entries.
     ///
-    /// Capacity is divided exactly across at most 16 shards. Eviction is LRU
+    /// Capacity is divided exactly across at most 64 shards. Eviction is LRU
     /// within a shard, so one hot shard cannot evict entries in another. Each
     /// shard also bounds its answer bytes to 1 KiB per entry, but never below
     /// one maximum-size answer.
@@ -195,7 +197,7 @@ impl DnsCache {
                 "DNS cache capacity clamped"
             );
         }
-        let shard_count = capacity.min(16);
+        let shard_count = capacity.min(MAX_CACHE_SHARDS);
         let quotient = capacity / shard_count;
         let remainder = capacity % shard_count;
         let shards = (0..shard_count)
@@ -216,6 +218,7 @@ impl DnsCache {
                     epoch: 0,
                     accepting: true,
                 }),
+                publication_epoch: AtomicU64::new(0),
                 next_revision: AtomicU64::new(1),
                 mutation: tokio::sync::Mutex::new(()),
                 #[cfg(any(feature = "native-api", test))]
@@ -227,7 +230,7 @@ impl DnsCache {
 
 impl DnsCacheService {
     pub fn publication_epoch(&self) -> PublicationEpoch {
-        PublicationEpoch(lock(&self.publication).epoch)
+        PublicationEpoch(self.publication_epoch.load(Ordering::Acquire))
     }
 
     pub fn persistence(&self) -> Option<crate::persist::DnsCachePersister> {

@@ -142,6 +142,7 @@ impl Fixture {
             .then(|| crate::state::StateDb::open(std::path::Path::new(&config.runtime().data_dir)))
             .transpose()?
             .map(Arc::new);
+        let obs = crate::observe::Observation::for_test(&config);
         let mut plane = ControlPlane::new_with_upstream_pool(
             config,
             Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
@@ -150,6 +151,12 @@ impl Fixture {
             forwarder,
             upstream,
         )?;
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
         plane.init_cache_db(state, None).await;
         plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
             crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),

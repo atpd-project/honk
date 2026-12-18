@@ -116,7 +116,8 @@ fn runtime_with_outbound(
 
 fn runtime_with_bootstrap_pool(generation: u64, pool: Arc<LazyBootstrapPool>) -> Arc<DnsRuntime> {
     let mut config = Config::default();
-    config.dns.routing.request.fallback = "generation".to_owned();
+    config.dns.routing.request.fallback =
+        honk_config::dns::DnsRequestAction::Upstream("generation".to_owned());
     let dns_router =
         Arc::new(DnsRouter::new_from_dns_config(&config.dns).expect("valid test DNS config"));
     let cache = Arc::new(Mutex::new(DnsCache::new(32)));
@@ -390,7 +391,8 @@ impl RuntimeTransport for BlockingTransport {
 
 fn prefetch_runtime(transport: Arc<BlockingTransport>) -> Arc<DnsRuntime> {
     let mut config = Config::default();
-    config.dns.routing.request.fallback = "default".to_owned();
+    config.dns.routing.request.fallback =
+        honk_config::dns::DnsRequestAction::Upstream("default".to_owned());
     let cache = Arc::new(Mutex::new(DnsCache::new(32)));
     let router = Arc::new(
         Router::new(&config.routing.rules, &config.routing.default_outbound).expect("valid router"),

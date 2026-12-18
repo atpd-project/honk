@@ -1169,7 +1169,8 @@ async fn resolver_uses_forwarder_stack() {
         &addr.to_string(),
         DnsProtocol::Udp,
     )]);
-    cfg.routing.request.fallback = "default".into();
+    cfg.routing.request.fallback =
+        honk_config::dns::DnsRequestAction::Upstream("default".to_owned());
     let resolver = DnsResolver::new(&cfg).unwrap();
     let r = resolver.resolve("example.com").await.unwrap();
     assert_eq!(

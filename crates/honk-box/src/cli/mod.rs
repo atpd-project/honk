@@ -511,12 +511,12 @@ mod tests {
 
     #[test]
     fn check_diagnostics_format_warnings_and_skip_terminal() {
-        let sources = honk_config::DiagnosticSources::new(None);
-        let warning = honk_config::DetailedDiagnostic::warning(
+        let sources = honk_config::diagnostic::DiagnosticSources::new(None);
+        let warning = honk_config::diagnostic::DetailedDiagnostic::warning(
             "sample-warning",
             sources.root(),
-            honk_config::SettingPath::new("experimental").field("runtime"),
-            honk_config::SafeValue::Empty,
+            honk_config::diagnostic::SettingPath::new("experimental").field("runtime"),
+            honk_config::diagnostic::SafeValue::Empty,
             "sample warning message",
         );
         let lines = format_check_diagnostics(&[warning.clone()]);

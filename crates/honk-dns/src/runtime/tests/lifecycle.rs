@@ -15,7 +15,8 @@ fn wire_runtime(
     cache: Arc<Mutex<DnsCache>>,
 ) -> (Arc<DnsRuntime>, Arc<UpstreamPool>) {
     let mut config = Config::default();
-    config.dns.routing.request.fallback = "default".to_owned();
+    config.dns.routing.request.fallback =
+        honk_config::dns::DnsRequestAction::Upstream("default".to_owned());
     config.dns.set_upstreams(vec![DnsUpstream {
         name: "default".to_owned(),
         address: address.to_string(),

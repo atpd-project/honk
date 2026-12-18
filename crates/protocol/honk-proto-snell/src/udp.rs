@@ -113,7 +113,7 @@ pub struct SnellUdpTransport {
     writer: tokio::sync::Mutex<()>,
     poison: FramePoison,
     reader: tokio::sync::Mutex<Vec<u8>>,
-    max_frame: usize,
+    pub max_frame: usize,
     domain: Option<Box<str>>,
     relay_addr: SocketAddr,
 }
@@ -127,7 +127,7 @@ impl std::fmt::Debug for SnellUdpTransport {
 }
 
 impl SnellUdpTransport {
-    pub(crate) fn new(
+    pub fn new(
         snell: Snell<Box<dyn AsyncReadWrite>>,
         relay_addr: SocketAddr,
         domain: Option<&str>,

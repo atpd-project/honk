@@ -612,7 +612,7 @@ async fn physical_ws_download_finishes_cleanly_at_the_65536th_chunk_terminator()
                             .unwrap();
                     }
                 }
-                let mut terminator = body.size.encode_len(GCM_TAG_LEN as u16).to_vec();
+                let mut terminator = body.encode_chunk_len_bytes(GCM_TAG_LEN).unwrap();
                 terminator.extend([0u8; GCM_TAG_LEN]);
                 peer.send(Message::Binary(terminator.into())).await.unwrap();
                 if peer_first {

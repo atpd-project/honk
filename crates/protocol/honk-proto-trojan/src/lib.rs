@@ -140,7 +140,7 @@ pub struct TrojanUdpTransport {
     addr_header: Vec<u8>,
     domain: Option<Box<str>>,
     relay_addr: SocketAddr,
-    tls_handoff: Option<bool>,
+    pub tls_handoff: Option<bool>,
     exit_framing: Option<ExitFraming>,
 }
 

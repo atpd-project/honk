@@ -148,7 +148,7 @@ pub const WRITER_BATCH_MAX_BYTES: usize = 256 * 1024;
 /// single task — no cross-stream mutex, and a cancelled caller can never
 /// truncate a queued frame.
 pub struct WriterQueue {
-    queue: parking_lot::Mutex<VecDeque<FrameCommand>>,
+    pub queue: parking_lot::Mutex<VecDeque<FrameCommand>>,
     notify: tokio::sync::Notify,
     pub data_permits: Arc<tokio::sync::Semaphore>,
     pub data_bytes: Arc<tokio::sync::Semaphore>,

@@ -214,7 +214,7 @@ impl tokio::io::AsyncWrite for PooledH2ConnectStream {
     }
 }
 
-async fn establish_h2_session(
+pub async fn establish_h2_session(
     stream: Box<dyn AsyncReadWrite>,
 ) -> anyhow::Result<Arc<NaiveSession>> {
     let (tracked, flush_state) = H2FlushTrackIo::new(stream);

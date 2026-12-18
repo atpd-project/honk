@@ -24,7 +24,8 @@ pub use honk_proto_shadowsocks::start_legacy_aead_stream;
 #[cfg(test)]
 pub(crate) use honk_proto_shadowsocks::{
     AeadCipher, CHUNK_MAX_LEN, CipherConf, LegacyUdpCrypto, Ss2022Method, Ss2022UdpSession,
-    decrypt_chunks_in_place, hkdf_sha1_derive, increment_nonce, is_2022_method, seal_chunks_into,
+    decrypt_chunks_in_place, hkdf_sha1_derive, increment_nonce, is_2022_method, seal_chunks_append,
+    seal_chunks_into,
 };
 
 /// Shadowsocks proxy handler.
@@ -44,6 +45,17 @@ impl ShadowsocksHandler {
     #[cfg(test)]
     pub(crate) fn master_key(password: &str, key_len: usize) -> Vec<u8> {
         honk_proto_shadowsocks::master_key(password, key_len)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn udp_transport(
+        node: &Node,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<SsUdpTransport> {
+        honk_proto_shadowsocks::dial_udp_transport(node, target, target_domain, connect_timeout)
+            .await
     }
 
     async fn wrap_v2ray_websocket(

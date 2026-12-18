@@ -762,6 +762,13 @@ impl BodyChunks {
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn encode_chunk_len_bytes(&mut self, payload_and_tag_len: usize) -> io::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.size.len_field_size());
+        self.size.encode_chunk_len(payload_and_tag_len, &mut out)?;
+        Ok(out)
+    }
+
     pub fn for_session(session: &Session, upload: bool) -> anyhow::Result<Self> {
         let (key, iv) = if upload {
             (&session.req_key, &session.req_iv)

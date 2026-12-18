@@ -57,8 +57,8 @@ pub struct OverflowState<E> {
     streams: HashMap<u32, StreamOverflow<E>>,
     frames: usize,
     bytes: usize,
-    flushing: HashSet<u32>,
-    flush_requested: HashSet<u32>,
+    pub flushing: HashSet<u32>,
+    pub flush_requested: HashSet<u32>,
 }
 
 impl<E> Default for OverflowState<E> {

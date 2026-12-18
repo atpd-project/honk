@@ -1,6 +1,9 @@
 use super::test_support::{HEADER_WIRE, fixed_session, hex};
 use super::*;
+use crate::proxy::addr;
 use futures_util::FutureExt;
+use md5::{Digest as _, Md5};
+use sha2::Sha256;
 use std::io;
 use tokio::io::AsyncReadExt;
 

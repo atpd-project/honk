@@ -2,9 +2,10 @@ use super::*;
 use crate::proxy::shadowsocks::ShadowsocksHandler;
 use crate::proxy::{PacketOutbound, TcpOutbound};
 use honk_config::node::Node;
+use rand::RngCore;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

@@ -4,6 +4,7 @@ use super::writer::{WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES, write_batch
 use super::*;
 use crate::session::ManagedSession as _;
 use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncReadExt;
 mod overflow_runtime;
 mod overflow_state;
 mod payload_budget;

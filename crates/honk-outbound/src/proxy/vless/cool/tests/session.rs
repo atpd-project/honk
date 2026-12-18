@@ -1,4 +1,5 @@
 use super::*;
+use bytes::BytesMut;
 
 #[cfg(feature = "owned-tasks")]
 #[tokio::test]

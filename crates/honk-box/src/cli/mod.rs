@@ -511,18 +511,20 @@ mod tests {
 
     #[test]
     fn check_diagnostics_format_warnings_and_skip_terminal() {
-        let mut diagnostics = Vec::new();
-        Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db"}}}"#,
-            &mut diagnostics,
-        )
-        .unwrap();
-        let lines = format_check_diagnostics(&diagnostics);
+        let sources = honk_config::DiagnosticSources::new(None);
+        let warning = honk_config::DetailedDiagnostic::warning(
+            "sample-warning",
+            sources.root(),
+            honk_config::SettingPath::new("experimental").field("runtime"),
+            honk_config::SafeValue::Empty,
+            "sample warning message",
+        );
+        let lines = format_check_diagnostics(&[warning.clone()]);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("warning [legacy-cache-file] "));
-        assert!(lines[0].contains("experimental.cache_file.path"));
+        assert!(lines[0].starts_with("warning [sample-warning] "));
+        assert!(lines[0].contains("experimental.runtime"));
 
-        let mut terminal = diagnostics[0].clone();
+        let mut terminal = warning;
         terminal.terminal = true;
         assert!(format_check_diagnostics(&[terminal]).is_empty());
     }

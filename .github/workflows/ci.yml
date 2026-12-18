@@ -1329,7 +1329,7 @@ jobs:
       - run: cargo check -p honk-core --no-default-features --features ebpf
       - run: cargo check -p honk-core --features ebpf,native-api --tests
       # The release native-api-only artifact drops the default-on clash-api.
-      - run: cargo check -p honk-core --no-default-features --features ebpf,native-api,rprx,jemalloc
+      - run: cargo check -p honk-core --no-default-features --features ebpf,native-api,rprx
 
   features-native:
     name: Independent feature sets (native API tests)

@@ -1,21 +1,27 @@
-//! Pool-wide payload ownership, frame demultiplexing, and TCP stream reads.
+//! Session-bound AnyTLS I/O tasks: demux, writer loop, overflow flushing,
+//! pool-wide inbound payload budget, and `AsyncRead` for `AnyTlsStream`.
 
-use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use parking_lot::Mutex;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use honk_proto_anytls::padding::write_padded;
+use honk_proto_anytls::writer::write_batch;
+
 use super::{
-    AnyTlsSession, AnyTlsStream, BoxedReader, CMD_ALERT, CMD_FIN, CMD_HEART_REQUEST,
+    AnyTlsSession, AnyTlsStream, BoxedReader, BoxedWriter, CMD_ALERT, CMD_FIN, CMD_HEART_REQUEST,
     CMD_HEART_RESPONSE, CMD_PSH, CMD_SERVER_SETTINGS, CMD_SETTINGS, CMD_SYN, CMD_SYNACK,
-    CMD_UPDATE_PADDING_SCHEME, CMD_WASTE, MAX_STREAM_ERROR_SOURCE_BYTES, OVERFLOW_EMERGENCY_WAIT,
-    OVERFLOW_STALL_GRACE, StreamEvent, StreamSink, drain_frame_body, read_frame_body,
-    read_frame_header, server_synack_setting,
+    CMD_UPDATE_PADDING_SCHEME, CMD_WASTE, FrameCommand, InboundPayload,
+    MAX_STREAM_ERROR_SOURCE_BYTES, OVERFLOW_EMERGENCY_WAIT, OVERFLOW_STALL_GRACE, OverflowAction,
+    OverflowUsage, OverflowVictim, StreamEvent, StreamSink, WRITER_BATCH_MAX_BYTES,
+    WRITER_BATCH_MAX_FRAMES, WRITER_IO_TIMEOUT, WriterQueue, complete_frame_body, drain_frame_body,
+    read_frame_body, read_frame_header, server_synack_setting,
 };
 
 pub(super) struct BudgetWait(Arc<AnyTlsSession>);
@@ -34,8 +40,6 @@ impl Drop for BudgetWait {
         debug_assert_eq!(previous & 1, 1, "budget wait state must be active");
     }
 }
-
-pub(super) const INBOUND_PAYLOAD_BUDGET: usize = 12 * 1024 * 1024;
 
 pub(super) struct InboundPayloadBudget {
     tcp_permits: Arc<Semaphore>,
@@ -144,224 +148,268 @@ impl InboundPayloadBudget {
     }
 }
 
-#[derive(Debug)]
-struct RetentionState {
-    bytes: usize,
-    last_progress_at: Option<Instant>,
-}
-
-pub(super) struct TcpInbound {
-    delivery: Mutex<()>,
-    retention: Mutex<RetentionState>,
-    receive: Weak<Mutex<TcpReceiveState>>,
-}
-
-impl TcpInbound {
-    pub(super) fn new(receive: &Arc<Mutex<TcpReceiveState>>) -> Arc<Self> {
-        Arc::new(Self {
-            delivery: Mutex::new(()),
-            retention: Mutex::new(RetentionState {
-                bytes: 0,
-                last_progress_at: None,
-            }),
-            receive: Arc::downgrade(receive),
-        })
-    }
-
-    pub(super) fn delivery_guard(&self) -> parking_lot::MutexGuard<'_, ()> {
-        self.delivery.lock()
-    }
-
-    fn retain(&self, bytes: usize) {
-        let mut state = self.retention.lock();
-        if state.bytes == 0 {
-            state.last_progress_at = Some(Instant::now());
-        }
-        state.bytes += bytes;
-    }
-
-    fn release(&self, bytes: usize) {
-        let mut state = self.retention.lock();
-        assert!(state.bytes >= bytes, "AnyTLS inbound retention underflow");
-        state.bytes -= bytes;
-        if state.bytes == 0 {
-            state.last_progress_at = None;
-        }
-    }
-
-    fn note_progress(&self) {
-        let mut state = self.retention.lock();
-        if state.bytes != 0 {
-            state.last_progress_at = Some(Instant::now());
-        }
-    }
-
-    pub(super) fn stalled_since(&self) -> Option<Instant> {
-        let state = self.retention.lock();
-        (state.bytes != 0)
-            .then_some(state.last_progress_at)
-            .flatten()
-    }
-
-    pub(super) fn reap_if_stalled<T>(
-        &self,
-        now: Instant,
-        reap: impl FnOnce() -> T,
-    ) -> Option<(Instant, usize, T)> {
-        let receive = self.receive.upgrade()?;
-        let mut receive = receive.lock();
-        let (since, bytes) = {
-            let state = self.retention.lock();
-            (state.last_progress_at?, state.bytes)
+impl AnyTlsSession {
+    fn overflow_sink_is_live(&self, sid: u32) -> bool {
+        let closed = match self.streams.lock().unwrap().get(&sid) {
+            Some(StreamSink::Tcp(tx)) => tx.is_closed(),
+            Some(StreamSink::Uot(_)) | None => return false,
         };
-        if bytes == 0 || now.saturating_duration_since(since) < OVERFLOW_STALL_GRACE {
-            return None;
-        }
-        let result = reap();
-        receive.reset = true;
-        receive.discard_payloads();
-        Some((since, bytes, result))
-    }
-}
-
-pub(super) struct TcpReceiveState {
-    pub(super) rx: mpsc::Receiver<StreamEvent>,
-    pub(super) read_buf: Option<InboundPayload>,
-    pub(super) read_pos: usize,
-    reset: bool,
-}
-
-impl TcpReceiveState {
-    pub(super) fn new(rx: mpsc::Receiver<StreamEvent>) -> Self {
-        Self {
-            rx,
-            read_buf: None,
-            read_pos: 0,
-            reset: false,
-        }
-    }
-    pub(super) fn discard_payloads(&mut self) {
-        self.rx.close();
-        self.read_buf = None;
-        self.read_pos = 0;
-        while self.rx.try_recv().is_ok() {}
-    }
-
-    pub(super) fn was_reset(&self) -> bool {
-        self.reset
-    }
-}
-
-pub(super) struct InboundPayload {
-    data: Bytes,
-    credit: Option<OwnedSemaphorePermit>,
-    retention: Option<Arc<TcpInbound>>,
-}
-
-impl std::fmt::Debug for InboundPayload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InboundPayload")
-            .field("len", &self.data.len())
-            .finish()
-    }
-}
-
-impl InboundPayload {
-    pub(super) fn new(data: Bytes, credit: OwnedSemaphorePermit) -> Self {
-        debug_assert_eq!(data.len(), credit.num_permits());
-        Self {
-            data,
-            credit: Some(credit),
-            retention: None,
+        if closed {
+            self.end_stream(sid, false);
+            false
+        } else {
+            true
         }
     }
 
-    pub(super) fn for_tcp(
-        data: Bytes,
-        credit: OwnedSemaphorePermit,
-        retention: Arc<TcpInbound>,
-    ) -> Self {
-        retention.retain(data.len());
-        Self {
-            data,
-            credit: Some(credit),
-            retention: Some(retention),
+    pub(super) fn overflow_has(&self, sid: u32) -> bool {
+        self.overflow.lock().has(sid)
+    }
+
+    pub(super) fn discard_overflow(&self, sid: u32) -> OverflowUsage {
+        self.overflow.lock().remove_stream(sid)
+    }
+
+    pub(super) fn clear_overflow(&self) -> OverflowUsage {
+        self.overflow.lock().clear()
+    }
+
+    pub(super) fn kill_overflow_victim(&self, victim: OverflowVictim) {
+        let Some(queue_capacity) = self.kill_stream(victim.sid) else {
+            return;
+        };
+        let stall_ms = u64::try_from(victim.stalled_for.as_millis()).unwrap_or(u64::MAX);
+        warn!(
+            session = self.seq,
+            victim_sid = victim.sid,
+            session_frames = victim.session.frames,
+            session_bytes = victim.session.bytes,
+            stream_frames = victim.stream.frames,
+            stream_bytes = victim.stream.bytes,
+            stall_ms,
+            queue_capacity,
+            "AnyTLS overflow killed stream"
+        );
+        if self
+            .enqueue_control(CMD_FIN, victim.sid, bytes::Bytes::new())
+            .is_err()
+        {
+            self.fail(anyhow::anyhow!("writer queue unavailable on overflow kill"));
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn for_test(data: Vec<u8>) -> Self {
-        let permits = Arc::new(Semaphore::new(data.len()));
-        let credit = permits
-            .try_acquire_many_owned(data.len() as u32)
-            .expect("test payload budget");
-        Self::new(Bytes::from(data), credit)
-    }
+    pub(super) async fn park_overflow(self: &Arc<Self>, sid: u32, mut event: StreamEvent) {
+        loop {
+            if !self.overflow_sink_is_live(sid) {
+                self.discard_overflow(sid);
+                return;
+            }
 
-    pub(super) fn note_progress(&self) {
-        if let Some(retention) = &self.retention {
-            retention.note_progress();
+            let wait = self.overflow_notify.notified();
+            tokio::pin!(wait);
+            wait.as_mut().enable();
+
+            let action = self.overflow.lock().admit(sid, event);
+            match action {
+                OverflowAction::Parked => {
+                    self.flush_overflow(sid);
+                    if !self.overflow_sink_is_live(sid) {
+                        self.discard_overflow(sid);
+                    }
+                    return;
+                }
+                OverflowAction::Dropped => return,
+                OverflowAction::Kill(victim, returned) => {
+                    let own = victim.sid == sid;
+                    self.kill_overflow_victim(victim);
+                    if own {
+                        return;
+                    }
+                    event = returned;
+                }
+                OverflowAction::Wait(returned, wait_for) => {
+                    event = returned;
+                    let _ = tokio::time::timeout(wait_for, wait).await;
+                }
+            }
         }
     }
 
-    pub(super) fn delivery_owner(&self) -> Arc<TcpInbound> {
-        self.retention
-            .as_ref()
-            .expect("TCP inbound payload owns delivery state")
-            .clone()
+    pub(super) fn flush_overflow(&self, sid: u32) {
+        if self.drain_overflow(sid) {
+            self.overflow_notify.notify_waiters();
+        }
     }
 
-    pub(super) fn into_parts(mut self) -> (Bytes, OwnedSemaphorePermit) {
-        debug_assert!(self.retention.is_none());
-        let data = std::mem::take(&mut self.data);
-        let credit = self.credit.take().expect("inbound payload owns credit");
-        (data, credit)
-    }
-}
+    /// Returns whether any parked event reached the stream queue.
+    fn drain_overflow(&self, sid: u32) -> bool {
+        {
+            let mut overflow = self.overflow.lock();
+            if !overflow.has(sid) || !overflow.request_flush(sid) {
+                return false;
+            }
+        }
 
-impl Drop for InboundPayload {
-    fn drop(&mut self) {
-        if let Some(retention) = &self.retention {
-            retention.release(self.data.len());
+        let mut moved = false;
+        loop {
+            let tx = match self.streams.lock().unwrap().get(&sid).cloned() {
+                Some(StreamSink::Tcp(tx)) => tx,
+                _ => {
+                    let mut overflow = self.overflow.lock();
+                    overflow.remove_stream(sid);
+                    overflow.cancel_flush(sid);
+                    drop(overflow);
+                    return moved;
+                }
+            };
+
+            let mut overflow = self.overflow.lock();
+            let last_progress_at = overflow.last_progress_at(sid);
+            let Some(event) = overflow.pop_front(sid) else {
+                if overflow.finish_flush(sid) {
+                    drop(overflow);
+                    continue;
+                }
+                drop(overflow);
+                return moved;
+            };
+            match tx.try_send(event) {
+                Ok(()) => {
+                    overflow.note_progress(sid);
+                    moved = true;
+                }
+                Err(mpsc::error::TrySendError::Full(event)) => {
+                    overflow.push_front(sid, event);
+                    overflow.restore_last_progress_at(sid, last_progress_at);
+                    if overflow.finish_flush(sid) {
+                        drop(overflow);
+                        continue;
+                    }
+                    drop(overflow);
+                    return moved;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    overflow.remove_stream(sid);
+                    overflow.cancel_flush(sid);
+                    drop(overflow);
+                    self.end_stream(sid, false);
+                    return moved;
+                }
+            }
         }
     }
 }
 
-impl std::ops::Deref for InboundPayload {
-    type Target = [u8];
+pub(super) async fn session_writer(
+    session: Arc<AnyTlsSession>,
+    mut write: BoxedWriter,
+    queue: Arc<WriterQueue>,
+) {
+    let mut batch: Vec<FrameCommand> = Vec::new();
+    let mut buf = bytes::BytesMut::new();
+    let mut packet = 0u32;
+    let mut send_padding = true;
+    loop {
+        let Some(first) = queue.pop().await else {
+            break;
+        };
+        let initial = matches!(
+            &first,
+            FrameCommand::Control {
+                cmd: CMD_SETTINGS,
+                ..
+            }
+        );
+        batch.push(first);
+        let next_packet = packet.wrapping_add(1);
+        let padding = send_padding
+            .then(|| session.padding_state.snapshot())
+            .filter(|padding| next_packet < padding.stop);
+        send_padding = padding.is_some();
+        let extra_frames = if initial {
+            2
+        } else if padding.is_some() {
+            0
+        } else {
+            WRITER_BATCH_MAX_FRAMES - 1
+        };
+        queue.drain_available(&mut batch, extra_frames, WRITER_BATCH_MAX_BYTES);
+        packet = next_packet;
+        let pre_write_activity = session.rx_frame_seq.load(Ordering::Relaxed);
+        let control_only = !batch
+            .iter()
+            .any(|cmd| matches!(cmd, FrameCommand::Data { .. }));
+        let write_op = async {
+            if let Some(padding) = &padding {
+                buf.clear();
+                buf.reserve(batch.iter().map(FrameCommand::wire_len).sum());
+                for cmd in &batch {
+                    cmd.encode_into(&mut buf);
+                }
+                write_padded(&mut write, &buf, padding, packet).await?;
+            } else {
+                write_batch(&mut write, &batch, &mut buf).await?;
+            }
+            write.flush().await
+        };
+        let write_result = if control_only {
+            tokio::time::timeout(WRITER_IO_TIMEOUT, write_op).await
+        } else {
+            Ok(write_op.await)
+        };
+        let write_error = match write_result {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(anyhow::Error::new(error)),
+            Err(error) => Some(
+                anyhow::Error::new(error)
+                    .context(format!("write timed out after {WRITER_IO_TIMEOUT:?}")),
+            ),
+        };
+        let succeeded = write_error.is_none();
+        if let Some(reason) = write_error {
+            debug!(
+                "AnyTLS session {} writer failed, closing: {}",
+                session.seq, reason
+            );
+            let _ = session.terminal_error.set(crate::SharedError::fanout(
+                crate::proxy::NodeFailure(reason.context("writer task write failed")).into(),
+            ));
+        }
+        for command in &mut batch {
+            match command {
+                FrameCommand::Control {
+                    cmd: CMD_SYN, sid, ..
+                } if succeeded => {
+                    session.start_synack_deadline(*sid, pre_write_activity);
+                }
+                FrameCommand::Control {
+                    cmd: CMD_PSH, sid, ..
+                } if succeeded => {
+                    session.observe_request(*sid, false);
+                }
+                FrameCommand::Data {
+                    sid, completion, ..
+                } => {
+                    if succeeded {
+                        session.observe_request(*sid, true);
+                    }
+                    if let Some(completion) = completion.take() {
+                        let _ = completion.send(succeeded);
+                    }
+                }
+                _ => {}
+            }
+        }
 
-    fn deref(&self) -> &Self::Target {
-        &self.data
+        batch.clear();
+        if !succeeded {
+            session.close();
+            break;
+        }
+        if session.is_closed() {
+            break;
+        }
     }
-}
-
-#[cfg(test)]
-impl PartialEq<Vec<u8>> for InboundPayload {
-    fn eq(&self, other: &Vec<u8>) -> bool {
-        self.data.as_ref() == other.as_slice()
-    }
-}
-
-/// Peer silence mid-frame after a budget wait. Independent of the overflow
-/// reap grace: that one is tuned for reader progress, this one for a peer
-/// that stops sending a frame body it announced.
-const FRAME_BODY_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-async fn complete_frame_body<T>(
-    budget_waited: bool,
-    body: impl Future<Output = std::io::Result<T>>,
-) -> std::io::Result<T> {
-    if !budget_waited {
-        return body.await;
-    }
-    tokio::time::timeout(FRAME_BODY_STALL_TIMEOUT, body)
-        .await
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "AnyTLS frame body stalled after inbound budget wait",
-            )
-        })?
 }
 
 pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedReader) {
@@ -592,9 +640,6 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
                     "AnyTLS session {} alert from server: {}{suffix}",
                     session.seq, alert
                 );
-                // Without a reason the loop ends in `session.close()` and a
-                // reader sees clean EOF, which is the one thing the server
-                // just said this session is not.
                 fail_reason = Some(anyhow::anyhow!("server alert: {alert}{suffix}"));
                 break;
             }
@@ -639,6 +684,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, mut read: BoxedRe
         None => session.close(),
     }
 }
+
 impl tokio::io::AsyncRead for AnyTlsStream {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -651,9 +697,6 @@ impl tokio::io::AsyncRead for AnyTlsStream {
         }
         if let Some(e) = this.read_err.take() {
             this.read_eof = true;
-            // The branch that deferred this error kept the slot so the
-            // already-read bytes could be delivered; delivering the error
-            // ends the stream, so release it here as the immediate paths do.
             this._permit.take();
             return std::task::Poll::Ready(Err(e));
         }

@@ -63,7 +63,7 @@ fn blake2b_compress(h: &mut [u64; 8], m: &[u64; 16], t: u128, last: bool) {
 }
 
 const BLOCK_LEN: usize = 128;
-pub(in crate::proxy::hysteria2) const SALAMANDER_SALT_LEN: usize = 8;
+pub const SALAMANDER_SALT_LEN: usize = 8;
 
 fn block_words(block: &[u8; BLOCK_LEN]) -> [u64; 16] {
     let words = block.as_chunks::<8>().0;
@@ -195,8 +195,8 @@ fn digest_bytes(words: &[u64; 4]) -> [u8; 32] {
 
 /// BLAKE2b with a 32-byte digest and no key (what Go's `blake2b.Sum256`
 /// computes, `salamander.go:50`).
-#[cfg(test)]
-pub(in crate::proxy::hysteria2) fn blake2b256(data: &[u8]) -> [u8; 32] {
+#[cfg(any(test, feature = "test-util"))]
+pub fn blake2b256(data: &[u8]) -> [u8; 32] {
     let mut h = blake2b_init();
     let mut t = 0u128;
     // Compress all full 128-byte blocks except the trailing chunk, which is

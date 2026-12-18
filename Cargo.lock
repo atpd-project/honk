@@ -2341,8 +2341,10 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
+ "honk-proto-anytls",
  "honk-proto-direct",
  "honk-proto-http",
+ "honk-proto-hysteria2",
  "honk-proto-masque",
  "honk-proto-naive",
  "honk-proto-shadowsocks",
@@ -2351,6 +2353,7 @@ dependencies = [
  "honk-proto-socks",
  "honk-proto-tailscale",
  "honk-proto-trojan",
+ "honk-proto-tuic",
  "honk-proto-wireguard",
  "honk-transport",
  "http",
@@ -2399,6 +2402,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-proto-anytls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "md-5",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
 name = "honk-proto-direct"
 version = "0.1.0"
 dependencies = [
@@ -2428,6 +2444,21 @@ dependencies = [
  "rcgen",
  "tokio",
  "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-hysteria2"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "socket2",
+ "tokio",
  "tracing",
 ]
 
@@ -2583,6 +2614,15 @@ dependencies = [
  "honk-transport",
  "sha2 0.11.3",
  "tokio",
+]
+
+[[package]]
+name = "honk-proto-tuic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "honk-transport",
+ "quinn",
 ]
 
 [[package]]

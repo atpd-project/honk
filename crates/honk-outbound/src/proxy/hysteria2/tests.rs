@@ -12,6 +12,7 @@ use std::time::Instant;
 use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "tests/chain_failure.rs"]
 mod chain_failure;
 
 const TEST_PASSWORD: &str = "hy2-test-password";
@@ -1932,5 +1933,7 @@ fn read_defer_yields_once_after_a_small_read() {
     assert!(!defer.should_defer());
 }
 
+#[path = "tests/quic_submission.rs"]
 mod quic_submission;
+#[path = "tests/source_udp.rs"]
 mod source_udp;

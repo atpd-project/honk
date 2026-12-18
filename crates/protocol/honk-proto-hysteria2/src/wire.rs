@@ -3,44 +3,43 @@ use std::ops::Range;
 
 use bytes::Bytes;
 
-use crate::proxy::addr::dialed_domain_peer;
+use honk_transport::addr::dialed_domain_peer;
 
-#[cfg(test)]
-pub(crate) use honk_transport::h3_wire::MAX_FIELD_SECTION;
+pub use honk_transport::h3_wire::MAX_FIELD_SECTION;
 pub use honk_transport::h3_wire::varint::{
     random_padding, read_varint_stream, skip_bytes, varint_len, write_varint,
 };
 
 /// Auth request target: `POST https://hysteria/auth` (`protocol/http.go:8-10`).
-pub(super) const URL_HOST: &str = "hysteria";
-pub(super) const URL_PATH: &str = "/auth";
+pub const URL_HOST: &str = "hysteria";
+pub const URL_PATH: &str = "/auth";
 
-pub(super) const HEADER_AUTH: &str = "hysteria-auth";
-pub(super) const HEADER_UDP: &str = "hysteria-udp";
-pub(super) const HEADER_CC_RX: &str = "hysteria-cc-rx";
-pub(super) const HEADER_PADDING: &str = "hysteria-padding";
+pub const HEADER_AUTH: &str = "hysteria-auth";
+pub const HEADER_UDP: &str = "hysteria-udp";
+pub const HEADER_CC_RX: &str = "hysteria-cc-rx";
+pub const HEADER_PADDING: &str = "hysteria-padding";
 
 /// Authentication success status (`protocol/http.go:17`).
-pub(super) const STATUS_AUTH_OK: u16 = 233;
+pub const STATUS_AUTH_OK: u16 = 233;
 
 /// TCP request frame type on a client bi stream (`protocol/proxy.go:16`).
-pub(super) const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
+pub const FRAME_TYPE_TCP_REQUEST: u64 = 0x401;
 
 /// DoS guards mirrored from `protocol/proxy.go:19-24`.
-pub(super) const MAX_ADDRESS_LENGTH: u64 = 2048;
-pub(super) const MAX_MESSAGE_LENGTH: u64 = 2048;
-pub(super) const MAX_PADDING_LENGTH: u64 = 4096;
+pub const MAX_ADDRESS_LENGTH: u64 = 2048;
+pub const MAX_MESSAGE_LENGTH: u64 = 2048;
+pub const MAX_PADDING_LENGTH: u64 = 4096;
 pub const MAX_UDP_SIZE: usize = 4096;
 
 /// Padding ranges (`protocol/padding.go:26-31`).
-pub(super) const AUTH_PADDING_MIN: usize = 256;
-pub(super) const AUTH_PADDING_MAX: usize = 2048;
-pub(super) const TCP_PADDING_MIN: usize = 64;
-pub(super) const TCP_PADDING_MAX: usize = 512;
+pub const AUTH_PADDING_MIN: usize = 256;
+pub const AUTH_PADDING_MAX: usize = 2048;
+pub const TCP_PADDING_MIN: usize = 64;
+pub const TCP_PADDING_MAX: usize = 512;
 
 /// TCP request bytes for one bi stream (`protocol/proxy.go:69-85`): frame
 /// type `0x401`, address as a varint-length-prefixed string, random padding.
-pub(super) fn encode_tcp_request(addr: &str) -> Vec<u8> {
+pub fn encode_tcp_request(addr: &str) -> Vec<u8> {
     let padding = random_padding(TCP_PADDING_MIN, TCP_PADDING_MAX);
     let mut out = Vec::with_capacity(8 + addr.len() + padding.len());
     write_varint(&mut out, FRAME_TYPE_TCP_REQUEST);
@@ -59,11 +58,11 @@ enum UdpPeer {
 
 /// One decoded inbound UDP message datagram, see `protocol/proxy.go:162-169`.
 #[derive(Debug)]
-pub(super) struct UdpInbound {
-    pub(super) session_id: u32,
-    pub(super) packet_id: u16,
-    pub(super) frag_id: u8,
-    pub(super) frag_total: u8,
+pub struct UdpInbound {
+    pub session_id: u32,
+    pub packet_id: u16,
+    pub frag_id: u8,
+    pub frag_total: u8,
     peer: UdpPeer,
     payload_offset: usize,
     data: Bytes,
@@ -71,7 +70,7 @@ pub(super) struct UdpInbound {
 
 impl UdpInbound {
     #[inline]
-    pub(super) fn peer(&self, dialed: Option<&str>, target: SocketAddr) -> Option<SocketAddr> {
+    pub fn peer(&self, dialed: Option<&str>, target: SocketAddr) -> Option<SocketAddr> {
         match &self.peer {
             UdpPeer::Ip(peer) => Some(*peer),
             UdpPeer::Domain { host, port } => {
@@ -81,7 +80,7 @@ impl UdpInbound {
     }
 
     #[inline]
-    pub(super) fn into_payload(mut self) -> Bytes {
+    pub fn into_payload(mut self) -> Bytes {
         bytes::Buf::advance(&mut self.data, self.payload_offset);
         self.data
     }
@@ -157,7 +156,7 @@ fn parse_udp_header(data: &[u8]) -> Option<(u32, u16, u8, u8, usize, usize)> {
 }
 
 /// Decode a UDP message datagram (`protocol/proxy.go:195-221`).
-pub(super) fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
+pub fn decode_udp_message(data: Bytes) -> Option<UdpInbound> {
     let (session_id, packet_id, frag_id, frag_total, start, end) = parse_udp_header(&data)?;
     let addr = std::str::from_utf8(&data[start..end]).ok()?;
     let peer = match addr.parse::<SocketAddr>() {

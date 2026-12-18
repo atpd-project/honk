@@ -1,21 +1,32 @@
-use md5::{Digest, Md5};
-use rand::RngExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+use md5::{Digest, Md5};
+use rand::RngExt as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::{
-    CLIENT_NAME, CMD_WASTE, DEFAULT_PADDING_SCHEME, FRAME_HEADER_LEN, PaddingScheme, PaddingState,
-};
+use crate::{CLIENT_NAME, CMD_WASTE, DEFAULT_PADDING_SCHEME, FRAME_HEADER_LEN};
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum PaddingInstruction {
+pub enum PaddingInstruction {
     Range(u16, u16),
     Check,
 }
 
+#[derive(Debug)]
+pub struct PaddingScheme {
+    pub stop: u32,
+    pub packets: HashMap<u32, Vec<PaddingInstruction>>,
+    pub md5: String,
+}
+
+#[derive(Debug)]
+pub struct PaddingState {
+    current: parking_lot::RwLock<Arc<PaddingScheme>>,
+}
+
 impl PaddingScheme {
-    pub(super) fn parse(raw: &[u8]) -> Option<Self> {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
         let mut values = HashMap::<&[u8], &[u8]>::new();
         for line in raw.split(|byte| *byte == b'\n') {
             let line = line.trim_ascii();
@@ -108,7 +119,7 @@ impl PaddingScheme {
         }
     }
 
-    pub(super) fn auth_padding_len(&self) -> usize {
+    pub fn auth_padding_len(&self) -> usize {
         match self
             .packets
             .get(&0)
@@ -119,7 +130,7 @@ impl PaddingScheme {
         }
     }
 
-    pub(super) fn settings_payload(&self) -> bytes::Bytes {
+    pub fn settings_payload(&self) -> bytes::Bytes {
         bytes::Bytes::from(format!(
             "v=2\nclient={CLIENT_NAME}\npadding-md5={}\n",
             self.md5
@@ -134,7 +145,7 @@ impl Default for PaddingState {
 }
 
 impl PaddingState {
-    pub(super) fn from_optional_scheme(raw: Option<&str>) -> anyhow::Result<Self> {
+    pub fn from_optional_scheme(raw: Option<&str>) -> anyhow::Result<Self> {
         let scheme = match raw.map(str::trim).filter(|s| !s.is_empty()) {
             Some(custom) => PaddingScheme::parse(custom.as_bytes())
                 .ok_or_else(|| anyhow::anyhow!("AnyTLS: invalid custom padding_scheme"))?,
@@ -146,11 +157,11 @@ impl PaddingState {
         })
     }
 
-    pub(super) fn snapshot(&self) -> Arc<PaddingScheme> {
+    pub fn snapshot(&self) -> Arc<PaddingScheme> {
         Arc::clone(&self.current.read())
     }
 
-    pub(super) fn update(&self, raw: &[u8]) -> bool {
+    pub fn update(&self, raw: &[u8]) -> bool {
         let Some(scheme) = PaddingScheme::parse(raw) else {
             return false;
         };
@@ -159,7 +170,7 @@ impl PaddingState {
     }
 }
 
-pub(super) async fn write_padded<W>(
+pub async fn write_padded<W>(
     writer: &mut W,
     mut payload: &[u8],
     scheme: &PaddingScheme,

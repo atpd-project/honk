@@ -365,9 +365,7 @@ const TEST_STREAM_BURST_BYTES: usize = 2 * 1024 * 1024;
 const TEST_SESSION_BURST_BYTES: usize = 8 * 1024 * 1024;
 
 fn test_padding() -> Arc<PaddingState> {
-    Arc::new(PaddingState {
-        current: parking_lot::RwLock::new(Arc::new(PaddingScheme::parse(b"stop=0").unwrap())),
-    })
+    Arc::new(PaddingState::from_optional_scheme(Some("stop=0")).unwrap())
 }
 
 fn test_inbound_payload_budget() -> Arc<InboundPayloadBudget> {

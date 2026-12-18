@@ -528,4 +528,5 @@ async fn test_tuic_udp_relay_mode_quic_and_custom_heartbeat() {
     assert_eq!(peer, target);
 }
 
+#[path = "tests/source_udp.rs"]
 mod source_udp;

@@ -1,0 +1,15 @@
+[package]
+name = "honk-proto-tuic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-transport.workspace = true
+anyhow.workspace = true
+quinn.workspace = true
+
+[lints]
+workspace = true

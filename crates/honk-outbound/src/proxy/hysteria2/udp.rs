@@ -30,31 +30,7 @@ impl UdpReceive {
     }
 }
 
-pub(super) enum PreparedPackets {
-    Single(Option<Bytes>),
-    Many(std::vec::IntoIter<Bytes>),
-}
-
-impl Iterator for PreparedPackets {
-    type Item = Bytes;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Single(packet) => packet.take(),
-            Self::Many(packets) => packets.next(),
-        }
-    }
-}
-
-fn decimal_digits_u16(port: u16) -> usize {
-    match port {
-        0..=9 => 1,
-        10..=99 => 2,
-        100..=999 => 3,
-        1000..=9999 => 4,
-        _ => 5,
-    }
-}
+pub(super) use honk_proto_hysteria2::PreparedPackets;
 
 impl std::fmt::Debug for Hy2UdpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -194,47 +170,14 @@ impl Hy2UdpTransport {
         target_domain: Option<&str>,
         data: &[u8],
     ) -> io::Result<PreparedPackets> {
-        if let Some(domain) = target_domain {
-            let port = target.port();
-            if domain.len().saturating_add(1 + decimal_digits_u16(port))
-                > MAX_ADDRESS_LENGTH as usize
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Hysteria2: target address too long",
-                ));
-            }
-            let mut buf = [0u8; MAX_ADDRESS_LENGTH as usize];
-            let mut cursor = io::Cursor::new(buf.as_mut_slice());
-            write!(cursor, "{domain}:{port}").expect("validated domain address fits stack buffer");
-            let len = cursor.position() as usize;
-            let addr = std::str::from_utf8(&buf[..len]).expect("formatted address is UTF-8");
-            self.encode_prepared(addr, data)
-        } else {
-            let mut buf = [0u8; 64];
-            let mut cursor = io::Cursor::new(buf.as_mut_slice());
-            write!(cursor, "{target}").expect("SocketAddr display fits 64-byte stack buffer");
-            let len = cursor.position() as usize;
-            let addr = std::str::from_utf8(&buf[..len]).expect("formatted address is UTF-8");
-            self.encode_prepared(addr, data)
-        }
-    }
-
-    fn encode_prepared(&self, addr: &str, data: &[u8]) -> io::Result<PreparedPackets> {
-        let packet_id = self.next_packet_id();
-        let mut packets =
-            wire::plan_udp_message(self.session_id, packet_id, addr, data, self.max_datagram)
-                .map_err(io::Error::other)?;
-        if packets.len() == 1 {
-            let packet = packets
-                .next()
-                .expect("single-fragment iterator yields once");
-            Ok(PreparedPackets::Single(Some(Bytes::from(packet))))
-        } else {
-            Ok(PreparedPackets::Many(
-                packets.map(Bytes::from).collect::<Vec<_>>().into_iter(),
-            ))
-        }
+        honk_proto_hysteria2::encode_non_default_target(
+            self.session_id,
+            self.next_packet_id(),
+            self.max_datagram,
+            target,
+            target_domain,
+            data,
+        )
     }
 
     async fn send_to_address(

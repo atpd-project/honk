@@ -17,219 +17,21 @@ use crate::quic::defrag::Defragmenter;
 use crate::quic::{QuicClient, QuicConnState, now_secs, recv_read_exact as read_exact};
 use crate::transport_quality::TransportQuality;
 
-use super::addr::{self, SocksAddr};
-use super::{
+use crate::proxy::addr::SocksAddr;
+use crate::proxy::{
     PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, QuicSendToken, TcpOutbound,
     WarmableOutbound,
 };
-
-const TUIC_VERSION: u8 = 0x05;
-
-const CMD_CONNECT: u8 = 0x01;
-const CMD_PACKET: u8 = 0x02;
-const CMD_DISSOCIATE: u8 = 0x03;
-const CMD_HEARTBEAT: u8 = 0x04;
-
-const ATYP_NONE: u8 = 0xff;
-
-/// sing-quic default heartbeat interval (`client.go:55-57`).
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
-/// Close the shared QUIC connection after this long without any open stream.
-const CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-/// Grace period after sending AUTHENTICATE for the server to reject bad
-/// credentials by closing the connection. Zero: a bad password fails the
-/// first stream open an RTT later with the same clarity — every cold dial
-/// otherwise pays a fixed 150ms (measured: 160ms cold TUIC connect vs
-/// dae's 85ms).
-const AUTH_GRACE: Duration = Duration::ZERO;
-
-/// TUIC address: the shared SOCKS5-style address encoded under sing's
-/// socksaddr ATYP numbering ([`addr::ATYP_SING`]), plus TUIC's own
-/// ATYP_NONE (0xff) marker used on continuation fragments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TuicAddr {
-    None,
-    Addr(SocksAddr),
-}
-
-impl TuicAddr {
-    fn new(target: SocketAddr, target_domain: Option<&str>) -> io::Result<Self> {
-        Ok(TuicAddr::Addr(SocksAddr::new(target, target_domain)?))
-    }
-
-    fn encoded_len(&self) -> usize {
-        match self {
-            TuicAddr::None => 1,
-            TuicAddr::Addr(a) => a.encoded_len(),
-        }
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        match self {
-            TuicAddr::None => out.push(ATYP_NONE),
-            TuicAddr::Addr(a) => a.encode_with(out, addr::ATYP_SING),
-        }
-    }
-
-    /// Decode from a byte slice, advancing the cursor past the address.
-    fn decode(cursor: &mut &[u8]) -> io::Result<TuicAddr> {
-        if cursor.first() == Some(&ATYP_NONE) {
-            *cursor = &cursor[1..];
-            return Ok(TuicAddr::None);
-        }
-        SocksAddr::decode_with(cursor, addr::ATYP_SING).map(TuicAddr::Addr)
-    }
-
-    /// Read an address from a QUIC stream (used for inbound UDP-over-stream
-    /// packets).
-    async fn read_from_stream(recv: &mut quinn::RecvStream) -> io::Result<TuicAddr> {
-        let mut atyp = [0u8; 1];
-        read_exact(recv, &mut atyp).await?;
-        if atyp[0] == ATYP_NONE {
-            return Ok(TuicAddr::None);
-        }
-        SocksAddr::read_body(atyp[0], recv, addr::ATYP_SING)
-            .await
-            .map(TuicAddr::Addr)
-    }
-}
-
-/// An inbound UDP packet delivered to a session bridge.
-#[derive(Debug)]
-struct UdpInbound {
-    session_id: u16,
-    packet_id: u16,
-    frag_total: u8,
-    frag_id: u8,
-    addr: TuicAddr,
-    data: Vec<u8>,
-}
-
-/// Decode a PACKET frame body (everything after `[version, command]`).
-fn decode_udp_message(data: &[u8]) -> io::Result<UdpInbound> {
-    if data.len() < 8 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "short UDP message",
-        ));
-    }
-    let session_id = u16::from_be_bytes(data[0..2].try_into().expect("len checked"));
-    let packet_id = u16::from_be_bytes(data[2..4].try_into().expect("len checked"));
-    let frag_total = data[4];
-    let frag_id = data[5];
-    let size = u16::from_be_bytes(data[6..8].try_into().expect("len checked")) as usize;
-    let mut cursor = &data[8..];
-    let addr = TuicAddr::decode(&mut cursor)?;
-    if cursor.len() != size {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "UDP message length mismatch",
-        ));
-    }
-    Ok(UdpInbound {
-        session_id,
-        packet_id,
-        frag_total,
-        frag_id,
-        addr,
-        data: cursor.to_vec(),
-    })
-}
-
-/// Read a full PACKET frame (after `[version, command]`) from a uni stream.
-async fn read_udp_message_stream(recv: &mut quinn::RecvStream) -> io::Result<UdpInbound> {
-    let mut fixed = [0u8; 8];
-    read_exact(recv, &mut fixed).await?;
-    let session_id = u16::from_be_bytes(fixed[0..2].try_into().expect("array length"));
-    let packet_id = u16::from_be_bytes(fixed[2..4].try_into().expect("array length"));
-    let frag_total = fixed[4];
-    let frag_id = fixed[5];
-    let size = u16::from_be_bytes(fixed[6..8].try_into().expect("array length")) as usize;
-    let addr = TuicAddr::read_from_stream(recv).await?;
-    let mut data = vec![0u8; size];
-    read_exact(recv, &mut data).await?;
-    Ok(UdpInbound {
-        session_id,
-        packet_id,
-        frag_total,
-        frag_id,
-        addr,
-        data,
-    })
-}
-
-/// Encode one PACKET frame (including the `[version, command]` head).
-fn encode_udp_packet(
-    session_id: u16,
-    packet_id: u16,
-    frag_total: u8,
-    frag_id: u8,
-    addr: &TuicAddr,
-    data: &[u8],
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(10 + addr.encoded_len() + data.len());
-    out.push(TUIC_VERSION);
-    out.push(CMD_PACKET);
-    out.extend_from_slice(&session_id.to_be_bytes());
-    out.extend_from_slice(&packet_id.to_be_bytes());
-    out.push(frag_total);
-    out.push(frag_id);
-    out.extend_from_slice(&(data.len() as u16).to_be_bytes());
-    addr.encode(&mut out);
-    out.extend_from_slice(data);
-    out
-}
-
-/// Build the datagram sequence for one UDP payload, fragmenting like sing's
-/// `fragUDPMessage` when it exceeds the datagram MTU: the first fragment
-/// carries the address, continuation fragments use ATYP 0xff.
-fn fragment_udp_packets(
-    session_id: u16,
-    packet_id: u16,
-    addr: &TuicAddr,
-    data: &[u8],
-    max_datagram: usize,
-) -> anyhow::Result<Vec<Vec<u8>>> {
-    let first_header = 10 + addr.encoded_len();
-    if first_header + data.len() <= max_datagram {
-        return Ok(vec![encode_udp_packet(
-            session_id, packet_id, 1, 0, addr, data,
-        )]);
-    }
-    let cont_header = 10 + TuicAddr::None.encoded_len();
-    let first_cap = max_datagram.saturating_sub(first_header);
-    let cont_cap = max_datagram.saturating_sub(cont_header);
-    if first_cap == 0 || cont_cap == 0 {
-        anyhow::bail!("datagram MTU {max_datagram} too small for the packet header");
-    }
-    let frag_total = 1 + (data.len() - first_cap).div_ceil(cont_cap);
-    if frag_total > u8::MAX as usize {
-        anyhow::bail!("UDP payload {} bytes needs too many fragments", data.len());
-    }
-    let mut out = Vec::with_capacity(frag_total);
-    let mut offset = 0;
-    for frag_id in 0..frag_total {
-        let cap = if frag_id == 0 { first_cap } else { cont_cap };
-        let end = (offset + cap).min(data.len());
-        let frag_addr = if frag_id == 0 { addr } else { &TuicAddr::None };
-        out.push(encode_udp_packet(
-            session_id,
-            packet_id,
-            frag_total as u8,
-            frag_id as u8,
-            frag_addr,
-            &data[offset..end],
-        ));
-        offset = end;
-    }
-    Ok(out)
-}
+#[cfg(test)]
+use honk_proto_tuic::{ATYP_NONE, CMD_CONNECT, CMD_DISSOCIATE};
+use honk_proto_tuic::{
+    AUTH_GRACE, CMD_HEARTBEAT, CMD_PACKET, CONN_IDLE_TIMEOUT, HEARTBEAT_DATAGRAM,
+    HEARTBEAT_INTERVAL, TUIC_VERSION, TuicAddr, UDP_SESSION_QUEUE_CAP, UdpInbound,
+    decode_udp_message, encode_connect_header, encode_dissociate_header, encode_udp_packet,
+    fragment_udp_packets, read_udp_message_stream,
+};
 
 type SessionMap = Arc<parking_lot::Mutex<HashMap<u16, mpsc::Sender<UdpInbound>>>>;
-
-/// Per-session inbound queue depth. UDP semantics: when the bridge falls
-/// behind, excess datagrams are dropped (never queue unboundedly).
-const UDP_SESSION_QUEUE_CAP: usize = 256;
 
 /// Per-QUIC-connection protocol state (demux maps, counters, task set).
 struct TuicConnState {
@@ -301,10 +103,7 @@ impl TuicConnState {
             } else {
                 Some(Box::new(|conn: &quinn::Connection| {
                     !matches!(
-                        conn.send_datagram(bytes::Bytes::from_static(&[
-                            TUIC_VERSION,
-                            CMD_HEARTBEAT,
-                        ])),
+                        conn.send_datagram(bytes::Bytes::from_static(HEARTBEAT_DATAGRAM)),
                         Err(quinn::SendDatagramError::ConnectionLost(_))
                     )
                 }))
@@ -582,10 +381,7 @@ impl TuicHandler {
                 let addr = addr.clone();
                 async move {
                     let (mut send, recv) = conn.open_bi().await.context("TUIC: open stream")?;
-                    let mut header = Vec::with_capacity(2 + addr.encoded_len());
-                    header.push(TUIC_VERSION);
-                    header.push(CMD_CONNECT);
-                    addr.encode(&mut header);
+                    let header = encode_connect_header(&addr);
                     send.write_all(&header)
                         .await
                         .context("TUIC: send CONNECT")?;
@@ -694,20 +490,20 @@ impl TuicHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
         speculative: bool,
-    ) -> anyhow::Result<super::PreparedUdpTransport<TuicUdpTransport>> {
+    ) -> anyhow::Result<crate::proxy::PreparedUdpTransport<TuicUdpTransport>> {
         if !speculative {
             let client = self.client_for_runtime(&runtime).await?;
             let transport = self
                 .udp_transport_via_client(client, target, target_domain, connect_timeout)
                 .await?;
             *transport.request_observer.lock() = None;
-            return Ok(super::PreparedUdpTransport::ready(transport));
+            return Ok(crate::proxy::PreparedUdpTransport::ready(transport));
         }
         let profiles = runtime.quic_flow_control_profiles()?;
         let client = self
             .build_client(runtime.node.as_ref(), Some(profiles))
             .await?;
-        super::prepare_detached_quic_transport(runtime, client, |client| async move {
+        crate::proxy::prepare_detached_quic_transport(runtime, client, |client| async move {
             let transport = self
                 .udp_transport_via_client(client, target, target_domain, connect_timeout)
                 .await?;
@@ -760,10 +556,7 @@ impl TuicHandler {
 
     async fn send_dissociate(conn: &quinn::Connection, session_id: u16) {
         if let Ok(mut stream) = conn.open_uni().await {
-            let mut buf = Vec::with_capacity(4);
-            buf.push(TUIC_VERSION);
-            buf.push(CMD_DISSOCIATE);
-            buf.extend_from_slice(&session_id.to_be_bytes());
+            let buf = encode_dissociate_header(session_id);
             let _ = stream.write_all(&buf).await;
             let _ = stream.finish();
         }
@@ -776,7 +569,7 @@ impl WarmableOutbound for TuicHandler {
         &self,
         runtime: Arc<crate::runtime::NodeRuntime>,
         connect_timeout: Duration,
-        _requirement: super::WarmRequirement,
+        _requirement: crate::proxy::WarmRequirement,
     ) -> anyhow::Result<()> {
         let warm = async {
             let client = self.client_for_runtime(&runtime).await?;
@@ -858,12 +651,12 @@ impl PacketOutbound for TuicHandler {
         target: SocketAddr,
         target_domain: Option<&str>,
         connect_timeout: Duration,
-    ) -> anyhow::Result<super::PreparedUdpTransport> {
+    ) -> anyhow::Result<crate::proxy::PreparedUdpTransport> {
         let profiles = runtime.quic_flow_control_profiles()?;
         let client = self
             .build_client(runtime.node.as_ref(), Some(profiles))
             .await?;
-        super::prepare_detached_quic_transport(runtime, client, |client| async move {
+        crate::proxy::prepare_detached_quic_transport(runtime, client, |client| async move {
             self.dial_udp_transport_for_client(client, target, target_domain, connect_timeout)
                 .await
         })
@@ -972,7 +765,7 @@ impl PacketTransport for TuicUdpTransport {
             let msg = self.rx.lock().await.recv().await.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::ConnectionAborted,
-                    super::NodeFailure(
+                    crate::proxy::NodeFailure(
                         self.state
                             .conn
                             .close_reason()
@@ -985,7 +778,7 @@ impl PacketTransport for TuicUdpTransport {
                 TuicAddr::Addr(SocksAddr::V4(peer)) => Some((*peer).into()),
                 TuicAddr::Addr(SocksAddr::V6(peer)) => Some((*peer).into()),
                 TuicAddr::Addr(SocksAddr::Domain(domain, port)) => {
-                    let Some(peer) = super::addr::dialed_domain_peer(
+                    let Some(peer) = crate::proxy::addr::dialed_domain_peer(
                         self.target_domain(),
                         self.target,
                         domain,
@@ -1035,7 +828,7 @@ impl TuicUdpTransport {
         admitted: Option<&AtomicBool>,
     ) -> io::Result<()> {
         if data.len() > u16::MAX as usize {
-            return Err(super::PacketRejection::InvalidSize.into());
+            return Err(crate::proxy::PacketRejection::InvalidSize.into());
         }
         let stored_domain = self.target_domain();
         let address;
@@ -1059,7 +852,7 @@ impl TuicUdpTransport {
         )
         .await
         .map_err(|error| io::Error::other(crate::SharedError::new(error)))
-        .map_err(super::quic_carrier_io_error)?;
+        .map_err(crate::proxy::quic_carrier_io_error)?;
         let captured = self.request_observer.lock().take();
         if let Some(observer) = crate::runtime::flow_observation::current().or(captured) {
             observer.milestone_once(crate::runtime::flow_observation::Milestone::TargetRequestSent);
@@ -1069,4 +862,5 @@ impl TuicUdpTransport {
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;

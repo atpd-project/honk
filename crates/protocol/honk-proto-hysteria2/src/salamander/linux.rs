@@ -6,7 +6,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
 
-use crate::quic::{clamp_quic_payload_size, gso_transmit_segments};
+use honk_transport::quic::{clamp_quic_payload_size, gso_transmit_segments};
 
 use super::SALAMANDER_SALT_LEN;
 

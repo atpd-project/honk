@@ -1,17 +1,22 @@
 use std::collections::HashMap;
+use std::io::{self, IoSliceMut};
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use quinn::udp::{RecvMeta, Transmit};
+use quinn::{AsyncUdpSocket, Endpoint, UdpPoller};
 use rand::{Rng, RngExt};
 #[cfg(target_os = "linux")]
 use tokio::io::Interest;
 use tokio::io::ReadBuf;
 
-use crate::quic::MAX_QUIC_GSO_SEGMENTS;
-
-use super::*;
+use honk_transport::dialer::{Dialer as _, OutboundDialer};
+use honk_transport::quic::MAX_QUIC_GSO_SEGMENTS;
 
 mod cipher;
 #[cfg(target_os = "linux")]
@@ -21,11 +26,11 @@ mod linux;
 use linux::BatchIo;
 
 use cipher::Cipher;
-pub(super) use cipher::SALAMANDER_SALT_LEN;
-#[cfg(test)]
-pub(super) use cipher::blake2b256;
+pub use cipher::SALAMANDER_SALT_LEN;
+#[cfg(any(test, feature = "test-util"))]
+pub use cipher::blake2b256;
 
-pub(super) const SALAMANDER_MIN_PSK_LEN: usize = 4;
+pub const SALAMANDER_MIN_PSK_LEN: usize = 4;
 
 const GECKO_FRAGMENT_FLAG: u8 = 0x80;
 const GECKO_HEADER_LEN: usize = 5;
@@ -209,15 +214,15 @@ impl GeckoState {
     }
 }
 
-#[cfg(test)]
-pub(super) fn salamander_seal(password: &[u8], data: &[u8]) -> Vec<u8> {
+#[cfg(any(test, feature = "test-util"))]
+pub fn salamander_seal(password: &[u8], data: &[u8]) -> Vec<u8> {
     let mut out = vec![0; SALAMANDER_SALT_LEN + data.len()];
     Cipher::new(password).seal(rand::rng().random::<u64>().to_ne_bytes(), data, &mut out);
     out
 }
 
-#[cfg(test)]
-pub(super) fn salamander_open(password: &[u8], buf: &mut [u8]) -> Option<usize> {
+#[cfg(any(test, feature = "test-util"))]
+pub fn salamander_open(password: &[u8], buf: &mut [u8]) -> Option<usize> {
     Cipher::new(password).open(buf)
 }
 
@@ -246,7 +251,7 @@ impl Hy2UdpSocket {
         obfs: Option<Arc<Cipher>>,
         hop: Option<(Arc<[u16]>, Duration, Duration)>,
         mtu: u16,
-        dialer: &crate::dialer::OutboundDialer,
+        dialer: &OutboundDialer,
     ) -> io::Result<Self> {
         Self::new_with_mode(ipv6, obfs.map(|c| (c, None)), hop, mtu, dialer)
     }
@@ -256,12 +261,11 @@ impl Hy2UdpSocket {
         obfs: Option<(Arc<Cipher>, Option<Arc<GeckoState>>)>,
         hop: Option<(Arc<[u16]>, Duration, Duration)>,
         mtu: u16,
-        dialer: &crate::dialer::OutboundDialer,
+        dialer: &OutboundDialer,
     ) -> io::Result<Self> {
-        use crate::dialer::Dialer as _;
         let socket = tokio::net::UdpSocket::from_std(dialer.bind_udp_std(ipv6)?)?;
         let use_gso = obfs.as_ref().is_none_or(|(_, gecko)| gecko.is_none())
-            && crate::quic::quic_gso_enabled(mtu);
+            && honk_transport::quic::quic_gso_enabled(mtu);
         #[cfg(target_os = "linux")]
         let batch = match BatchIo::new(ipv6, use_gso, mtu, obfs.is_some()) {
             Ok(batch) => Some(batch),
@@ -336,8 +340,8 @@ impl Hy2UdpSocket {
         )))
     }
 
-    #[cfg(test)]
-    pub(super) fn from_socket(
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn from_socket(
         socket: tokio::net::UdpSocket,
         password: Option<Arc<[u8]>>,
         hop: Option<(Arc<[u16]>, Duration)>,
@@ -670,12 +674,12 @@ impl Hy2UdpSocket {
 /// official client's `hopLoop`; the server side is expected to DNAT the
 /// whole range onto its listen port).
 #[derive(Debug)]
-pub(super) struct HopState {
+pub struct HopState {
     ports: Arc<[u16]>,
     min_interval: Duration,
     max_interval: Duration,
-    pub(super) next_interval: Duration,
-    pub(super) last_hop: Instant,
+    pub next_interval: Duration,
+    pub last_hop: Instant,
     current: Option<u16>,
     /// The connection's nominal remote port (learned from the first send).
     /// Received packets have their source port rewritten to it: with
@@ -686,12 +690,12 @@ pub(super) struct HopState {
 }
 
 impl HopState {
-    #[cfg(test)]
-    pub(super) fn new(ports: Arc<[u16]>, interval: Duration) -> Self {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn new(ports: Arc<[u16]>, interval: Duration) -> Self {
         Self::with_interval_range(ports, interval, interval)
     }
 
-    pub(super) fn with_interval_range(
+    pub fn with_interval_range(
         ports: Arc<[u16]>,
         min_interval: Duration,
         max_interval: Duration,
@@ -711,7 +715,7 @@ impl HopState {
     /// Destination port for the next outbound batch. The very first call
     /// already hops, so the connection never mixes the base port with the
     /// redirected range.
-    pub(super) fn port(&mut self, base: u16) -> u16 {
+    pub fn port(&mut self, base: u16) -> u16 {
         if self.ports.is_empty() {
             return base;
         }
@@ -739,7 +743,7 @@ impl HopState {
     }
 
     /// Nominal remote port for receive-side source rewriting (see above).
-    pub(super) fn base_port(&self) -> Option<u16> {
+    pub fn base_port(&self) -> Option<u16> {
         self.base
     }
 }
@@ -831,11 +835,11 @@ impl AsyncUdpSocket for Hy2UdpSocket {
 
 /// Endpoint factory for hysteria2 QUIC connections with optional salamander
 /// or gecko obfuscation and/or port hopping.
-pub(super) fn hy2_endpoint_factory_with_mode(
+pub fn hy2_endpoint_factory_with_mode(
     obfs: Option<Hy2ObfsMode<'_>>,
     hop: Option<(Arc<[u16]>, Duration, Duration)>,
     mtu: u16,
-    dialer: crate::dialer::OutboundDialer,
+    dialer: OutboundDialer,
 ) -> impl Fn(bool) -> io::Result<Endpoint> + Send + Sync + use<> {
     let obfs = obfs.map(|mode| match mode {
         Hy2ObfsMode::Salamander(pw) => (Arc::new(Cipher::new(pw)), None),
@@ -858,14 +862,14 @@ pub(super) fn hy2_endpoint_factory_with_mode(
                 &dialer,
             )?);
             Endpoint::new_with_abstract_socket(
-                crate::quic::endpoint_config_with_mtu(mtu)?,
+                honk_transport::quic::endpoint_config_with_mtu(mtu)?,
                 None,
                 socket,
                 runtime,
             )
         };
         #[cfg(windows)]
-        return crate::quic::on_quic_thread(build);
+        return honk_transport::quic::on_quic_thread(build);
         #[cfg(not(windows))]
         build(
             quinn::default_runtime()
@@ -967,7 +971,7 @@ mod linux_tests {
             (32746, false, 2),
             (32746, true, 1),
         ] {
-            let gso = crate::quic::quic_gso_enabled(mtu);
+            let gso = honk_transport::quic::quic_gso_enabled(mtu);
             if !env_override {
                 assert!(gso, "unexpected default GSO policy for mtu {mtu}");
             }
@@ -976,15 +980,15 @@ mod linux_tests {
                 obfs.then(|| Arc::clone(&cipher)),
                 None,
                 mtu,
-                &crate::dialer::OutboundDialer::default(),
+                &OutboundDialer::default(),
             )
             .unwrap();
             let expected = if !env_override && kernel_max >= MAX_QUIC_GSO_SEGMENTS {
                 full_gso_expected
             } else {
-                let wire_mtu = usize::from(crate::quic::clamp_quic_payload_size(mtu))
+                let wire_mtu = usize::from(honk_transport::quic::clamp_quic_payload_size(mtu))
                     + usize::from(obfs) * SALAMANDER_SALT_LEN;
-                crate::quic::gso_transmit_segments(gso, kernel_max)
+                honk_transport::quic::gso_transmit_segments(gso, kernel_max)
                     .min((65507 / wire_mtu).max(1))
                     .min(MAX_QUIC_GSO_SEGMENTS)
             };

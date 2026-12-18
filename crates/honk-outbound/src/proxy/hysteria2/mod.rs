@@ -7,8 +7,6 @@ mod enabled;
 pub(crate) use enabled::is_tcp_stream;
 #[cfg(feature = "with-quic")]
 pub use enabled::{Hy2UdpTransport, Hysteria2Handler, codec};
-#[cfg(feature = "with-quic")]
-pub(in crate::proxy) use enabled::{h3, wire};
 
 #[cfg(not(feature = "with-quic"))]
 mod disabled;
@@ -16,5 +14,3 @@ mod disabled;
 pub(crate) use disabled::is_tcp_stream;
 #[cfg(not(feature = "with-quic"))]
 pub use disabled::{Hy2UdpTransport, Hysteria2Handler};
-#[cfg(not(feature = "with-quic"))]
-pub(in crate::proxy) use disabled::{h3, wire};

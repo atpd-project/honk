@@ -6,15 +6,12 @@ mod uot;
 
 use async_trait::async_trait;
 use honk_config::node::Node;
+#[cfg(test)]
+use honk_proto_vmess::*;
 use honk_proto_vmess::{
     BodyChunks, CHUNK_MAX_LEN, CMD_MUX, CMD_UDP, GCM_TAG_LEN, Session, VmessChunkOptions,
     VmessSecurity, read_response_header, request_header_with_cmd_options,
     request_header_with_options,
-};
-#[cfg(test)]
-use honk_proto_vmess::{
-    KDF_SALT_HEADER_IV, KDF_SALT_HEADER_KEY, KDF_SALT_HEADER_LEN_IV, KDF_SALT_HEADER_LEN_KEY,
-    KDF_SALT_RESP_IV, KDF_SALT_RESP_KEY, KDF_SALT_RESP_LEN_IV, KDF_SALT_RESP_LEN_KEY, kdf12, kdf16,
 };
 use std::io;
 use std::net::SocketAddr;

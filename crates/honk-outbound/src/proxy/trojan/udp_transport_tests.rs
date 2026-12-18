@@ -1,4 +1,3 @@
-use super::super::addr;
 use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};

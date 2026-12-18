@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
@@ -37,9 +37,12 @@ use codec::{
     parse_keep_peer, read_frame,
 };
 #[cfg(test)]
-use codec::{NETWORK_UDP, OPTION_DATA, base_metadata, encode_address, metadata_frame, udp_frame};
+use codec::{
+    MAX_MUX_XUDP_PACKET_SIZE, MAX_SINGLE_XUDP_PACKET_SIZE, NETWORK_UDP, OPTION_DATA, base_metadata,
+    encode_address, metadata_frame, udp_frame,
+};
 
-pub(crate) use codec::{MAX_MUX_XUDP_PACKET_SIZE, MAX_SINGLE_XUDP_PACKET_SIZE, VLESS_MUX_COMMAND};
+pub(crate) use codec::VLESS_MUX_COMMAND;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
 
 const MAX_TCP_CHUNK: usize = 8 * 1024;

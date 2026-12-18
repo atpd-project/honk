@@ -32,15 +32,16 @@ use honk_proto_anytls::{
     CMD_SETTINGS, CMD_SYN, CMD_SYNACK, CMD_UPDATE_PADDING_SCHEME, CMD_WASTE,
     DEFAULT_IDLE_CHECK_INTERVAL_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DataPermit, FRAME_HEADER_LEN,
     FrameCommand, INBOUND_PAYLOAD_BUDGET, MAX_STREAM_ERROR_SOURCE_BYTES, OVERFLOW_EMERGENCY_WAIT,
-    OVERFLOW_STALL_GRACE, OverflowUsage, OverflowVictim, PaddingScheme, PaddingState,
-    SILENT_SESSION_GRACE, STREAM_QUEUE_CAP, SYNACK_TIMEOUT, WRITER_BATCH_MAX_BYTES,
-    WRITER_BATCH_MAX_FRAMES, WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WriterQueue,
-    authentication_payload, complete_frame_body, data_frame, drain_frame_body, read_frame_body,
-    read_frame_header, server_synack_setting,
+    OVERFLOW_STALL_GRACE, OverflowUsage, OverflowVictim, PaddingState, SILENT_SESSION_GRACE,
+    STREAM_QUEUE_CAP, SYNACK_TIMEOUT, WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES,
+    WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WriterQueue, authentication_payload,
+    complete_frame_body, data_frame, drain_frame_body, read_frame_body, read_frame_header,
+    server_synack_setting,
 };
 #[cfg(test)]
 use honk_proto_anytls::{
-    DEFAULT_PADDING_SCHEME, WRITER_CONTROL_RESERVED, WRITER_QUEUE_CAP, read_frame, write_frame,
+    DEFAULT_PADDING_SCHEME, PaddingScheme, WRITER_CONTROL_RESERVED, WRITER_QUEUE_CAP, read_frame,
+    write_frame,
 };
 use session_io::{InboundPayloadBudget, session_demux, session_writer};
 pub(crate) use uot::AnyTlsUotTransport;

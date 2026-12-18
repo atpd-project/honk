@@ -14,7 +14,6 @@ pub use honk_transport::reality;
 pub use honk_transport::tls;
 pub use honk_transport::transport;
 pub use honk_transport::transport_quality;
-pub(crate) use honk_transport::tx_pipeline;
 pub use honk_transport::util;
 pub use honk_transport::wire_enum;
 

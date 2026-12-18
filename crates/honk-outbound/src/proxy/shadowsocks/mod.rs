@@ -19,15 +19,12 @@ use super::{
     WarmRequirement, WarmableOutbound,
 };
 
-#[cfg(any(feature = "rprx", test))]
-pub(crate) use honk_proto_shadowsocks::AeadCipher;
 pub(crate) use honk_proto_shadowsocks::SsUdpTransport;
 pub use honk_proto_shadowsocks::start_legacy_aead_stream;
 #[cfg(test)]
 pub(crate) use honk_proto_shadowsocks::{
-    CHUNK_MAX_LEN, CipherConf, LegacyUdpCrypto, Ss2022Method, Ss2022UdpSession, UdpDatagram,
+    AeadCipher, CHUNK_MAX_LEN, CipherConf, LegacyUdpCrypto, Ss2022Method, Ss2022UdpSession,
     decrypt_chunks_in_place, hkdf_sha1_derive, increment_nonce, is_2022_method, seal_chunks_into,
-    v2ray_plugin,
 };
 
 /// Shadowsocks proxy handler.
@@ -582,7 +579,7 @@ impl ProbeableOutbound for ShadowsocksHandler {}
 #[cfg(test)]
 mod aead2022 {
     pub use honk_proto_shadowsocks::aead2022::*;
-    pub use honk_proto_shadowsocks::{AeadCipher, UdpDatagram, increment_nonce};
+    pub use honk_proto_shadowsocks::{AeadCipher, increment_nonce};
     mod tests;
 }
 

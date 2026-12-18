@@ -23,7 +23,7 @@ use crate::proxy::{
     WarmableOutbound,
 };
 #[cfg(test)]
-use honk_proto_tuic::{ATYP_NONE, CMD_CONNECT, CMD_DISSOCIATE};
+use honk_proto_tuic::CMD_CONNECT;
 use honk_proto_tuic::{
     AUTH_GRACE, CMD_HEARTBEAT, CMD_PACKET, CONN_IDLE_TIMEOUT, HEARTBEAT_DATAGRAM,
     HEARTBEAT_INTERVAL, TUIC_VERSION, TuicAddr, UDP_SESSION_QUEUE_CAP, UdpInbound,

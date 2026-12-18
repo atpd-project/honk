@@ -756,10 +756,10 @@ fn aead_seal(ctx: &AeadCtx, nonce: &mut [u8; NONCE_LEN], plaintext: &[u8]) -> io
 /// `TcpStream` uses lock-free `into_split()`, while boxed transports fall back
 /// to `tokio::io::split`.
 pub(super) trait ClientSplit:
-    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 {
-    type Read: tokio::io::AsyncRead + Unpin + Send + 'static;
-    type Write: tokio::io::AsyncWrite + Unpin + Send + 'static;
+    type Read: tokio::io::AsyncRead + Unpin + Send;
+    type Write: tokio::io::AsyncWrite + Unpin + Send;
 
     fn split_client(self) -> (Self::Read, Self::Write);
 }
@@ -773,7 +773,7 @@ impl ClientSplit for TcpStream {
     }
 }
 
-impl ClientSplit for Box<dyn honk_adapter::AsyncReadWrite> {
+impl<'a> ClientSplit for Box<dyn honk_adapter::AsyncReadWrite + 'a> {
     type Read = tokio::io::ReadHalf<Self>;
     type Write = tokio::io::WriteHalf<Self>;
 

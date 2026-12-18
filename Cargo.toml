@@ -234,6 +234,22 @@ honk-group = { opt-level = 2 }
 honk-inbound = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-outbound = { opt-level = 2 }
+honk-proto-anytls = { opt-level = 2 }
+honk-proto-direct = { opt-level = 2 }
+honk-proto-http = { opt-level = 2 }
+honk-proto-hysteria2 = { opt-level = 2 }
+honk-proto-masque = { opt-level = 2 }
+honk-proto-naive = { opt-level = 2 }
+honk-proto-shadowsocks = { opt-level = 2 }
+honk-proto-shadowtls = { opt-level = 2 }
+honk-proto-snell = { opt-level = 2 }
+honk-proto-socks = { opt-level = 2 }
+honk-proto-tailscale = { opt-level = 2 }
+honk-proto-trojan = { opt-level = 2 }
+honk-proto-tuic = { opt-level = 2 }
+honk-proto-vless = { opt-level = 2 }
+honk-proto-vmess = { opt-level = 2 }
+honk-proto-wireguard = { opt-level = 2 }
 honk-transport = { opt-level = 2 }
 honk-tun = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
@@ -271,6 +287,22 @@ strip = true
 [profile.release-perf.package]
 honk-inbound = { opt-level = 3 }
 honk-outbound = { opt-level = 3 }
+honk-proto-anytls = { opt-level = 3 }
+honk-proto-direct = { opt-level = 3 }
+honk-proto-http = { opt-level = 3 }
+honk-proto-hysteria2 = { opt-level = 3 }
+honk-proto-masque = { opt-level = 3 }
+honk-proto-naive = { opt-level = 3 }
+honk-proto-shadowsocks = { opt-level = 3 }
+honk-proto-shadowtls = { opt-level = 3 }
+honk-proto-snell = { opt-level = 3 }
+honk-proto-socks = { opt-level = 3 }
+honk-proto-tailscale = { opt-level = 3 }
+honk-proto-trojan = { opt-level = 3 }
+honk-proto-tuic = { opt-level = 3 }
+honk-proto-vless = { opt-level = 3 }
+honk-proto-vmess = { opt-level = 3 }
+honk-proto-wireguard = { opt-level = 3 }
 honk-transport = { opt-level = 3 }
 
 # Static musl build for portable deployment (VyOS/Debian/etc.)

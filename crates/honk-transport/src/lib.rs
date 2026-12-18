@@ -10,6 +10,7 @@ pub mod dialer;
 pub mod error;
 pub mod flow_observation;
 pub mod h3_wire;
+pub mod mux;
 pub mod obfs;
 pub mod quic;
 pub mod reality;

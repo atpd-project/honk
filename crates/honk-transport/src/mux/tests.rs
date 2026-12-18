@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -7,8 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 use super::{FLAG_ADDR, FLAG_UDP, MuxRuntime, connect};
-use crate::proxy::MuxSession as _;
-use crate::session::{ManagedSession as _, SessionPool};
+use crate::session::{ManagedSession as _, MuxSession as _, SessionPool};
 
 async fn read_preface(stream: &mut tokio::io::DuplexStream, expected_backend: u8) -> bool {
     let mut head = [0u8; 2];
@@ -187,8 +187,7 @@ async fn h2_smux_yamux_tcp_and_udp_round_trip_with_and_without_padding() {
                     .unwrap();
                 let permit = pool.try_reserve(&session).unwrap();
                 let target: SocketAddr = "127.0.0.1:80".parse().unwrap();
-                let mut stream = session
-                    .clone()
+                let mut stream = Arc::clone(&session)
                     .open_stream(permit, target, None)
                     .await
                     .unwrap_or_else(|_| panic!("open stream failed for {protocol:?}"));

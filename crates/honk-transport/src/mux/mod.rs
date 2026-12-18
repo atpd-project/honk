@@ -2,7 +2,7 @@
 //! over any reliable stream carrier (Shadowsocks, Trojan, VMess).
 
 mod frame;
-pub(crate) mod padding;
+pub mod padding;
 
 use std::future::Future;
 use std::io;
@@ -11,13 +11,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::FutureExt;
 use h2::client::{ResponseFuture, SendRequest};
-use honk_config::node::{MultiplexOptions, MultiplexProtocol, Node};
+use honk_adapter::{AsyncReadWrite, MultiTargetTransport, PacketTransport};
+use honk_config::node::{MultiplexOptions, MultiplexProtocol};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
@@ -25,33 +24,29 @@ use tokio::time::Instant;
 
 use self::frame::{FrameMuxCore, FrameProto, FrameRecvCredit, FrameSendHalf};
 use self::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND, mux_preface};
-use crate::proxy::uot::{AddrDecoder, AddrFraming};
-use crate::proxy::{
-    AsyncReadWrite, FramePoison, MultiTargetTransport, MuxSession, PacketTransport,
-    PreparedUdpTransport, ProxyStream,
-};
-use crate::runtime::NodeRuntime;
+use crate::admission::CapturedDialAdmission;
 use crate::session::{
-    IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
-    SessionState,
+    DetachedSessionReservation, IdleClock, ManagedSession, MuxSession, OpenError, SessionPermit,
+    SessionPool, SessionPoolConfig, SessionState, SpeculativeCheckout,
 };
+use crate::stream::{FramePoison, ProxyStream};
+use crate::uot::{AddrDecoder, AddrFraming};
 
-pub(crate) const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
-pub(crate) const MUX_MAGIC_PORT: u16 = 444;
-pub(crate) const BRUTAL_EXCHANGE_DOMAIN: &str = "_BrutalBwExchange";
+pub const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
+pub const MUX_MAGIC_PORT: u16 = 444;
+pub const BRUTAL_EXCHANGE_DOMAIN: &str = "_BrutalBwExchange";
 #[cfg(target_os = "linux")]
 const TCP_BRUTAL_PARAMS: libc::c_int = 23301;
 const DEFAULT_MAX_SESSIONS: usize = 2;
 const DEFAULT_MAX_STREAMS: usize = 128;
 const MAX_ERROR_MESSAGE: usize = 64 * 1024;
 const H2_STREAM_RECV_WINDOW: u32 = 2 * 1024 * 1024;
-const MAX_RESPONSE_FRAME: usize =
-    1 + crate::proxy::uot::MAX_ADDR_LEN + 2 + crate::proxy::uot::MAX_PACKET_SIZE;
+const MAX_RESPONSE_FRAME: usize = 1 + crate::uot::MAX_ADDR_LEN + 2 + crate::uot::MAX_PACKET_SIZE;
 const H2_CONNECTION_RECV_WINDOW: u32 = (MAX_RESPONSE_FRAME * DEFAULT_MAX_STREAMS) as u32;
 const FLAG_UDP: u16 = 1;
 const FLAG_ADDR: u16 = 2;
 
-pub(crate) fn physical_target() -> (SocketAddr, &'static str) {
+pub fn physical_target() -> (SocketAddr, &'static str) {
     (
         SocketAddr::from(([0, 0, 0, 0], MUX_MAGIC_PORT)),
         MUX_MAGIC_ADDRESS,
@@ -63,14 +58,14 @@ pub(super) type CarrierFailure = Arc<std::sync::OnceLock<crate::SharedError>>;
 fn h2_io(carrier: &CarrierFailure, error: h2::Error) -> io::Error {
     if error.is_io() {
         let failure = carrier.get_or_init(|| {
-            crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
+            crate::SharedError::fanout(crate::error::NodeFailure(error.into()).into())
         });
         return io::Error::new(io::ErrorKind::ConnectionReset, failure.clone());
     }
     if error.is_go_away() {
         return io::Error::new(
             io::ErrorKind::ConnectionReset,
-            crate::proxy::NodeFailure(error.into()),
+            crate::error::NodeFailure(error.into()),
         );
     }
     io::Error::new(io::ErrorKind::ConnectionReset, error)
@@ -85,7 +80,7 @@ fn stream_request(
     target: SocketAddr,
     target_domain: Option<&str>,
 ) -> io::Result<Bytes> {
-    let address = crate::proxy::addr::encode_address(target, target_domain)?;
+    let address = crate::addr::encode_address(target, target_domain)?;
     let mut request = BytesMut::with_capacity(2 + address.len());
     request.extend_from_slice(&flags.to_be_bytes());
     request.extend_from_slice(&address);
@@ -97,7 +92,7 @@ enum CarrierKind {
     Framed(Arc<FrameMuxCore>),
 }
 
-pub(crate) struct StreamMuxSession {
+pub struct StreamMuxSession {
     state: AtomicU8,
     created_at: Instant,
     idle: IdleClock,
@@ -243,7 +238,7 @@ impl ManagedSession for StreamMuxSession {
     }
 }
 
-pub(crate) async fn connect(
+pub async fn connect(
     mut stream: Box<dyn AsyncReadWrite>,
     options: &MultiplexOptions,
 ) -> anyhow::Result<Arc<StreamMuxSession>> {
@@ -282,7 +277,7 @@ pub(crate) async fn connect(
                 failure: CarrierFailure::default(),
             });
             let weak = Arc::downgrade(&session);
-            let driver = crate::runtime::spawn_owned(async move {
+            let driver = crate::tasks::spawn_owned(async move {
                 let _ = connection.await;
                 if let Some(session) = weak.upgrade() {
                     session.driver_finished();
@@ -354,8 +349,7 @@ struct TcpBrutalParams {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
-pub(crate) fn apply_tcp_brutal_fd(fd: std::os::unix::io::RawFd, send_bps: u64) -> io::Result<()> {
+pub fn apply_tcp_brutal_fd(fd: std::os::unix::io::RawFd, send_bps: u64) -> io::Result<()> {
     let algo = b"brutal";
     // SAFETY: valid fd and static null-terminated/byte slice length for TCP_CONGESTION.
     let rc = unsafe {
@@ -417,8 +411,7 @@ async fn brutal_exchange(
     let permit = session
         .try_reserve()
         .ok_or_else(|| anyhow::anyhow!("brutal exchange: mux session unavailable"))?;
-    let mut stream = session
-        .clone()
+    let mut stream = Arc::clone(session)
         .open_stream(
             permit,
             SocketAddr::from(([0, 0, 0, 0], 0)),
@@ -572,7 +565,7 @@ struct MuxResponse {
     error_remaining: Option<usize>,
     error_message: Vec<u8>,
     failed: Option<crate::SharedError>,
-    observer: Option<crate::runtime::flow_observation::FlowObserver>,
+    observer: Option<crate::flow_observation::FlowObserver>,
 }
 
 impl MuxResponse {
@@ -589,7 +582,7 @@ impl MuxResponse {
             error_remaining: None,
             error_message: Vec::new(),
             failed: None,
-            observer: crate::runtime::flow_observation::current(),
+            observer: crate::flow_observation::current(),
         }
     }
 
@@ -602,13 +595,13 @@ impl MuxResponse {
             error_remaining: None,
             error_message: Vec::new(),
             failed: None,
-            observer: crate::runtime::flow_observation::current(),
+            observer: crate::flow_observation::current(),
         }
     }
 
     fn error(&mut self, kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
         let error = crate::SharedError::new(
-            crate::proxy::NodeFailure(anyhow::Error::msg(message.into())).into(),
+            crate::error::NodeFailure(anyhow::Error::msg(message.into())).into(),
         );
         self.failed = Some(error.clone());
         io::Error::new(kind, error)
@@ -616,7 +609,7 @@ impl MuxResponse {
 
     fn target_error(&mut self, message: impl Into<String>) -> io::Error {
         let error = crate::SharedError::new(
-            crate::proxy::TargetFailure(anyhow::Error::msg(message.into())).into(),
+            crate::error::TargetFailure(anyhow::Error::msg(message.into())).into(),
         );
         self.failed = Some(error.clone());
         io::Error::new(io::ErrorKind::ConnectionRefused, error)
@@ -783,9 +776,8 @@ impl MuxResponse {
                 0 => {
                     self.status_ready = true;
                     if let Some(observer) = self.observer.take() {
-                        observer.milestone_once(
-                            crate::runtime::flow_observation::Milestone::TargetConfirmed,
-                        );
+                        observer
+                            .milestone_once(crate::flow_observation::Milestone::TargetConfirmed);
                     }
                     return Poll::Ready(Ok(()));
                 }
@@ -842,7 +834,7 @@ impl MuxResponse {
     }
 }
 
-pub(crate) struct MuxStream {
+pub struct MuxStream {
     send: MuxSendHalf,
     response: MuxResponse,
     _permit: SessionPermit<StreamMuxSession>,
@@ -892,7 +884,7 @@ struct MuxUdpReader {
     decoder: AddrDecoder,
 }
 
-pub(crate) struct MuxUdpTransport {
+pub struct MuxUdpTransport {
     writer: tokio::sync::Mutex<MuxUdpWriter>,
     poison: FramePoison,
     reader: tokio::sync::Mutex<MuxUdpReader>,
@@ -920,21 +912,16 @@ impl MuxUdpTransport {
     ) -> io::Result<()> {
         let mut writer = self.writer.lock().await;
         let setup = writer.setup.as_deref().unwrap_or(&[]);
-        let frame = AddrFraming::SOCKS5.encode(
-            setup,
-            target,
-            domain,
-            data,
-            crate::proxy::uot::MAX_PACKET_SIZE,
-        )?;
+        let frame =
+            AddrFraming::SOCKS5.encode(setup, target, domain, data, crate::uot::MAX_PACKET_SIZE)?;
         let sent = writer.setup.is_none();
         let guard = self.poison.begin(admitted)?;
         writer.send.send_owned(frame).await?;
         guard.complete();
         writer.setup = None;
         if !sent && confirmed {
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TargetRequestSent,
+            crate::flow_observation::milestone(
+                crate::flow_observation::Milestone::TargetRequestSent,
             );
         }
         Ok(())
@@ -999,7 +986,7 @@ impl MultiTargetTransport for MuxUdpTransport {
         confirmed: bool,
         admitted: Option<&AtomicBool>,
     ) -> io::Result<()> {
-        let domain = crate::proxy::addr::dialed_name(self.target_domain.as_deref(), domain);
+        let domain = crate::addr::dialed_name(self.target_domain.as_deref(), domain);
         self.send_inner(target, domain, data, confirmed, admitted)
             .await
     }
@@ -1065,7 +1052,6 @@ impl MuxSession for StreamMuxSession {
     type Stream = MuxStream;
     type Packet = MuxUdpTransport;
 
-    #[cfg(any(feature = "rprx", test))]
     fn check_ready(self: Arc<Self>) -> impl Future<Output = Result<(), OpenError>> + Send {
         async move {
             match &self.carrier {
@@ -1103,8 +1089,8 @@ impl MuxSession for StreamMuxSession {
                 .send_owned(request)
                 .await
                 .map_err(|e| OpenError::Draining(anyhow::Error::new(e)))?;
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TargetRequestSent,
+            crate::flow_observation::milestone(
+                crate::flow_observation::Milestone::TargetRequestSent,
             );
             Ok(MuxStream {
                 send: opened.send,
@@ -1142,14 +1128,47 @@ impl MuxSession for StreamMuxSession {
     }
 }
 
+/// Result of preparing a multiplexed UDP transport, optionally holding a
+/// speculative session reservation that must be committed before publishing.
+pub struct PreparedMuxUdp {
+    transport: Arc<MuxUdpTransport>,
+    reservation: Option<DetachedSessionReservation<StreamMuxSession>>,
+}
+
+impl std::fmt::Debug for PreparedMuxUdp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedMuxUdp")
+            .field("speculative", &self.reservation.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedMuxUdp {
+    pub fn commit(self) -> anyhow::Result<Arc<MuxUdpTransport>> {
+        if let Some(reservation) = self.reservation {
+            reservation.commit()?;
+        }
+        Ok(self.transport)
+    }
+
+    pub fn into_parts(
+        self,
+    ) -> (
+        Arc<MuxUdpTransport>,
+        Option<DetachedSessionReservation<StreamMuxSession>>,
+    ) {
+        (self.transport, self.reservation)
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct MuxRuntime {
+pub struct MuxRuntime {
     options: MultiplexOptions,
-    pub(crate) pool: Arc<SessionPool<StreamMuxSession>>,
+    pub pool: Arc<SessionPool<StreamMuxSession>>,
 }
 
 impl MuxRuntime {
-    pub(crate) fn new(options: &MultiplexOptions) -> Self {
+    pub fn new(options: &MultiplexOptions) -> Self {
         let max_sessions = if options.max_connections > 0 {
             options.max_connections as usize
         } else {
@@ -1173,54 +1192,51 @@ impl MuxRuntime {
         }
     }
 
-    pub(crate) fn set_dial_admission(&self, admission: crate::runtime::CapturedDialAdmission) {
+    pub fn set_dial_admission(&self, admission: CapturedDialAdmission) {
         self.pool.set_dial_admission(admission);
     }
 
-    pub(crate) fn retire(&self) {
+    pub fn retire(&self) {
         self.pool.retire();
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         self.pool.shutdown();
     }
 
-    pub(crate) fn set_warm_retained(&self, retained: bool) {
+    pub fn set_warm_retained(&self, retained: bool) {
         self.pool.set_warm_retained(retained);
     }
 
-    pub(crate) fn reap_unretained_idle(&self) -> usize {
+    pub fn reap_unretained_idle(&self) -> usize {
         self.pool.reap_unretained_idle()
     }
 
-    pub(crate) fn live_session_count(&self) -> usize {
+    pub fn live_session_count(&self) -> usize {
         self.pool.live_session_count()
     }
 
-    pub(crate) fn has_usable_session(&self) -> bool {
+    pub fn has_usable_session(&self) -> bool {
         self.pool.has_usable_session()
     }
 
-    pub(crate) async fn dial_tcp<F, Fut>(
+    pub async fn dial_tcp<F, Fut>(
         &self,
-        runtime: &Arc<NodeRuntime>,
         target: SocketAddr,
         target_domain: Option<&str>,
-        connect_timeout: Duration,
         open_physical: F,
     ) -> anyhow::Result<ProxyStream>
     where
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
+        F: FnOnce() -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
-        let rt = Arc::clone(runtime);
         let options = self.options.clone();
         let target_domain_owned = target_domain.map(str::to_owned);
         let stream = self
             .pool
             .open_with(
                 move || async move {
-                    let physical = open_physical(rt, connect_timeout).await?;
+                    let physical = open_physical().await?;
                     connect(physical, &options).await
                 },
                 move |session, permit| {
@@ -1232,35 +1248,29 @@ impl MuxRuntime {
         Ok(ProxyStream {
             stream: Box::new(stream),
             target_addr: target,
-            target_domain: target_domain.map(|s| s.to_string()),
+            target_domain: target_domain.map(str::to_owned),
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn prepare_udp<T, F, Fut>(
+    pub async fn prepare_udp<F, Fut>(
         &self,
-        runtime: &Arc<NodeRuntime>,
         target: SocketAddr,
         target_domain: Option<&str>,
-        connect_timeout: Duration,
         speculative: bool,
-        project: fn(Arc<MuxUdpTransport>) -> Arc<T>,
         open_physical: F,
-    ) -> anyhow::Result<PreparedUdpTransport<T>>
+    ) -> anyhow::Result<PreparedMuxUdp>
     where
-        T: ?Sized + Send + Sync + 'static,
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
+        F: FnOnce() -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
         if !speculative {
-            let rt = Arc::clone(runtime);
             let options = self.options.clone();
             let target_domain_owned = target_domain.map(str::to_owned);
             let transport = self
                 .pool
                 .open_with(
                     move || async move {
-                        let physical = open_physical(rt, connect_timeout).await?;
+                        let physical = open_physical().await?;
                         connect(physical, &options).await
                     },
                     move |session, permit| {
@@ -1269,20 +1279,25 @@ impl MuxRuntime {
                     },
                 )
                 .await?;
-            return Ok(PreparedUdpTransport::ready(project(transport)));
+            return Ok(PreparedMuxUdp {
+                transport,
+                reservation: None,
+            });
         }
         let mut dial = Some(open_physical);
         let mut last_error = None;
         for _ in 0..2 {
             match self.pool.checkout_speculative().await? {
-                crate::session::SpeculativeCheckout::Shared { session, permit } => {
-                    match session
-                        .clone()
+                SpeculativeCheckout::Shared { session, permit } => {
+                    match Arc::clone(&session)
                         .open_packet(permit, target, target_domain)
                         .await
                     {
                         Ok(transport) => {
-                            return Ok(PreparedUdpTransport::ready(project(transport)));
+                            return Ok(PreparedMuxUdp {
+                                transport,
+                                reservation: None,
+                            });
                         }
                         Err(OpenError::Refused(error)) => return Err(error),
                         Err(OpenError::Draining(error)) => {
@@ -1295,13 +1310,12 @@ impl MuxRuntime {
                         }
                     }
                 }
-                crate::session::SpeculativeCheckout::Detached(mut reservation) => {
-                    let rt = Arc::clone(runtime);
+                SpeculativeCheckout::Detached(mut reservation) => {
                     let options = self.options.clone();
                     let open_physical = dial.take().expect("speculative dial runs at most once");
                     let session = tokio::select! {
                         res = async move {
-                            let physical = open_physical(rt, connect_timeout).await?;
+                            let physical = open_physical().await?;
                             connect(physical, &options).await
                         } => res?,
                         _ = reservation.cancelled() => anyhow::bail!("mux runtime retired"),
@@ -1315,85 +1329,30 @@ impl MuxRuntime {
                             | OpenError::Draining(e)
                             | OpenError::Refused(e) => e,
                         })?;
-                    return Ok(PreparedUdpTransport::new(async move {
-                        reservation.commit()?;
-                        Ok(project(transport))
-                    }));
+                    return Ok(PreparedMuxUdp {
+                        transport,
+                        reservation: Some(reservation),
+                    });
                 }
             }
         }
         Err(last_error.expect("shared mux open attempts record an error"))
     }
 
-    pub(crate) async fn warm<F, Fut>(
-        &self,
-        runtime: &Arc<NodeRuntime>,
-        connect_timeout: Duration,
-        open_physical: F,
-    ) -> anyhow::Result<()>
+    pub async fn warm<F, Fut>(&self, open_physical: F) -> anyhow::Result<()>
     where
-        F: FnOnce(Arc<NodeRuntime>, Duration) -> Fut + Clone + Send + 'static,
+        F: FnOnce() -> Fut + Clone + Send + 'static,
         Fut: Future<Output = anyhow::Result<Box<dyn AsyncReadWrite>>> + Send + 'static,
     {
-        let rt = Arc::clone(runtime);
         let options = self.options.clone();
-        runtime
-            .scope_tasks(
-                self.pool
-                    .offer(move || async move {
-                        let physical = open_physical(rt, connect_timeout).await?;
-                        connect(physical, &options).await
-                    })
-                    .boxed(),
-            )
+        self.pool
+            .offer(move || async move {
+                let physical = open_physical().await?;
+                connect(physical, &options).await
+            })
             .await?;
         Ok(())
     }
-}
-
-pub(crate) async fn dial_cold_tcp(
-    node: &Node,
-    target: SocketAddr,
-    target_domain: Option<&str>,
-    connect_timeout: Duration,
-    dial_fn: impl FnOnce(
-        Arc<NodeRuntime>,
-        SocketAddr,
-        Option<&str>,
-        Duration,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<ProxyStream>> + Send>>,
-) -> anyhow::Result<ProxyStream> {
-    let owner = NodeRuntime::try_ephemeral_guarded(node)?;
-    let runtime = owner.runtime();
-    let stream = dial_fn(runtime, target, target_domain, connect_timeout).await?;
-    Ok(ProxyStream {
-        stream: Box::new(crate::proxy::RuntimeOwnedIo {
-            inner: stream.stream,
-            _owner: owner,
-        }),
-        target_addr: stream.target_addr,
-        target_domain: stream.target_domain,
-    })
-}
-
-pub(crate) async fn dial_cold_udp(
-    node: &Node,
-    target: SocketAddr,
-    target_domain: Option<&str>,
-    connect_timeout: Duration,
-    dial_fn: impl FnOnce(
-        Arc<NodeRuntime>,
-        SocketAddr,
-        Option<&str>,
-        Duration,
-    ) -> Pin<
-        Box<dyn Future<Output = anyhow::Result<Arc<dyn PacketTransport>>> + Send>,
-    >,
-) -> anyhow::Result<Arc<dyn PacketTransport>> {
-    let owner = NodeRuntime::try_ephemeral_guarded(node)?;
-    let runtime = owner.runtime();
-    let inner = dial_fn(runtime, target, target_domain, connect_timeout).await?;
-    Ok(crate::proxy::packet_transport_with_owner(inner, owner))
 }
 
 #[cfg(test)]

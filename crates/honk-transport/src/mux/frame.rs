@@ -5,11 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::task::AtomicWaker;
+use honk_adapter::AsyncReadWrite;
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
-
-use crate::proxy::AsyncReadWrite;
 
 const MAX_DATA_CHUNK: usize = 32 * 1024;
 const YAMUX_INITIAL_WINDOW: u32 = 256 * 1024;
@@ -60,7 +59,7 @@ pub(super) struct FrameMuxCore {
     streams: Mutex<HashMap<u32, Arc<StreamState>>>,
     writer_tx: mpsc::UnboundedSender<OutboundCmd>,
     closed: AtomicBool,
-    failure: crate::proxy::mux::CarrierFailure,
+    failure: super::CarrierFailure,
     driver: Mutex<Vec<tokio::task::AbortHandle>>,
     on_drain: Box<dyn Fn() + Send + Sync>,
     on_close: Box<dyn Fn() + Send + Sync>,
@@ -86,7 +85,7 @@ impl FrameMuxCore {
     pub(super) fn spawn(
         proto: FrameProto,
         carrier: Box<dyn AsyncReadWrite>,
-        failure: crate::proxy::mux::CarrierFailure,
+        failure: super::CarrierFailure,
         on_drain: impl Fn() + Send + Sync + 'static,
         on_close: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
@@ -105,10 +104,10 @@ impl FrameMuxCore {
         let (rd, wr) = tokio::io::split(carrier);
         let core_r = Arc::clone(&core);
         let core_w = Arc::clone(&core);
-        let r_handle = crate::runtime::spawn_owned(async move {
+        let r_handle = crate::tasks::spawn_owned(async move {
             core_r.read_loop(rd).await;
         });
-        let w_handle = crate::runtime::spawn_owned(async move {
+        let w_handle = crate::tasks::spawn_owned(async move {
             core_w.write_loop(wr, writer_rx).await;
         });
         let mut handles = core.driver.lock();
@@ -185,7 +184,7 @@ impl FrameMuxCore {
             return;
         }
         let shared = self.failure.get_or_init(|| {
-            crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
+            crate::SharedError::fanout(crate::error::NodeFailure(error.into()).into())
         });
         let mut streams = self.streams.lock();
         for (_, stream) in streams.drain() {
@@ -324,7 +323,7 @@ impl FrameMuxCore {
                     }
                 }
                 SMUX_CMD_FIN => {
-                    if let Some(stream) = self.streams.lock().get(&sid).cloned() {
+                    if let Some(stream) = self.streams.lock().get(&sid).map(Arc::clone) {
                         stream.rx_tx.lock().take();
                         stream.window_notify.notify_waiters();
                         stream.write_waker.wake();
@@ -408,7 +407,7 @@ impl FrameMuxCore {
                 }
                 YAMUX_TYPE_WINDOW_UPDATE => {
                     if length > 0
-                        && let Some(stream) = self.streams.lock().get(&sid).cloned()
+                        && let Some(stream) = self.streams.lock().get(&sid).map(Arc::clone)
                     {
                         stream.send_window.fetch_add(length, Ordering::AcqRel);
                         stream.window_notify.notify_waiters();
@@ -436,7 +435,7 @@ impl FrameMuxCore {
                     }
                 }
             } else if flags & YAMUX_FLAG_FIN != 0
-                && let Some(stream) = self.streams.lock().get(&sid).cloned()
+                && let Some(stream) = self.streams.lock().get(&sid).map(Arc::clone)
             {
                 stream.rx_tx.lock().take();
                 stream.window_notify.notify_waiters();

@@ -217,7 +217,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PaddingStream<S> {
     }
 }
 
-pub(crate) fn mux_preface(backend: u8, padded: bool) -> Bytes {
+pub fn mux_preface(backend: u8, padded: bool) -> Bytes {
     if !padded {
         return Bytes::from(vec![0, backend]);
     }

@@ -1,7 +1,4 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
-
-use super::AsyncReadWrite;
 
 pub use honk_adapter::{
     MultiTargetTransport, PacketTransport, QuicSendAttempt, QuicSendToken, UdpSocketTransport,
@@ -11,39 +8,7 @@ pub use honk_adapter::{
 pub(crate) use honk_transport::FramePoison;
 #[cfg(any(feature = "rprx", test))]
 pub(crate) use honk_transport::error::send_with_admission_check;
-
-pub(crate) trait MuxSession: crate::session::ManagedSession + Sized + 'static {
-    type Stream: AsyncReadWrite + 'static;
-    type Packet: PacketTransport + 'static;
-    #[cfg(any(feature = "rprx", test))]
-    fn check_ready(
-        self: Arc<Self>,
-    ) -> impl Future<Output = Result<(), crate::session::OpenError>> + Send {
-        std::future::ready(match self.state() {
-            crate::session::SessionState::Active => Ok(()),
-            crate::session::SessionState::Draining => Err(crate::session::OpenError::Draining(
-                anyhow::anyhow!("mux carrier is draining"),
-            )),
-            crate::session::SessionState::Closed => Err(crate::session::OpenError::Session(
-                anyhow::anyhow!("mux carrier is closed"),
-            )),
-        })
-    }
-
-    fn open_stream(
-        self: Arc<Self>,
-        permit: crate::session::SessionPermit<Self>,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-    ) -> impl Future<Output = Result<Self::Stream, crate::session::OpenError>> + Send;
-
-    fn open_packet(
-        self: Arc<Self>,
-        permit: crate::session::SessionPermit<Self>,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-    ) -> impl Future<Output = Result<Arc<Self::Packet>, crate::session::OpenError>> + Send;
-}
+pub(crate) use honk_transport::session::MuxSession;
 
 /// A prepared UDP transport that is usable only after its final side effects
 /// have been committed. Dropping it without [`Self::commit`] abandons the

@@ -238,6 +238,39 @@ pub trait ManagedSession: Send + Sync {
     }
 }
 
+/// Multiplexed session capable of opening logical TCP streams and UDP packet
+/// transports against a [`SessionPool`].
+pub trait MuxSession: ManagedSession + Sized + 'static {
+    type Stream: honk_adapter::AsyncReadWrite + 'static;
+    type Packet: honk_adapter::PacketTransport + 'static;
+
+    fn check_ready(self: Arc<Self>) -> impl Future<Output = Result<(), OpenError>> + Send {
+        std::future::ready(match self.state() {
+            SessionState::Active => Ok(()),
+            SessionState::Draining => Err(OpenError::Draining(anyhow::anyhow!(
+                "mux carrier is draining"
+            ))),
+            SessionState::Closed => {
+                Err(OpenError::Session(anyhow::anyhow!("mux carrier is closed")))
+            }
+        })
+    }
+
+    fn open_stream(
+        self: Arc<Self>,
+        permit: SessionPermit<Self>,
+        target: std::net::SocketAddr,
+        target_domain: Option<&str>,
+    ) -> impl Future<Output = Result<Self::Stream, OpenError>> + Send;
+
+    fn open_packet(
+        self: Arc<Self>,
+        permit: SessionPermit<Self>,
+        target: std::net::SocketAddr,
+        target_domain: Option<&str>,
+    ) -> impl Future<Output = Result<Arc<Self::Packet>, OpenError>> + Send;
+}
+
 /// Pool lifecycle. Retirement rejects new work while existing sessions drain;
 /// shutdown force-closes everything. Both terminal paths wake waiters and stop
 /// pool-owned dials and janitors.

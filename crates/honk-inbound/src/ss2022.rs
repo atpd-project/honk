@@ -3,7 +3,7 @@
 //! Supports both single-user (`password: '<base64-psk>'`) and sing-box-compatible
 //! multi-user EIH (`password: '<server-iPSK>'` + `user: '<name>:<user-uPSK>'`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -39,6 +39,223 @@ const CHUNK_SLOT: usize = CHUNK_HDR + MAX_CHUNK + TAG_LEN;
 /// 4 × 64 KiB chunks (256 KiB plaintext batch) amortizes vectored reads and
 /// AEAD seals under bulk downloads.
 const READ_SLOTS: usize = 4;
+/// TCP client salt replay cache TTL (>= 60s to cover ±30s timestamp skew with margin).
+const SALT_REPLAY_TTL: Duration = Duration::from_secs(90);
+/// Hard cap on tracked TCP client salts to bound memory under connection floods.
+const SALT_REPLAY_MAX_ENTRIES: usize = 65_536;
+/// Idle TTL for UDP NAT sessions.
+const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+/// Hard cap on active UDP NAT sessions.
+const UDP_MAX_SESSIONS: usize = 2048;
+/// Idle TTL for per-session UDP replay windows (>= 60s to cover ±30s timestamp skew).
+const UDP_REPLAY_SESSION_TTL: Duration = Duration::from_secs(90);
+/// Hard cap on tracked UDP client sessions in the replay tracker.
+const UDP_MAX_REPLAY_SESSIONS: usize = 4096;
+/// SIP022 / WireGuard-style 1024-packet sliding window backed by a 2048-bit
+/// (32 × 64-bit) ring bitmap so in-window packet IDs never alias `last`'s word.
+const UDP_REPLAY_WINDOW_SIZE: u64 = 1024;
+const SW_BLOCK_BIT_LOG: u32 = 6;
+const SW_RING_BLOCKS: usize = 32;
+const SW_BLOCK_MASK: usize = SW_RING_BLOCKS - 1;
+const SW_BIT_MASK: u64 = (1 << SW_BLOCK_BIT_LOG) - 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SaltKey {
+    bytes: [u8; 32],
+    len: u8,
+}
+
+impl SaltKey {
+    fn from_slice(salt: &[u8]) -> Self {
+        let mut bytes = [0u8; 32];
+        let len = salt.len().min(bytes.len());
+        bytes[..len].copy_from_slice(&salt[..len]);
+        Self {
+            bytes,
+            len: len as u8,
+        }
+    }
+}
+
+struct SaltReplayState {
+    entries: HashMap<SaltKey, Instant>,
+    order: VecDeque<(SaltKey, Instant)>,
+}
+
+/// Bounded TTL replay filter for SS-2022 TCP client request salts.
+struct SaltReplayFilter {
+    ttl: Duration,
+    max_entries: usize,
+    state: Mutex<SaltReplayState>,
+}
+
+impl SaltReplayFilter {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            state: Mutex::new(SaltReplayState {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+        }
+    }
+
+    fn check_and_insert(&self, salt: &[u8]) -> bool {
+        self.check_and_insert_at(salt, Instant::now())
+    }
+
+    fn check_and_insert_at(&self, salt: &[u8], now: Instant) -> bool {
+        let key = SaltKey::from_slice(salt);
+        let mut state = self.state.lock();
+
+        // Prune expired entries from the front of the insertion queue.
+        while let Some(&(_, inserted_at)) = state.order.front() {
+            if now.saturating_duration_since(inserted_at) >= self.ttl {
+                if let Some((old_key, old_ts)) = state.order.pop_front()
+                    && state.entries.get(&old_key) == Some(&old_ts)
+                {
+                    state.entries.remove(&old_key);
+                }
+            } else {
+                break;
+            }
+        }
+
+        if let Some(&inserted_at) = state.entries.get(&key)
+            && now.saturating_duration_since(inserted_at) < self.ttl
+        {
+            return false;
+        }
+
+        // Enforce hard capacity bound by evicting oldest entries first.
+        while state.entries.len() >= self.max_entries {
+            let Some((old_key, old_ts)) = state.order.pop_front() else {
+                state.entries.clear();
+                break;
+            };
+            if state.entries.get(&old_key) == Some(&old_ts) {
+                state.entries.remove(&old_key);
+            }
+        }
+
+        state.entries.insert(key, now);
+        state.order.push_back((key, now));
+        true
+    }
+}
+
+/// WireGuard / SIP022-style sliding-window bitmap for UDP packet IDs.
+struct PacketReplayWindow {
+    last: u64,
+    ring: [u64; SW_RING_BLOCKS],
+}
+
+impl PacketReplayWindow {
+    fn new() -> Self {
+        Self {
+            last: 0,
+            ring: [0; SW_RING_BLOCKS],
+        }
+    }
+
+    fn check(&self, packet_id: u64) -> bool {
+        if packet_id > self.last {
+            return true;
+        }
+        if self.last - packet_id >= UDP_REPLAY_WINDOW_SIZE {
+            return false;
+        }
+        let block_index = ((packet_id >> SW_BLOCK_BIT_LOG) as usize) & SW_BLOCK_MASK;
+        let bit_index = packet_id & SW_BIT_MASK;
+        (self.ring[block_index] >> bit_index) & 1 == 0
+    }
+
+    fn record(&mut self, packet_id: u64) {
+        let block_index = packet_id >> SW_BLOCK_BIT_LOG;
+        if packet_id > self.last {
+            let mut last_block = self.last >> SW_BLOCK_BIT_LOG;
+            let diff = (block_index - last_block).min(SW_RING_BLOCKS as u64);
+            for _ in 0..diff {
+                last_block = last_block.wrapping_add(1);
+                self.ring[(last_block as usize) & SW_BLOCK_MASK] = 0;
+            }
+            self.last = packet_id;
+        }
+        let slot = (block_index as usize) & SW_BLOCK_MASK;
+        let bit_index = packet_id & SW_BIT_MASK;
+        self.ring[slot] |= 1u64 << bit_index;
+    }
+}
+
+struct UdpReplaySession {
+    window: PacketReplayWindow,
+    last_active: Instant,
+}
+
+/// Per-`client_session_id` UDP replay window table with idle TTL and hard cap.
+struct UdpReplayTracker {
+    sessions: HashMap<u64, UdpReplaySession>,
+    ttl: Duration,
+    max_sessions: usize,
+}
+
+impl UdpReplayTracker {
+    fn new(ttl: Duration, max_sessions: usize) -> Self {
+        Self {
+            sessions: HashMap::new(),
+            ttl,
+            max_sessions: max_sessions.max(1),
+        }
+    }
+
+    /// Fast read-only pre-check for active sessions before AEAD decryption.
+    fn check_existing(&self, session_id: u64, packet_id: u64, now: Instant) -> bool {
+        self.sessions.get(&session_id).is_none_or(|s| {
+            now.saturating_duration_since(s.last_active) >= self.ttl || s.window.check(packet_id)
+        })
+    }
+
+    /// Validates and records `packet_id` for `session_id` after AEAD authentication.
+    fn check_and_record_at(&mut self, session_id: u64, packet_id: u64, now: Instant) -> bool {
+        if let Some(entry) = self.sessions.get_mut(&session_id) {
+            if now.saturating_duration_since(entry.last_active) < self.ttl {
+                if !entry.window.check(packet_id) {
+                    return false;
+                }
+                entry.window.record(packet_id);
+                entry.last_active = now;
+                return true;
+            }
+            entry.window = PacketReplayWindow::new();
+            entry.window.record(packet_id);
+            entry.last_active = now;
+            return true;
+        }
+
+        if self.sessions.len() >= self.max_sessions {
+            self.sessions
+                .retain(|_, v| now.saturating_duration_since(v.last_active) < self.ttl);
+            if self.sessions.len() >= self.max_sessions
+                && let Some((&oldest_sid, _)) =
+                    self.sessions.iter().min_by_key(|(_, v)| v.last_active)
+            {
+                self.sessions.remove(&oldest_sid);
+            }
+        }
+
+        let mut window = PacketReplayWindow::new();
+        window.record(packet_id);
+        self.sessions.insert(
+            session_id,
+            UdpReplaySession {
+                window,
+                last_active: now,
+            },
+        );
+        true
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ss2022Cipher {
@@ -83,6 +300,8 @@ struct Ss2022ServerKey {
     server_psk: Vec<u8>,
     /// Multi-user lookup table: `BLAKE3(uPSK)[..16] -> (user_name, uPSK)`.
     users_by_hash: HashMap<[u8; 16], (String, Vec<u8>)>,
+    /// Bounded TTL cache rejecting replayed TCP client request salts.
+    salt_replay: SaltReplayFilter,
 }
 
 impl Ss2022ServerKey {
@@ -118,6 +337,7 @@ impl Ss2022ServerKey {
             cipher,
             server_psk,
             users_by_hash,
+            salt_replay: SaltReplayFilter::new(SALT_REPLAY_TTL, SALT_REPLAY_MAX_ENTRIES),
         })
     }
 
@@ -260,6 +480,12 @@ async fn handle_tcp<S: ClientSplit>(
     }
     let ts = u64::from_be_bytes(fixed[1..9].try_into().unwrap());
     validate_timestamp(ts)?;
+    if !key.salt_replay.check_and_insert(&client_salt) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "replayed SS-2022 client salt",
+        ));
+    }
     let var_len = u16::from_be_bytes([fixed[9], fixed[10]]) as usize;
     if var_len == 0 {
         return Err(io::Error::new(
@@ -486,6 +712,7 @@ async fn run_udp_loop(
 
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let mut replay_tracker = UdpReplayTracker::new(UDP_REPLAY_SESSION_TTL, UDP_MAX_REPLAY_SESSIONS);
     let mut buf = vec![0u8; 65535];
 
     loop {
@@ -507,6 +734,12 @@ async fn run_udp_loop(
             continue;
         }
         let client_session_id = &sep_hdr[..8];
+        let client_sid_u64 = u64::from_be_bytes(client_session_id.try_into().unwrap());
+        let packet_id = u64::from_be_bytes(sep_hdr[8..16].try_into().unwrap());
+        let now = Instant::now();
+        if !replay_tracker.check_existing(client_sid_u64, packet_id, now) {
+            continue;
+        }
         let nonce: [u8; 12] = sep_hdr[4..16].try_into().unwrap();
 
         let (user_psk, body_off, udp_user_name) = if key.is_multi_user() {
@@ -551,6 +784,9 @@ async fn run_udp_loop(
         }
         let ts = u64::from_be_bytes(plain[1..9].try_into().unwrap());
         if validate_timestamp(ts).is_err() {
+            continue;
+        }
+        if !replay_tracker.check_and_record_at(client_sid_u64, packet_id, now) {
             continue;
         }
         let pad_len = u16::from_be_bytes([plain[9], plain[10]]) as usize;
@@ -642,24 +878,36 @@ async fn run_udp_loop(
                 }
             });
             let mut map = sessions.lock();
-            if map.len() > 2048 {
-                let cutoff = Instant::now() - Duration::from_secs(60);
+            if map.len() >= UDP_MAX_SESSIONS {
+                let now = Instant::now();
                 map.retain(|_, v| {
-                    let alive = *v.last_active.lock() > cutoff;
+                    let alive =
+                        now.saturating_duration_since(*v.last_active.lock()) < UDP_SESSION_IDLE_TTL;
                     if !alive {
                         v.reply_task.abort();
                     }
                     alive
                 });
+                if map.len() >= UDP_MAX_SESSIONS
+                    && let Some(oldest_key) = map
+                        .iter()
+                        .min_by_key(|(_, v)| *v.last_active.lock())
+                        .map(|(k, _)| k.clone())
+                    && let Some(evicted) = map.remove(&oldest_key)
+                {
+                    evicted.reply_task.abort();
+                }
             }
-            map.insert(
+            if let Some(old) = map.insert(
                 map_key,
                 UdpSession {
                     transport: Arc::clone(&t),
                     last_active,
                     reply_task,
                 },
-            );
+            ) {
+                old.reply_task.abort();
+            }
             t
         };
         let _ = transport.send_packet(payload).await;
@@ -999,5 +1247,200 @@ mod tests {
         }
         writer.await.unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[test]
+    fn salt_replay_filter_rejects_duplicates_allows_distinct_and_evicts_expired() {
+        let filter = SaltReplayFilter::new(Duration::from_secs(90), 2);
+        let t0 = Instant::now();
+        let salt_a = [1u8; 16];
+        let salt_b = [2u8; 16];
+        let salt_c = [3u8; 16];
+
+        assert!(filter.check_and_insert_at(&salt_a, t0));
+        assert!(!filter.check_and_insert_at(&salt_a, t0 + Duration::from_secs(10)));
+        assert!(filter.check_and_insert_at(&salt_b, t0 + Duration::from_secs(20)));
+        assert!(!filter.check_and_insert_at(&salt_b, t0 + Duration::from_secs(30)));
+
+        // Capacity bound (2) evicts the oldest entry (salt_a) when salt_c arrives.
+        assert!(filter.check_and_insert_at(&salt_c, t0 + Duration::from_secs(40)));
+        assert!(!filter.check_and_insert_at(&salt_b, t0 + Duration::from_secs(41)));
+        assert!(!filter.check_and_insert_at(&salt_c, t0 + Duration::from_secs(41)));
+
+        // Once TTL (90s) elapses, previously seen salts are evicted and accepted again.
+        let after_ttl = t0 + Duration::from_secs(140);
+        assert!(filter.check_and_insert_at(&salt_b, after_ttl));
+        assert!(filter.check_and_insert_at(&salt_c, after_ttl));
+    }
+
+    #[tokio::test]
+    async fn tcp_handle_rejects_replayed_salt_and_allows_distinct_salt() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingRouter {
+            open_tcp_calls: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl InboundRouter for CountingRouter {
+            async fn open_tcp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                self.open_tcp_calls.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::ConnectionRefused, "stub"))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "stub"))
+            }
+        }
+
+        fn build_client_handshake(psk: &[u8; 16], salt: &[u8; 16]) -> Vec<u8> {
+            let subkey = derive_subkey("shadowsocks 2022 session subkey", psk, salt, 16);
+            let ctx =
+                AeadCtx::new_default_tag(&Ss2022Cipher::Aes128Gcm.boring_alg(), &subkey).unwrap();
+            let mut nonce = [0u8; NONCE_LEN];
+
+            let mut var_plain = Vec::new();
+            var_plain.extend_from_slice(&[1, 127, 0, 0, 1, 0, 80]); // IPv4 127.0.0.1:80
+            var_plain.extend_from_slice(&0u16.to_be_bytes()); // pad_len = 0
+            var_plain.extend_from_slice(b"hello");
+
+            let mut fixed_plain = Vec::with_capacity(11);
+            fixed_plain.push(HEADER_TYPE_CLIENT);
+            fixed_plain.extend_from_slice(&unix_timestamp().to_be_bytes());
+            fixed_plain.extend_from_slice(&(var_plain.len() as u16).to_be_bytes());
+
+            let enc_fixed = aead_seal(&ctx, &mut nonce, &fixed_plain).unwrap();
+            let enc_var = aead_seal(&ctx, &mut nonce, &var_plain).unwrap();
+
+            let mut wire = Vec::with_capacity(salt.len() + enc_fixed.len() + enc_var.len());
+            wire.extend_from_slice(salt);
+            wire.extend_from_slice(&enc_fixed);
+            wire.extend_from_slice(&enc_var);
+            wire
+        }
+
+        let psk = [0x42u8; 16];
+        let key = Ss2022ServerKey {
+            cipher: Ss2022Cipher::Aes128Gcm,
+            server_psk: psk.to_vec(),
+            users_by_hash: HashMap::new(),
+            salt_replay: SaltReplayFilter::new(SALT_REPLAY_TTL, SALT_REPLAY_MAX_ENTRIES),
+        };
+        let router = Arc::new(CountingRouter {
+            open_tcp_calls: AtomicUsize::new(0),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let handshake_a = build_client_handshake(&psk, &[0x11u8; 16]);
+        let handshake_b = build_client_handshake(&psk, &[0x22u8; 16]);
+
+        // 1st connection with salt A passes replay filter and reaches router.open_tcp.
+        let (mut c1, accepted1) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        c1.as_mut().unwrap().write_all(&handshake_a).await.unwrap();
+        drop(c1);
+        let (s1, p1) = accepted1.unwrap();
+        let err1 = handle_tcp(s1, p1, &key, "ss2022-test", false, Arc::clone(&router) as _)
+            .await
+            .unwrap_err();
+        assert_eq!(err1.kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(router.open_tcp_calls.load(Ordering::SeqCst), 1);
+
+        // Replaying the exact same handshake with salt A is rejected immediately.
+        let (mut c2, accepted2) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        c2.as_mut().unwrap().write_all(&handshake_a).await.unwrap();
+        drop(c2);
+        let (s2, p2) = accepted2.unwrap();
+        let err2 = handle_tcp(s2, p2, &key, "ss2022-test", false, Arc::clone(&router) as _)
+            .await
+            .unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(router.open_tcp_calls.load(Ordering::SeqCst), 1);
+
+        // Distinct salt B succeeds and reaches router.open_tcp.
+        let (mut c3, accepted3) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        c3.as_mut().unwrap().write_all(&handshake_b).await.unwrap();
+        drop(c3);
+        let (s3, p3) = accepted3.unwrap();
+        let err3 = handle_tcp(s3, p3, &key, "ss2022-test", false, Arc::clone(&router) as _)
+            .await
+            .unwrap_err();
+        assert_eq!(err3.kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(router.open_tcp_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn udp_sliding_window_accepts_in_order_out_of_order_and_rejects_dups_and_old() {
+        let mut w = PacketReplayWindow::new();
+
+        // Packet 0 accepted once, then rejected on replay.
+        assert!(w.check(0));
+        w.record(0);
+        assert!(!w.check(0));
+
+        // In-order packets accepted.
+        for id in 1..=3 {
+            assert!(w.check(id));
+            w.record(id);
+            assert!(!w.check(id));
+        }
+
+        // Jump ahead and accept out-of-order packets within window.
+        assert!(w.check(50));
+        w.record(50);
+        for id in [10, 49, 4] {
+            assert!(w.check(id));
+            w.record(id);
+            assert!(!w.check(id));
+        }
+
+        // Advance to exact window boundary (1024): packet 0 is too old, unseen 5 is still in window.
+        assert!(w.check(UDP_REPLAY_WINDOW_SIZE));
+        w.record(UDP_REPLAY_WINDOW_SIZE);
+        assert!(!w.check(0));
+        assert!(!w.check(UDP_REPLAY_WINDOW_SIZE));
+        assert!(w.check(5));
+        w.record(5);
+        assert!(!w.check(5));
+
+        // Large jump clears old ring words and enforces bounds up to u64::MAX.
+        assert!(w.check(u64::MAX));
+        w.record(u64::MAX);
+        assert!(!w.check(u64::MAX));
+        assert!(!w.check(u64::MAX - UDP_REPLAY_WINDOW_SIZE));
+        assert!(w.check(u64::MAX - UDP_REPLAY_WINDOW_SIZE + 1));
+        w.record(u64::MAX - UDP_REPLAY_WINDOW_SIZE + 1);
+        assert!(!w.check(u64::MAX - UDP_REPLAY_WINDOW_SIZE + 1));
+    }
+
+    #[test]
+    fn udp_replay_tracker_isolates_sessions_and_enforces_cap_and_ttl() {
+        let mut tracker = UdpReplayTracker::new(Duration::from_secs(90), 2);
+        let t0 = Instant::now();
+
+        // Distinct client_session_ids have independent packet-id windows.
+        assert!(tracker.check_and_record_at(100, 0, t0));
+        assert!(!tracker.check_existing(100, 0, t0));
+        assert!(!tracker.check_and_record_at(100, 0, t0));
+        assert!(tracker.check_and_record_at(200, 0, t0 + Duration::from_secs(1)));
+
+        // Hard cap (2) evicts the least-recently-active session (100) when session 300 arrives.
+        assert!(tracker.check_and_record_at(300, 0, t0 + Duration::from_secs(2)));
+        assert_eq!(tracker.sessions.len(), 2);
+        assert!(!tracker.sessions.contains_key(&100));
+        assert!(!tracker.check_and_record_at(200, 0, t0 + Duration::from_secs(3)));
+
+        // After TTL elapses, an idle session's window resets cleanly.
+        let after_ttl = t0 + Duration::from_secs(100);
+        assert!(tracker.check_existing(200, 0, after_ttl));
+        assert!(tracker.check_and_record_at(200, 0, after_ttl));
     }
 }

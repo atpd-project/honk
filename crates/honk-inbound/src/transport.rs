@@ -26,6 +26,12 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use crate::reality::PrependStream;
 
 const MAX_HTTP_HEAD: usize = 16 * 1024;
+const GRPC_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
+const GRPC_INITIAL_CONN_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
+const GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
+/// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
+const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
+const MAX_GRPC_PENDING_BYTES: usize = GRPC_INITIAL_WINDOW_SIZE as usize;
 
 pub(crate) type StreamHandler =
     Arc<dyn Fn(Box<dyn AsyncReadWrite>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -473,8 +479,9 @@ async fn accept_grpc(
     on_stream: StreamHandler,
 ) -> io::Result<()> {
     let mut h2_conn = h2::server::Builder::new()
-        .initial_window_size(0x7fff_ffff)
-        .initial_connection_window_size(0x7fff_ffff)
+        .initial_window_size(GRPC_INITIAL_WINDOW_SIZE)
+        .initial_connection_window_size(GRPC_INITIAL_CONN_WINDOW_SIZE)
+        .max_concurrent_streams(GRPC_MAX_CONCURRENT_STREAMS)
         .handshake::<_, Bytes>(stream)
         .await
         .map_err(io::Error::other)?;
@@ -785,7 +792,8 @@ struct ServerGrpcStream {
     recv: h2::RecvStream,
     send: h2::SendStream<Bytes>,
     frames: BytesMut,
-    payload: BytesMut,
+    payload_remaining: usize,
+    trailing_skip: usize,
     eof: bool,
     closed: bool,
 }
@@ -798,55 +806,106 @@ impl std::fmt::Debug for ServerGrpcStream {
     }
 }
 
+fn validate_grpc_frame_len(raw_len: u32) -> io::Result<usize> {
+    let _ = raw_len
+        .checked_add(5)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "gRPC frame length overflow"))?;
+    let body_len = usize::try_from(raw_len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "gRPC frame length overflow"))?;
+    let _ = 5usize
+        .checked_add(body_len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "gRPC frame length overflow"))?;
+    if body_len > MAX_GRPC_FRAME_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("gRPC frame body length {body_len} exceeds max {MAX_GRPC_FRAME_LEN}"),
+        ));
+    }
+    Ok(body_len)
+}
+
 impl ServerGrpcStream {
     fn new(recv: h2::RecvStream, send: h2::SendStream<Bytes>) -> Self {
         Self {
             recv,
             send,
             frames: BytesMut::new(),
-            payload: BytesMut::new(),
+            payload_remaining: 0,
+            trailing_skip: 0,
             eof: false,
             closed: false,
         }
     }
 
-    fn extract_frames(&mut self) -> io::Result<()> {
-        loop {
-            if self.frames.len() < 5 {
-                return Ok(());
-            }
-            let body_len = u32::from_be_bytes([
-                self.frames[1],
-                self.frames[2],
-                self.frames[3],
-                self.frames[4],
-            ]) as usize;
-            if self.frames.len() < 5 + body_len {
-                return Ok(());
-            }
-            self.frames.advance(5);
-            let msg = self.frames.split_to(body_len);
-            if !msg.is_empty() {
-                if msg[0] != 0x0a {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unexpected gRPC protobuf field tag",
-                    ));
-                }
-                let (data_len, hdr_len) = parse_varint(&msg[1..]).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid gRPC protobuf varint")
-                })?;
-                let start = 1 + hdr_len;
-                let end = start + data_len;
-                if end > msg.len() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated gRPC payload",
-                    ));
-                }
-                self.payload.extend_from_slice(&msg[start..end]);
-            }
+    fn consume_frames(&mut self, n: usize) {
+        self.frames.advance(n);
+        if n > 0 {
+            let _ = self.recv.flow_control().release_capacity(n);
         }
+    }
+
+    fn parse_next_frame_header(&mut self) -> io::Result<bool> {
+        if self.frames.len() < 5 {
+            return Ok(false);
+        }
+        let raw_len = u32::from_be_bytes([
+            self.frames[1],
+            self.frames[2],
+            self.frames[3],
+            self.frames[4],
+        ]);
+        let body_len = validate_grpc_frame_len(raw_len)?;
+        if body_len == 0 {
+            self.consume_frames(5);
+            return Ok(true);
+        }
+        if self.frames.len() < 6 {
+            return Ok(false);
+        }
+        if self.frames[5] != 0x0a {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected gRPC protobuf field tag",
+            ));
+        }
+        let frame_end = 5usize.checked_add(body_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "gRPC frame length overflow")
+        })?;
+        let available_end = self.frames.len().min(frame_end);
+        let (data_len, hdr_len) = match parse_varint(&self.frames[6..available_end]) {
+            VarintParse::Complete(val, len) => (val, len),
+            VarintParse::Incomplete => {
+                if self.frames.len() >= frame_end {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid gRPC protobuf varint",
+                    ));
+                }
+                return Ok(false);
+            }
+            VarintParse::Invalid => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid gRPC protobuf varint",
+                ));
+            }
+        };
+        let payload_offset = 1usize.checked_add(hdr_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "gRPC payload length overflow")
+        })?;
+        let payload_end = payload_offset.checked_add(data_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "gRPC payload length overflow")
+        })?;
+        if payload_end > body_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated gRPC payload",
+            ));
+        }
+        self.consume_frames(5 + payload_offset);
+        self.payload_remaining = data_len;
+        self.trailing_skip = body_len - payload_end;
+        Ok(true)
     }
 }
 
@@ -856,27 +915,57 @@ impl AsyncRead for ServerGrpcStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         loop {
-            self.extract_frames()?;
-            if !self.payload.is_empty() {
-                let n = self.payload.len().min(buf.remaining());
-                buf.put_slice(&self.payload[..n]);
-                self.payload.advance(n);
-                return Poll::Ready(Ok(()));
+            if self.payload_remaining > 0 {
+                if !self.frames.is_empty() {
+                    let n = self
+                        .frames
+                        .len()
+                        .min(self.payload_remaining)
+                        .min(buf.remaining());
+                    buf.put_slice(&self.frames[..n]);
+                    self.payload_remaining -= n;
+                    self.consume_frames(n);
+                    return Poll::Ready(Ok(()));
+                }
+            } else if self.trailing_skip > 0 {
+                if !self.frames.is_empty() {
+                    let n = self.frames.len().min(self.trailing_skip);
+                    self.trailing_skip -= n;
+                    self.consume_frames(n);
+                    continue;
+                }
+            } else if self.parse_next_frame_header()? {
+                continue;
             }
+
             if self.eof {
+                if self.payload_remaining > 0 || self.trailing_skip > 0 || !self.frames.is_empty() {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated gRPC frame",
+                    )));
+                }
                 return Poll::Ready(Ok(()));
             }
+
             match self.recv.poll_data(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => {
                     self.eof = true;
-                    return Poll::Ready(Ok(()));
                 }
                 Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(io::Error::other(err))),
                 Poll::Ready(Some(Ok(data))) => {
                     if !data.is_empty() {
-                        let _ = self.recv.flow_control().release_capacity(data.len());
+                        if self.frames.len().saturating_add(data.len()) > MAX_GRPC_PENDING_BYTES {
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "gRPC receive buffer limit exceeded",
+                            )));
+                        }
                         self.frames.extend_from_slice(&data);
                     }
                 }
@@ -935,20 +1024,36 @@ impl AsyncWrite for ServerGrpcStream {
     }
 }
 
-fn parse_varint(bytes: &[u8]) -> Option<(usize, usize)> {
+enum VarintParse {
+    Complete(usize, usize),
+    Incomplete,
+    Invalid,
+}
+
+fn parse_varint(bytes: &[u8]) -> VarintParse {
     let mut value = 0usize;
-    for (index, &byte) in bytes.iter().take(10).enumerate() {
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index >= 10 {
+            return VarintParse::Invalid;
+        }
         let part = usize::from(byte & 0x7f);
-        let shift = u32::try_from(index * 7).ok()?;
-        if part > usize::MAX.checked_shr(shift)? {
-            return None;
+        let shift = (index * 7) as u32;
+        let Some(max_part) = usize::MAX.checked_shr(shift) else {
+            return VarintParse::Invalid;
+        };
+        if part > max_part {
+            return VarintParse::Invalid;
         }
         value |= part << shift;
         if byte & 0x80 == 0 {
-            return Some((value, index + 1));
+            return VarintParse::Complete(value, index + 1);
         }
     }
-    None
+    if bytes.len() >= 10 {
+        VarintParse::Invalid
+    } else {
+        VarintParse::Incomplete
+    }
 }
 
 fn push_varint(out: &mut Vec<u8>, mut value: usize) {
@@ -1100,5 +1205,64 @@ mod tests {
             assert_eq!(&chunk[..], b"xhttp-ok");
         })
         .await;
+    }
+
+    #[test]
+    fn grpc_validate_frame_len_rejects_oversized_and_overflow() {
+        assert_eq!(validate_grpc_frame_len(0).unwrap(), 0);
+        assert_eq!(
+            validate_grpc_frame_len(MAX_GRPC_FRAME_LEN as u32).unwrap(),
+            MAX_GRPC_FRAME_LEN
+        );
+        let oversized = validate_grpc_frame_len((MAX_GRPC_FRAME_LEN + 1) as u32).unwrap_err();
+        assert_eq!(oversized.kind(), io::ErrorKind::InvalidData);
+        let overflow_max = validate_grpc_frame_len(u32::MAX).unwrap_err();
+        assert_eq!(overflow_max.kind(), io::ErrorKind::InvalidData);
+        let overflow_boundary = validate_grpc_frame_len(u32::MAX - 4).unwrap_err();
+        assert_eq!(overflow_boundary.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn grpc_stream_rejects_oversized_body_len() {
+        let grpc = ServerTransport::Grpc {
+            path: "/GunService/Tun".into(),
+        };
+        let (srv_io, cli_io) = duplex(64 * 1024);
+        let (err_tx, mut err_rx) = mpsc::channel::<io::ErrorKind>(1);
+        let handler: StreamHandler = Arc::new(move |mut stream| {
+            let err_tx = err_tx.clone();
+            Box::pin(async move {
+                let mut buf = [0u8; 64];
+                if let Err(err) = stream.read(&mut buf).await {
+                    let _ = err_tx.send(err.kind()).await;
+                }
+            })
+        });
+        let srv = tokio::spawn(async move {
+            let _ = grpc.serve_connection(Box::new(srv_io), handler).await;
+        });
+
+        let (mut sender, conn) = h2::client::handshake(cli_io).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+        let req = http::Request::builder()
+            .method(http::Method::POST)
+            .uri("https://localhost/GunService/Tun")
+            .header("content-type", "application/grpc")
+            .body(())
+            .unwrap();
+        let (_resp_fut, mut send) = sender.send_request(req, false).unwrap();
+        let mut bad_header = [0u8; 5];
+        bad_header[1..5].copy_from_slice(&((MAX_GRPC_FRAME_LEN + 1) as u32).to_be_bytes());
+        send.send_data(Bytes::copy_from_slice(&bad_header), true)
+            .unwrap();
+
+        let kind = err_rx.recv().await.expect("expected InvalidData error");
+        assert_eq!(kind, io::ErrorKind::InvalidData);
+        drop(send);
+        drop(sender);
+        let _ = srv.await;
     }
 }

@@ -6,7 +6,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
@@ -14,6 +13,7 @@ use honk_outbound::proxy::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BAC
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
+use tokio_util::sync::PollSender;
 
 use crate::socks_addr::{decode_socks_addr_slice, encode_socket_addr, read_socks_addr};
 use crate::transport::H2BodyStream;
@@ -41,6 +41,9 @@ const YAMUX_FLAG_SYN: u16 = 1;
 const YAMUX_FLAG_ACK: u16 = 2;
 const YAMUX_FLAG_FIN: u16 = 4;
 const YAMUX_FLAG_RST: u16 = 8;
+/// Matches `hashicorp/yamux`'s initial stream window (256 KiB).
+const MAX_YAMUX_FRAME_LEN: u32 = 256 * 1024;
+const FRAMED_MUX_TX_CAPACITY: usize = 128;
 
 pub(crate) fn is_mux_target(target: &TargetAddr) -> bool {
     matches!(target, TargetAddr::Domain(host, MUX_MAGIC_PORT) if host.eq_ignore_ascii_case(MUX_MAGIC_ADDRESS))
@@ -143,7 +146,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut rd, mut wr) = tokio::io::split(stream);
-    let (tx_cmd, mut rx_cmd) = mpsc::unbounded_channel::<FrameTxCmd>();
+    let (tx_cmd, mut rx_cmd) = mpsc::channel::<FrameTxCmd>(FRAMED_MUX_TX_CAPACITY);
     let streams: Arc<Mutex<HashMap<u32, mpsc::Sender<io::Result<Bytes>>>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
@@ -171,8 +174,10 @@ where
                 sid,
                 rx,
                 buf: Bytes::new(),
-                tx_cmd: tx_cmd.clone(),
-                closed: AtomicBool::new(false),
+                tx_cmd: PollSender::new(tx_cmd.clone()),
+                ctrl_tx: tx_cmd.clone(),
+                pending_window_update: 0,
+                closed: false,
                 is_yamux,
             };
             let meta = meta.clone();
@@ -186,6 +191,7 @@ where
         tx
     };
 
+    let mut session_err = None;
     if is_yamux {
         let mut hdr = [0u8; 12];
         while rd.read_exact(&mut hdr).await.is_ok() {
@@ -198,12 +204,21 @@ where
             let len = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
             match ty {
                 YAMUX_TYPE_DATA => {
+                    if len > MAX_YAMUX_FRAME_LEN {
+                        session_err = Some(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("yamux frame length {len} exceeds max {MAX_YAMUX_FRAME_LEN}"),
+                        ));
+                        break;
+                    }
                     let mut payload = vec![0u8; len as usize];
                     if len > 0 && rd.read_exact(&mut payload).await.is_err() {
                         break;
                     }
                     if flags & YAMUX_FLAG_SYN != 0 {
-                        let _ = tx_cmd.send(FrameTxCmd::SynAck { sid });
+                        if tx_cmd.send(FrameTxCmd::SynAck { sid }).await.is_err() {
+                            break;
+                        }
                         let tx = open_stream(sid);
                         if !payload.is_empty() {
                             let _ = tx.send(Ok(Bytes::from(payload))).await;
@@ -220,7 +235,9 @@ where
                 }
                 YAMUX_TYPE_WINDOW_UPDATE => {
                     if flags & YAMUX_FLAG_SYN != 0 {
-                        let _ = tx_cmd.send(FrameTxCmd::SynAck { sid });
+                        if tx_cmd.send(FrameTxCmd::SynAck { sid }).await.is_err() {
+                            break;
+                        }
                         open_stream(sid);
                     }
                     if flags & (YAMUX_FLAG_FIN | YAMUX_FLAG_RST) != 0 {
@@ -228,8 +245,13 @@ where
                     }
                 }
                 YAMUX_TYPE_PING => {
-                    if flags & YAMUX_FLAG_ACK == 0 {
-                        let _ = tx_cmd.send(FrameTxCmd::PingAck { opaque: len });
+                    if flags & YAMUX_FLAG_ACK == 0
+                        && tx_cmd
+                            .send(FrameTxCmd::PingAck { opaque: len })
+                            .await
+                            .is_err()
+                    {
+                        break;
                     }
                 }
                 YAMUX_TYPE_GOAWAY => break,
@@ -272,7 +294,10 @@ where
 
     streams.lock().clear();
     wr_task.abort();
-    Ok(())
+    match session_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 fn encode_frame_cmd(out: &mut BytesMut, is_yamux: bool, cmd: FrameTxCmd) {
@@ -334,9 +359,29 @@ struct FramedMuxStream {
     sid: u32,
     rx: mpsc::Receiver<io::Result<Bytes>>,
     buf: Bytes,
-    tx_cmd: mpsc::UnboundedSender<FrameTxCmd>,
-    closed: AtomicBool,
+    tx_cmd: PollSender<FrameTxCmd>,
+    ctrl_tx: mpsc::Sender<FrameTxCmd>,
+    pending_window_update: u32,
+    closed: bool,
     is_yamux: bool,
+}
+
+impl FramedMuxStream {
+    fn flush_window_update(&mut self) {
+        if self.is_yamux && self.pending_window_update > 0 {
+            let delta = self.pending_window_update;
+            if self
+                .ctrl_tx
+                .try_send(FrameTxCmd::WindowUpdate {
+                    sid: self.sid,
+                    delta,
+                })
+                .is_ok()
+            {
+                self.pending_window_update = 0;
+            }
+        }
+    }
 }
 
 impl AsyncRead for FramedMuxStream {
@@ -351,13 +396,13 @@ impl AsyncRead for FramedMuxStream {
                 dst.put_slice(&self.buf[..n]);
                 let _ = self.buf.split_to(n);
                 if self.is_yamux {
-                    let _ = self.tx_cmd.send(FrameTxCmd::WindowUpdate {
-                        sid: self.sid,
-                        delta: n as u32,
-                    });
+                    self.pending_window_update =
+                        self.pending_window_update.saturating_add(n as u32);
+                    self.flush_window_update();
                 }
                 return Poll::Ready(Ok(()));
             }
+            self.flush_window_update();
             match self.rx.poll_recv(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(Ok(())),
@@ -372,33 +417,48 @@ impl AsyncRead for FramedMuxStream {
 
 impl AsyncWrite for FramedMuxStream {
     fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed {
             return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
         }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let n = buf.len().min(32 * 1024);
-        self.tx_cmd
-            .send(FrameTxCmd::Data {
-                sid: self.sid,
-                data: Bytes::copy_from_slice(&buf[..n]),
-            })
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        Poll::Ready(Ok(n))
+        match self.tx_cmd.poll_reserve(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(_)) => Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
+            Poll::Ready(Ok(())) => {
+                let n = buf.len().min(32 * 1024);
+                self.tx_cmd
+                    .send_item(FrameTxCmd::Data {
+                        sid: self.sid,
+                        data: Bytes::copy_from_slice(&buf[..n]),
+                    })
+                    .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                Poll::Ready(Ok(n))
+            }
+        }
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.closed.swap(true, Ordering::AcqRel) {
-            let _ = self.tx_cmd.send(FrameTxCmd::Close { sid: self.sid });
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.closed {
+            match self.tx_cmd.poll_reserve(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(())) => {
+                    self.closed = true;
+                    let _ = self.tx_cmd.send_item(FrameTxCmd::Close { sid: self.sid });
+                }
+                Poll::Ready(Err(_)) => {
+                    self.closed = true;
+                }
+            }
         }
         Poll::Ready(Ok(()))
     }
@@ -681,5 +741,96 @@ mod tests {
         }
         drop(padded_cli);
         let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn yamux_rejects_oversized_frame_without_allocating() {
+        let (srv_io, mut cli_io) = duplex(16 * 1024);
+        let meta = InboundMeta {
+            inbound_name: "yamux-oversize".into(),
+            inbound_type: "vless",
+            protocol: "vless",
+            auth_user: None,
+            src_addr: "127.0.0.1:10001".parse().unwrap(),
+        };
+        let srv =
+            tokio::spawn(
+                async move { serve_mux_session(srv_io, meta, Arc::new(MuxTestRouter)).await },
+            );
+
+        // Unpadded YAMUX preface (`version=0`, `backend=YAMUX_BACKEND`).
+        cli_io.write_all(&[0, YAMUX_BACKEND]).await.unwrap();
+        // 12-byte yamux DATA header declaring a 4 GiB payload (`u32::MAX`).
+        let mut hdr = [0u8; 12];
+        hdr[0] = YAMUX_VERSION;
+        hdr[1] = YAMUX_TYPE_DATA;
+        hdr[2..4].copy_from_slice(&YAMUX_FLAG_SYN.to_be_bytes());
+        hdr[4..8].copy_from_slice(&1u32.to_be_bytes());
+        hdr[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        cli_io.write_all(&hdr).await.unwrap();
+        cli_io.flush().await.unwrap();
+
+        let err = srv
+            .await
+            .unwrap()
+            .expect_err("oversized yamux frame must fail session");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn framed_mux_stream_write_applies_backpressure() {
+        struct FlagWaker(std::sync::atomic::AtomicBool);
+
+        impl std::task::Wake for FlagWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+
+        let (_rx_tx, rx) = mpsc::channel(4);
+        let (tx_cmd, mut rx_cmd) = mpsc::channel(2);
+        let mut stream = FramedMuxStream {
+            sid: 1,
+            rx,
+            buf: Bytes::new(),
+            tx_cmd: PollSender::new(tx_cmd.clone()),
+            ctrl_tx: tx_cmd,
+            pending_window_update: 0,
+            closed: false,
+            is_yamux: true,
+        };
+
+        let flag = Arc::new(FlagWaker(std::sync::atomic::AtomicBool::new(false)));
+        let waker = std::task::Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+
+        // Fill the bounded queue (capacity 2).
+        assert!(matches!(
+            Pin::new(&mut stream).poll_write(&mut cx, b"one"),
+            Poll::Ready(Ok(3))
+        ));
+        assert!(matches!(
+            Pin::new(&mut stream).poll_write(&mut cx, b"two"),
+            Poll::Ready(Ok(3))
+        ));
+
+        // Third write must return Poll::Pending until a slot is drained.
+        flag.0.store(false, std::sync::atomic::Ordering::Release);
+        assert!(matches!(
+            Pin::new(&mut stream).poll_write(&mut cx, b"three"),
+            Poll::Pending
+        ));
+
+        // Drain one frame and verify the writer waker fires and write succeeds.
+        assert!(rx_cmd.recv().await.is_some());
+        assert!(flag.0.load(std::sync::atomic::Ordering::Acquire));
+        assert!(matches!(
+            Pin::new(&mut stream).poll_write(&mut cx, b"three"),
+            Poll::Ready(Ok(5))
+        ));
     }
 }

@@ -532,7 +532,7 @@ impl NodeRuntime {
             .map_err(RuntimeRegistryError::Admission)
     }
 
-    pub(crate) fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
         let ProtocolRuntime::Chain(chain) = &self.runtime else {
             return Self::validate_for_ephemeral(&self.node);
         };
@@ -1254,7 +1254,7 @@ impl OutboundRuntimeRegistry {
 
     /// Chains rebuild their wrapper at every publication. Their physical owners
     /// survive only when every hop is the same runtime, in the same order.
-    pub(crate) fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
+    pub fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
         let (Some(current), Some(captured)) = (self.nodes.get(id), previous.nodes.get(id)) else {
             return false;
         };

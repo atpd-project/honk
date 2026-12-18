@@ -128,8 +128,8 @@ mod tests {
             calls: AtomicUsize::new(0),
             refuse: AtomicBool::new(false),
         });
-        let guard = install_socket_registrar(recorder.clone()).unwrap();
-        assert!(install_socket_registrar(recorder.clone()).is_err());
+        let guard = install_socket_registrar(Arc::clone(&recorder)).unwrap();
+        assert!(install_socket_registrar(Arc::clone(&recorder)).is_err());
         register_socket(&socket).unwrap();
         assert_eq!(recorder.calls.load(Ordering::Relaxed), 1);
         recorder.refuse.store(true, Ordering::Relaxed);

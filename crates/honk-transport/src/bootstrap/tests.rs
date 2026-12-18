@@ -16,7 +16,7 @@ fn test_parse_resolver() {
 #[test]
 fn test_build_and_parse_roundtrip() {
     let query = build_query("example.com", 1);
-    let mut resp = query.clone();
+    let mut resp = query;
     resp[2] = 0x81;
     resp[3] = 0x80;
     resp[6] = 0;

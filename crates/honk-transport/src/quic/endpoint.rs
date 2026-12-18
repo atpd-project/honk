@@ -594,10 +594,10 @@ mod tests {
             1252,
             SocketOwner {
                 local_addr,
-                _permit: capacity.clone().acquire_owned().await.unwrap(),
+                _permit: Arc::clone(&capacity).acquire_owned().await.unwrap(),
             },
         ));
-        let mut poller = socket.clone().create_io_poller();
+        let mut poller = Arc::clone(&socket).create_io_poller();
         let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         std::future::poll_fn(|cx| poller.as_mut().poll_writable(cx))
             .await

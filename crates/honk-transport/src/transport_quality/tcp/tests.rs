@@ -50,8 +50,7 @@ async fn observed_tcp_loopback_preserves_cancelled_reads_payload_and_half_close(
         let (mut peer, _) = listener.accept().await.unwrap();
         let quality = Arc::new(TransportQuality::default());
         quality.enable();
-        let mut observed = quality
-            .clone()
+        let mut observed = Arc::clone(&quality)
             .scope(async { ObservedTcp::new(socket) })
             .await;
         observed.activate();

@@ -22,7 +22,7 @@ use tokio::{
     time::Instant,
 };
 pub(super) type TrackedIo = super::super::h2_io::TrackedIo<IoProgress>;
-pub(super) type QueuedData = super::super::h2_io::QueuedData<QueueProgress>;
+pub type QueuedData = super::super::h2_io::QueuedData<QueueProgress>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -76,7 +76,7 @@ impl FlushProgress for IoProgress {
 }
 
 #[derive(Debug)]
-pub(super) struct QueueProgress {
+pub struct QueueProgress {
     pub(super) pending: Arc<AtomicUsize>,
     pub(super) io: Arc<IoProgress>,
 }
@@ -97,8 +97,8 @@ pub struct CarrierSettings {
 }
 
 pub(super) type H3Send = h3::client::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
-pub(super) type H3Recv = h3::client::RequestStream<h3_quinn::RecvStream, Bytes>;
-pub(super) type H3ResponseOutcome = (H3Recv, Result<http::Response<()>, h3::error::StreamError>);
+pub type H3Recv = h3::client::RequestStream<h3_quinn::RecvStream, Bytes>;
+pub type H3ResponseOutcome = (H3Recv, Result<http::Response<()>, h3::error::StreamError>);
 
 pub(super) struct H1Chunk(QueuedData);
 
@@ -124,7 +124,7 @@ impl hyper::body::Body for H1Body {
     }
 }
 
-pub(super) struct H1SendStream {
+pub struct H1SendStream {
     tx: Option<mpsc::Sender<H1Chunk>>,
     finished: bool,
     session: Arc<XhttpSession>,
@@ -172,7 +172,7 @@ impl Drop for H1SendStream {
     }
 }
 
-pub(super) struct H3SendStream {
+pub struct H3SendStream {
     pub(super) send: Option<H3Send>,
     pub(super) finished: bool,
 }
@@ -195,7 +195,7 @@ impl Drop for H3SendStream {
 }
 
 #[allow(clippy::large_enum_variant)]
-pub(super) enum SendStreamKind {
+pub enum SendStreamKind {
     H2(h2::SendStream<QueuedData>),
     H1(H1SendStream),
     H3(H3SendStream),
@@ -211,7 +211,7 @@ impl SendStreamKind {
     }
 }
 
-pub(super) enum ResponseFutureKind {
+pub enum ResponseFutureKind {
     H2(h2::client::ResponseFuture),
     H1(Pin<Box<dyn Future<Output = hyper::Result<hyper::Response<hyper::body::Incoming>>> + Send>>),
     H3(Pin<Box<dyn Future<Output = H3ResponseOutcome> + Send>>),
@@ -224,16 +224,16 @@ pub(super) enum RecvBodyKind {
 }
 
 impl ResponseFutureKind {
-    #[cfg(test)]
-    pub(super) fn h2_response_mut(&mut self) -> &mut h2::client::ResponseFuture {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn h2_response_mut(&mut self) -> &mut h2::client::ResponseFuture {
         match self {
             Self::H2(response) => response,
             _ => unreachable!("test expected H2 response future"),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn into_h2_response(self) -> h2::client::ResponseFuture {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn into_h2_response(self) -> h2::client::ResponseFuture {
         match self {
             Self::H2(response) => response,
             _ => unreachable!("test expected H2 response future"),

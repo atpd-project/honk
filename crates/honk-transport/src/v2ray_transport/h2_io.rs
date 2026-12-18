@@ -16,7 +16,7 @@ pub(crate) trait FlushProgress {
     fn io_failed(&self, _error: &io::Error) {}
 }
 
-pub(crate) trait DataProgress {
+pub trait DataProgress {
     fn released(&self, remaining: usize);
 }
 
@@ -78,7 +78,7 @@ impl<P: FlushProgress> AsyncWrite for TrackedIo<P> {
 // h2 retains this buffer across DATA fragmentation, including later window reductions.
 // A physical control-frame flush cannot alone acknowledge queued application data.
 #[derive(Debug)]
-pub(crate) struct QueuedData<P: DataProgress> {
+pub struct QueuedData<P: DataProgress> {
     pub(crate) bytes: Bytes,
     pub(crate) progress: P,
 }

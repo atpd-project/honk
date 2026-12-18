@@ -64,6 +64,18 @@ impl RealityServerConfig {
         if short_ids.is_empty() {
             short_ids.push([0u8; 8]);
         }
+        if server_names.is_empty() {
+            tracing::warn!(
+                dest = %dest,
+                "REALITY server_names is empty; any ClientHello SNI will be accepted"
+            );
+        }
+        if short_ids.iter().all(|id| id == &[0u8; 8]) {
+            tracing::warn!(
+                dest = %dest,
+                "REALITY short_ids contains only empty/all-zero entries"
+            );
+        }
         Ok(Self {
             dest,
             private_key,
@@ -324,6 +336,10 @@ fn parse_client_hello(hs: &[u8]) -> Option<ParsedClientHello<'_>> {
     })
 }
 
+fn is_all_zero_secret(secret: &[u8]) -> bool {
+    secret.is_empty() || secret.iter().fold(0u8, |acc, &b| acc | b) == 0
+}
+
 fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8; 32]> {
     let parsed = parse_client_hello(hs)?;
 
@@ -355,6 +371,10 @@ fn authenticate_client_hello(hs: &[u8], cfg: &RealityServerConfig) -> Option<[u8
     let mut deriver = Deriver::new(&priv_pkey).ok()?;
     deriver.set_peer(&peer_pkey).ok()?;
     let shared = deriver.derive_to_vec().ok()?;
+    if is_all_zero_secret(&shared) {
+        tracing::warn!("REALITY rejected all-zero X25519 shared secret");
+        return None;
+    }
 
     // HKDF-SHA256(ikm = shared, salt = random[..20], info = "REALITY") -> auth_key[32]
     let hk = Hkdf::<Sha256>::new(Some(&parsed.random[..20]), &shared);
@@ -584,6 +604,21 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrependStream<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_all_zero_x25519_shared_secret() {
+        assert!(is_all_zero_secret(&[]));
+        assert!(is_all_zero_secret(&[0u8; 32]));
+        let mut s = [0u8; 32];
+        s[0] = 1;
+        assert!(!is_all_zero_secret(&s));
+        let mut s = [0u8; 32];
+        s[15] = 0x80;
+        assert!(!is_all_zero_secret(&s));
+        let mut s = [0u8; 32];
+        s[31] = 0x01;
+        assert!(!is_all_zero_secret(&s));
+    }
 
     #[test]
     fn builds_valid_ed25519_reality_x509_with_hmac_signature() {

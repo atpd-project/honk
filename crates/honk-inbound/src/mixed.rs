@@ -601,10 +601,40 @@ async fn handle_http(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected http:// URI"))?;
     let (authority, _) = stripped.split_once('/').unwrap_or((stripped, ""));
     let target = parse_authority(authority, 80)?;
+    let sanitized = sanitize_plain_http_proxy_request(&buf, header_end);
     let mut upstream = router.open_tcp(&meta, &target).await?;
-    upstream.write_all(&buf).await?;
+    upstream.write_all(&sanitized).await?;
     relay_bidirectional(stream, upstream, name).await;
     Ok(())
+}
+
+/// Strip proxy credentials and hop-by-hop connection headers before forwarding
+/// a plain HTTP proxy request upstream, and force `Connection: close` so
+/// subsequent unauthenticated requests cannot reuse the upstream socket.
+fn sanitize_plain_http_proxy_request(buf: &[u8], header_end: usize) -> Vec<u8> {
+    let head = std::str::from_utf8(&buf[..header_end.saturating_sub(4)]).unwrap_or("");
+    let mut out = Vec::with_capacity(buf.len() + 24);
+    let mut lines = head.split("\r\n");
+    if let Some(req_line) = lines.next() {
+        out.extend_from_slice(req_line.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    for line in lines {
+        if let Some((k, _)) = line.split_once(':') {
+            let name = k.trim();
+            if name.eq_ignore_ascii_case("proxy-authorization")
+                || name.eq_ignore_ascii_case("proxy-connection")
+                || name.eq_ignore_ascii_case("connection")
+            {
+                continue;
+            }
+        }
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out.extend_from_slice(&buf[header_end..]);
+    out
 }
 
 fn parse_authority(authority: &str, default_port: u16) -> io::Result<TargetAddr> {
@@ -693,6 +723,103 @@ mod tests {
         ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
+    }
+
+    #[tokio::test]
+    async fn plain_http_proxy_strips_proxy_auth_and_forces_connection_close() {
+        struct CaptureRouter {
+            last_user: Mutex<Option<String>>,
+            captured: Arc<Mutex<Vec<u8>>>,
+        }
+
+        #[async_trait]
+        impl InboundRouter for CaptureRouter {
+            async fn open_tcp(
+                &self,
+                meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+                *self.last_user.lock() = meta.auth_user.clone();
+                let (client, mut server) = tokio::io::duplex(4096);
+                let captured = Arc::clone(&self.captured);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    if let Ok(n) = server.read(&mut buf).await
+                        && n > 0
+                    {
+                        captured.lock().extend_from_slice(&buf[..n]);
+                    }
+                    let _ = server
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+                Ok(Box::new(client))
+            }
+
+            async fn open_udp(
+                &self,
+                _meta: &InboundMeta,
+                _target: &TargetAddr,
+            ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let router = Arc::new(CaptureRouter {
+            last_user: Mutex::new(None),
+            captured: Arc::clone(&captured),
+        });
+        let users = Arc::new(vec![("alice".to_owned(), "pw1".to_owned())]);
+
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_users = Arc::clone(&users);
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let _ = handle_conn(s, peer, "mixed-http-strip", &srv_users, srv_router).await;
+        });
+
+        let mut cli = TcpStream::connect(addr).await.unwrap();
+        let token = base64::engine::general_purpose::STANDARD.encode(b"alice:pw1");
+        let req = format!(
+            "POST http://example.com/submit HTTP/1.1\r\n\
+             Host: example.com\r\n\
+             pRoXy-AuThOrIzAtIoN: Basic {token}\r\n\
+             Proxy-Connection: keep-alive\r\n\
+             Connection: keep-alive\r\n\
+             Content-Length: 4\r\n\
+             X-Custom: kept\r\n\
+             \r\n\
+             body"
+        );
+        cli.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        cli.read_to_end(&mut resp).await.unwrap();
+        srv.await.unwrap();
+
+        assert!(String::from_utf8_lossy(&resp).contains("200 OK"));
+        assert_eq!(router.last_user.lock().as_deref(), Some("alice"));
+
+        let forwarded = String::from_utf8(captured.lock().clone()).unwrap();
+        let lower = forwarded.to_ascii_lowercase();
+        assert!(
+            !lower.contains("proxy-authorization"),
+            "Proxy-Authorization must be stripped: {forwarded}"
+        );
+        assert!(
+            !lower.contains("proxy-connection"),
+            "Proxy-Connection must be stripped: {forwarded}"
+        );
+        assert!(
+            !lower.contains("keep-alive"),
+            "Connection: keep-alive must be replaced: {forwarded}"
+        );
+        assert!(forwarded.contains("X-Custom: kept\r\n"));
+        assert!(forwarded.ends_with("Connection: close\r\n\r\nbody"));
     }
 
     #[test]

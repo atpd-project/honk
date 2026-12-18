@@ -6,6 +6,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
@@ -21,11 +22,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::reality::PrependStream;
 
 const MAX_HTTP_HEAD: usize = 16 * 1024;
+const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
+const MAX_XHTTP_SESSIONS: usize = 1024;
+const XHTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
 const GRPC_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
 const GRPC_INITIAL_CONN_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 const GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
@@ -254,10 +259,13 @@ async fn accept_ws(
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await?;
 
+    let mut ws_config = WebSocketConfig::default();
+    ws_config.max_message_size = Some(MAX_WS_MESSAGE_SIZE);
+    ws_config.max_frame_size = Some(MAX_WS_FRAME_SIZE);
     let ws_stream = WebSocketStream::from_raw_socket(
         PrependStream::new(stream, head.leftover),
         Role::Server,
-        None,
+        Some(ws_config),
     )
     .await;
     Ok(Box::new(PrependStream::new(
@@ -517,6 +525,52 @@ async fn accept_grpc(
     Ok(())
 }
 
+struct XhttpSplitSession {
+    ul_tx: mpsc::Sender<io::Result<Bytes>>,
+    last_active: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XhttpRegisterError {
+    Duplicate,
+    CapacityExceeded,
+}
+
+fn prune_xhttp_sessions(
+    sessions: &mut HashMap<String, XhttpSplitSession>,
+    now: Instant,
+    idle_ttl: Duration,
+) {
+    sessions.retain(|_, s| {
+        !s.ul_tx.is_closed() && now.saturating_duration_since(s.last_active) < idle_ttl
+    });
+}
+
+fn try_register_xhttp_session(
+    sessions: &mut HashMap<String, XhttpSplitSession>,
+    session_id: String,
+    ul_tx: mpsc::Sender<io::Result<Bytes>>,
+    now: Instant,
+    max_sessions: usize,
+    idle_ttl: Duration,
+) -> Result<(), XhttpRegisterError> {
+    prune_xhttp_sessions(sessions, now, idle_ttl);
+    if sessions.contains_key(&session_id) {
+        return Err(XhttpRegisterError::Duplicate);
+    }
+    if sessions.len() >= max_sessions {
+        return Err(XhttpRegisterError::CapacityExceeded);
+    }
+    sessions.insert(
+        session_id,
+        XhttpSplitSession {
+            ul_tx,
+            last_active: now,
+        },
+    );
+    Ok(())
+}
+
 async fn accept_xhttp(
     stream: Box<dyn AsyncReadWrite>,
     expected_path: &str,
@@ -529,7 +583,7 @@ async fn accept_xhttp(
         .await
         .map_err(io::Error::other)?;
 
-    let split_sessions: Arc<Mutex<HashMap<String, mpsc::Sender<io::Result<Bytes>>>>> =
+    let split_sessions: Arc<Mutex<HashMap<String, XhttpSplitSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
     while let Some(res) = h2_conn.accept().await {
@@ -577,17 +631,46 @@ async fn accept_xhttp(
             .to_owned();
 
         if req.method() == http::Method::GET {
+            let (ul_tx, mut ul_rx) = mpsc::channel::<io::Result<Bytes>>(128);
+            let register_res = {
+                let mut sessions = split_sessions.lock();
+                try_register_xhttp_session(
+                    &mut sessions,
+                    session_id.clone(),
+                    ul_tx.clone(),
+                    Instant::now(),
+                    MAX_XHTTP_SESSIONS,
+                    XHTTP_SESSION_IDLE_TTL,
+                )
+            };
+            if let Err(err) = register_res {
+                let status = match err {
+                    XhttpRegisterError::Duplicate => http::StatusCode::CONFLICT,
+                    XhttpRegisterError::CapacityExceeded => http::StatusCode::TOO_MANY_REQUESTS,
+                };
+                let resp = http::Response::builder()
+                    .status(status)
+                    .body(())
+                    .expect("valid response");
+                let _ = respond.send_response(resp, true);
+                continue;
+            }
             let resp = http::Response::builder()
                 .status(http::StatusCode::OK)
                 .body(())
                 .expect("valid response");
             let Ok(mut send) = respond.send_response(resp, false) else {
+                let mut sessions = split_sessions.lock();
+                if sessions
+                    .get(&session_id)
+                    .is_some_and(|s| s.ul_tx.same_channel(&ul_tx))
+                {
+                    sessions.remove(&session_id);
+                }
                 continue;
             };
-            let (ul_tx, mut ul_rx) = mpsc::channel::<io::Result<Bytes>>(128);
             let (dl_tx, mut dl_rx) = mpsc::channel::<Bytes>(128);
             let (bridge_a, bridge_b) = tokio::io::duplex(256 * 1024);
-            split_sessions.lock().insert(session_id.clone(), ul_tx);
             let handler = Arc::clone(&on_stream);
             tokio::spawn(async move {
                 handler(Box::new(bridge_a)).await;
@@ -627,10 +710,24 @@ async fn accept_xhttp(
                 let _ = send.send_data(Bytes::new(), true);
                 pump_task.abort();
                 let _ = (&mut pump_task).await;
-                sessions_ref.lock().remove(&session_id);
+                let mut sessions = sessions_ref.lock();
+                if sessions
+                    .get(&session_id)
+                    .is_some_and(|s| s.ul_tx.same_channel(&ul_tx))
+                {
+                    sessions.remove(&session_id);
+                }
             });
         } else if req.method() == http::Method::POST {
-            let ul_tx = split_sessions.lock().get(&session_id).cloned();
+            let now = Instant::now();
+            let ul_tx = {
+                let mut sessions = split_sessions.lock();
+                prune_xhttp_sessions(&mut sessions, now, XHTTP_SESSION_IDLE_TTL);
+                sessions.get_mut(&session_id).map(|s| {
+                    s.last_active = now;
+                    s.ul_tx.clone()
+                })
+            };
             let resp = http::Response::builder()
                 .status(http::StatusCode::OK)
                 .body(())
@@ -1205,6 +1302,70 @@ mod tests {
             assert_eq!(&chunk[..], b"xhttp-ok");
         })
         .await;
+    }
+
+    #[test]
+    fn xhttp_split_session_enforces_cap_overwrite_and_ttl() {
+        let mut sessions = HashMap::new();
+        let base = Instant::now();
+        let ttl = Duration::from_secs(60);
+
+        let (tx1, _rx1) = mpsc::channel(4);
+        assert_eq!(
+            try_register_xhttp_session(&mut sessions, "s1".into(), tx1, base, 2, ttl),
+            Ok(())
+        );
+
+        // Rejects overwriting an active session with the same session ID.
+        let (tx1_dup, _rx1_dup) = mpsc::channel(4);
+        assert_eq!(
+            try_register_xhttp_session(
+                &mut sessions,
+                "s1".into(),
+                tx1_dup,
+                base + Duration::from_secs(1),
+                2,
+                ttl,
+            ),
+            Err(XhttpRegisterError::Duplicate)
+        );
+
+        // Second distinct session fills the cap of 2.
+        let (tx2, _rx2) = mpsc::channel(4);
+        assert_eq!(
+            try_register_xhttp_session(&mut sessions, "s2".into(), tx2, base, 2, ttl),
+            Ok(())
+        );
+
+        // Third distinct session exceeds the cap while both are active.
+        let (tx3, _rx3) = mpsc::channel(4);
+        assert_eq!(
+            try_register_xhttp_session(
+                &mut sessions,
+                "s3".into(),
+                tx3,
+                base + Duration::from_secs(10),
+                2,
+                ttl,
+            ),
+            Err(XhttpRegisterError::CapacityExceeded)
+        );
+
+        // After idle TTL elapses, stale sessions are pruned and new registration succeeds.
+        let (tx3_retry, _rx3_retry) = mpsc::channel(4);
+        assert_eq!(
+            try_register_xhttp_session(
+                &mut sessions,
+                "s3".into(),
+                tx3_retry,
+                base + ttl + Duration::from_secs(1),
+                2,
+                ttl,
+            ),
+            Ok(())
+        );
+        assert_eq!(sessions.len(), 1);
+        assert!(sessions.contains_key("s3"));
     }
 
     #[test]

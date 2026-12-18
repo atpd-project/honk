@@ -432,9 +432,10 @@ impl AsyncWrite for FramedMuxStream {
             Poll::Ready(Err(_)) => Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
             Poll::Ready(Ok(())) => {
                 let n = buf.len().min(32 * 1024);
+                let sid = self.sid;
                 self.tx_cmd
                     .send_item(FrameTxCmd::Data {
-                        sid: self.sid,
+                        sid,
                         data: Bytes::copy_from_slice(&buf[..n]),
                     })
                     .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
@@ -453,7 +454,8 @@ impl AsyncWrite for FramedMuxStream {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {
                     self.closed = true;
-                    let _ = self.tx_cmd.send_item(FrameTxCmd::Close { sid: self.sid });
+                    let sid = self.sid;
+                    let _ = self.tx_cmd.send_item(FrameTxCmd::Close { sid });
                 }
                 Poll::Ready(Err(_)) => {
                     self.closed = true;

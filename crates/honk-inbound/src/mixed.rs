@@ -950,7 +950,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = Arc::new(UdpEchoRouter::new());
-        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
 
         // Simulate a TCP control peer on a different IP than 127.0.0.1.
         let fake_peer = SocketAddr::from(([198, 51, 100, 10], 40000));
@@ -996,7 +996,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = Arc::new(UdpEchoRouter::new());
-        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
 
         // Use IPv4-mapped IPv6 peer IP to verify dual-stack normalization.
         let mapped_peer = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 40001);
@@ -1061,7 +1061,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = Arc::new(UdpEchoRouter::new());
-        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router);
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
 
         let srv = tokio::spawn(async move {
             let (s, peer) = listener.accept().await.unwrap();

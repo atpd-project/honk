@@ -1113,7 +1113,7 @@ mod tests {
             listen: Some(listen.to_string()),
             method: Some("aes-128-gcm".into()),
             password: Some("test-pw".into()),
-            network: Some("tcp,udp".into()),
+            network: vec!["tcp".into(), "udp".into()],
             ..Default::default()
         };
 

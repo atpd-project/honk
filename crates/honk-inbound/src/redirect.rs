@@ -144,9 +144,10 @@ mod platform {
                         auth_user: None,
                         src_addr,
                     };
+                    let target = TargetAddr::Ip(orig_dst);
                     let upstream = tokio::select! {
                         _ = conn_shutdown.cancelled() => return,
-                        res = router.open_tcp(&meta, &TargetAddr::Ip(orig_dst)) => match res {
+                        res = router.open_tcp(&meta, &target) => match res {
                             Ok(u) => u,
                             Err(err) => {
                                 debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP dial failed");

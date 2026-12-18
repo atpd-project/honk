@@ -12,7 +12,6 @@ use super::AsyncReadWrite;
 
 #[cfg(any(feature = "rprx", all(test, feature = "flow-observation")))]
 pub(crate) use honk_transport::stream::write_request;
-pub(crate) use honk_transport::{PrependStream, read_http1_head};
 pub(crate) use inner::TransportPreparation;
 #[cfg(feature = "rprx")]
 pub(super) use inner::WsPeerEnd;
@@ -40,7 +39,7 @@ impl inner::xhttp::XhttpHost for crate::runtime::NodeRuntime {
     }
 
     #[cfg(feature = "owned-tasks")]
-    fn task_owner(&self) -> Option<Arc<crate::tasks::TaskOwner>> {
+    fn task_owner(&self) -> Option<Arc<honk_transport::tasks::TaskOwner>> {
         crate::runtime::NodeRuntime::task_owner_arc(self)
     }
 

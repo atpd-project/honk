@@ -168,9 +168,18 @@ impl Drop for Peer {
     }
 }
 
-impl XhttpRuntime {
-    pub(super) async fn open(
-        self: &Arc<Self>,
+pub(super) trait XhttpRuntimeTestExt {
+    async fn open(
+        &self,
+        runtime: &Arc<NodeRuntime>,
+        tcp: Option<TcpStream>,
+        timeout: Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>>;
+}
+
+impl XhttpRuntimeTestExt for Arc<XhttpRuntime> {
+    async fn open(
+        &self,
         runtime: &Arc<NodeRuntime>,
         tcp: Option<TcpStream>,
         timeout: Duration,

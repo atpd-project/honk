@@ -9,6 +9,7 @@ use crate::session::{ManagedSession, SessionState};
 use bytes::Bytes;
 use honk_config::node::{Node, XhttpMode, XhttpRange};
 use honk_config::node::{OutboundConfig, XhttpOptions};
+use honk_transport::v2ray_transport::xhttp::{MAX_PIPELINE, MAX_REQUESTS, RECEIVE_WINDOW};
 use std::{
     future::{Future, poll_fn},
     io,

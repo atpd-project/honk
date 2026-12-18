@@ -37,7 +37,7 @@ impl ResponseReader {
             eof: false,
         }
     }
-    pub(super) fn poll_headers(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_headers(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Some(error) = &self.error {
             return Poll::Ready(Err(clone_error(error)));
         }

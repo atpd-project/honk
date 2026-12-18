@@ -739,7 +739,7 @@ async fn finish_ws_upgrade<S: WsCarrier>(
 /// Upgrade an already-connected (optionally TLS-wrapped) stream to
 /// WebSocket, then bridge through a duplex so the caller gets a
 /// plain `AsyncRead + AsyncWrite` handle.
-async fn wrap_ws<S: WsCarrier>(
+pub async fn wrap_ws<S: WsCarrier>(
     node: &Node,
     stream: S,
     retain_carrier_failure: bool,
@@ -770,7 +770,7 @@ async fn wrap_ws<S: WsCarrier>(
 
 /// Upgrade an already-connected stream via V2Ray/sing-box HTTPUpgrade (`101`),
 /// then pass the raw TCP/TLS byte stream directly to the inner protocol.
-async fn wrap_httpupgrade(
+pub async fn wrap_httpupgrade(
     node: &Node,
     mut stream: Box<dyn AsyncReadWrite>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
@@ -841,7 +841,7 @@ async fn wrap_httpupgrade(
 }
 
 /// Upgrade an already-connected TCP/TLS stream via V2Ray HTTP/1.1 or HTTP/2 stream transport.
-async fn wrap_http(
+pub async fn wrap_http(
     node: &Node,
     mut stream: Box<dyn AsyncReadWrite>,
     alpn: Option<&[u8]>,

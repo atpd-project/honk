@@ -8,10 +8,6 @@ use async_trait::async_trait;
 use honk_config::node::Node;
 use tokio::net::TcpStream;
 
-pub(super) use honk_proto_http::{
-    AbortOnDrop, H2ConnectStream, H2FlushDriverGuard, H2FlushTrackIo,
-};
-
 use super::{AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions};
 
 /// HTTP/HTTPS CONNECT proxy handler supporting HTTP/1.1, HTTP/2, and HTTP/3.

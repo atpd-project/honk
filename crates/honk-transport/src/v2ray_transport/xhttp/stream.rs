@@ -14,18 +14,18 @@ use tokio::{
     sync::Notify,
 };
 
-pub(super) struct WriteState {
-    pub(super) bytes: BytesMut,
-    pub(super) accepted: u64,
-    pub(super) flushed: u64,
-    pub(super) shutdown: bool,
-    pub(super) finished: bool,
-    pub(super) error: Option<Arc<io::Error>>,
+pub struct WriteState {
+    pub bytes: BytesMut,
+    pub accepted: u64,
+    pub flushed: u64,
+    pub shutdown: bool,
+    pub finished: bool,
+    pub error: Option<Arc<io::Error>>,
 }
 pub struct Flow {
-    pub(super) state: Mutex<WriteState>,
+    pub state: Mutex<WriteState>,
     pub(super) changed: Notify,
-    pub(super) write: AtomicWaker,
+    pub write: AtomicWaker,
     pub(super) read: AtomicWaker,
     pub(super) limit: usize,
 }
@@ -52,7 +52,7 @@ impl Flow {
             limit,
         })
     }
-    pub(super) fn fail(&self, error: io::Error) {
+    pub fn fail(&self, error: io::Error) {
         self.state
             .lock()
             .error

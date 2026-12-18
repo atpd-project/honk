@@ -30,7 +30,7 @@ pub use admission::PinnedServers;
 #[cfg(test)]
 pub(crate) use admission::admit_physical_dial;
 pub use admission::{CapturedDialAdmission, DialPermit, DialScope, capture_dial_admission};
-pub(crate) use admission::{admit_replacement_dial, capture_dial_scope, start_scoped_dial};
+pub(crate) use admission::{capture_dial_scope, start_scoped_dial};
 #[cfg(any(feature = "rprx", test))]
 pub use vless::VlessRuntime;
 

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use super::ErrorRetainer;
 
 const MAX_CARRIERS: usize = 2;
-const MAX_REQUESTS: usize = 128;
-const MAX_PIPELINE: usize = 8;
+pub const MAX_REQUESTS: usize = 128;
+pub const MAX_PIPELINE: usize = 8;
 const STREAM_WRITE: usize = 16 * 1024;
-const RECEIVE_WINDOW: u32 = 256 * 1024;
+pub const RECEIVE_WINDOW: u32 = 256 * 1024;
 const CONNECTION_WINDOW: u32 = 4 * 1024 * 1024;
 
 /// Host runtime hooks required by [`XhttpRuntime`] to scope tasks, track

@@ -284,7 +284,7 @@ impl XhttpSession {
         self.max_total_requests
             .is_none_or(|cap| self.total_requests.load(Ordering::Acquire) < cap)
     }
-    pub(super) fn admits_more(&self) -> bool {
+    pub fn admits_more(&self) -> bool {
         self.state() == SessionState::Active && self.has_capacity() && self.has_total_budget()
     }
     // A reservation already counts toward active_streams: equality is legal here,

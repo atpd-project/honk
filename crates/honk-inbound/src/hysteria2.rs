@@ -550,6 +550,113 @@ fn guess_content_type(path: &Path) -> &'static str {
     }
 }
 
+fn is_valid_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_valid_http_header_value(s: &str) -> bool {
+    s.bytes().all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+}
+
+fn is_valid_http_vchar_nonempty(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn build_masquerade_proxy_request(
+    host_header: &str,
+    rewrite_host: bool,
+    method: &str,
+    req_path: &str,
+    authority: Option<&str>,
+    req_headers: &[(String, String)],
+) -> std::io::Result<String> {
+    if !is_valid_http_vchar_nonempty(req_path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade request path",
+        ));
+    }
+    if let Some(auth) = authority
+        && !is_valid_http_vchar_nonempty(auth)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade request authority",
+        ));
+    }
+    let effective_host = if rewrite_host {
+        host_header
+    } else {
+        authority.unwrap_or(host_header)
+    };
+    if !is_valid_http_vchar_nonempty(effective_host) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid masquerade host header",
+        ));
+    }
+    let clean_path = if req_path.starts_with('/') {
+        req_path
+    } else {
+        "/"
+    };
+    let safe_method = match method {
+        "GET" | "HEAD" | "POST" | "OPTIONS" => method,
+        _ => "GET",
+    };
+
+    let mut wire_req = format!("{safe_method} {clean_path} HTTP/1.1\r\nHost: {effective_host}\r\n");
+    for (k, v) in req_headers {
+        if k.starts_with(':') {
+            continue;
+        }
+        if !is_valid_http_token(k) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid masquerade header name",
+            ));
+        }
+        if !is_valid_http_header_value(v) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid masquerade header value",
+            ));
+        }
+        let kl = k.to_ascii_lowercase();
+        if kl.starts_with("hysteria-")
+            || matches!(
+                kl.as_str(),
+                "host" | "connection" | "transfer-encoding" | "content-length" | "accept-encoding"
+            )
+        {
+            continue;
+        }
+        wire_req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    wire_req.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    Ok(wire_req)
+}
+
 async fn fetch_masquerade_proxy(
     base_url: &str,
     rewrite_host: bool,
@@ -576,37 +683,14 @@ async fn fetch_masquerade_proxy(
     } else {
         host.to_owned()
     };
-    let effective_host = if rewrite_host {
-        host_header.as_str()
-    } else {
-        authority.unwrap_or(host_header.as_str())
-    };
-    let clean_path = if req_path.starts_with('/') {
-        req_path
-    } else {
-        "/"
-    };
-    let safe_method = match method {
-        "GET" | "HEAD" | "POST" | "OPTIONS" => method,
-        _ => "GET",
-    };
-
-    let mut wire_req = format!("{safe_method} {clean_path} HTTP/1.1\r\nHost: {effective_host}\r\n");
-    for (k, v) in req_headers {
-        let kl = k.to_ascii_lowercase();
-        if kl.starts_with(':')
-            || matches!(
-                kl.as_str(),
-                "host" | "connection" | "transfer-encoding" | "content-length" | "accept-encoding"
-            )
-        {
-            continue;
-        }
-        if !v.contains(['\r', '\n']) {
-            wire_req.push_str(&format!("{k}: {v}\r\n"));
-        }
-    }
-    wire_req.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    let wire_req = build_masquerade_proxy_request(
+        &host_header,
+        rewrite_host,
+        method,
+        req_path,
+        authority,
+        req_headers,
+    )?;
 
     let tcp = TcpStream::connect((host, port)).await?;
     let _ = tcp.set_nodelay(true);
@@ -1000,5 +1084,124 @@ mod tests {
             }
         }
         assert_eq!(assembled.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn masquerade_proxy_strips_hysteria_headers_and_preserves_legit() {
+        let headers = vec![
+            (":method".to_owned(), "POST".to_owned()),
+            (":path".to_owned(), "/auth".to_owned()),
+            ("Hysteria-Auth".to_owned(), "secret-password".to_owned()),
+            ("hysteria-cc-rx".to_owned(), "12500000".to_owned()),
+            ("HYSTERIA-PADDING".to_owned(), "abcdef".to_owned()),
+            ("user-agent".to_owned(), "Mozilla/5.0".to_owned()),
+            ("accept".to_owned(), "text/html".to_owned()),
+        ];
+        let req = build_masquerade_proxy_request(
+            "upstream.example",
+            false,
+            "POST",
+            "/auth",
+            Some("front.example"),
+            &headers,
+        )
+        .expect("valid masquerade request");
+
+        let lowered = req.to_ascii_lowercase();
+        assert!(!lowered.contains("hysteria-auth"));
+        assert!(!lowered.contains("secret-password"));
+        assert!(!lowered.contains("hysteria-cc-rx"));
+        assert!(!lowered.contains("hysteria-padding"));
+        assert!(req.starts_with("POST /auth HTTP/1.1\r\nHost: front.example\r\n"));
+        assert!(req.contains("user-agent: Mozilla/5.0\r\n"));
+        assert!(req.contains("accept: text/html\r\n"));
+    }
+
+    #[test]
+    fn masquerade_proxy_rejects_crlf_and_nul_injection() {
+        // Malformed path (CR, LF, NUL, space)
+        for bad_path in [
+            "/ok\r\nX-Injected: 1",
+            "/ok\nX-Injected: 1",
+            "/ok\0evil",
+            "/ok HTTP/1.1",
+            "",
+        ] {
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    bad_path,
+                    Some("front.example"),
+                    &[],
+                )
+                .is_err(),
+                "expected path {bad_path:?} to be rejected"
+            );
+        }
+
+        // Malformed authority (CR, LF, NUL, space)
+        for bad_auth in [
+            "front.example\r\nX-Injected: 1",
+            "front.example\nX-Injected: 1",
+            "front.example\0evil",
+            "front.example evil",
+            "",
+        ] {
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    false,
+                    "GET",
+                    "/",
+                    Some(bad_auth),
+                    &[],
+                )
+                .is_err(),
+                "expected authority {bad_auth:?} to be rejected"
+            );
+        }
+
+        // Malformed header name (CRLF, NUL, space, colon, empty)
+        for bad_name in [
+            "x-bad\r\nname",
+            "x-bad\nname",
+            "x-bad\0name",
+            "x-bad name",
+            "x-bad:name",
+            "",
+        ] {
+            let headers = vec![(bad_name.to_owned(), "val".to_owned())];
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    "/",
+                    Some("front.example"),
+                    &headers,
+                )
+                .is_err(),
+                "expected header name {bad_name:?} to be rejected"
+            );
+        }
+
+        // Malformed header value (CR, LF, NUL)
+        for bad_val in ["ok\r\nX-Evil: 1", "ok\nX-Evil: 1", "ok\0evil"] {
+            let headers = vec![("user-agent".to_owned(), bad_val.to_owned())];
+            assert!(
+                build_masquerade_proxy_request(
+                    "upstream.example",
+                    true,
+                    "GET",
+                    "/",
+                    Some("front.example"),
+                    &headers,
+                )
+                .is_err(),
+                "expected header value {bad_val:?} to be rejected"
+            );
+        }
     }
 }

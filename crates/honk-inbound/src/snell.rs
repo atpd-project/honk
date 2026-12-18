@@ -177,15 +177,26 @@ pub async fn spawn(
     }))
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn resolve_snell_user(users: &[InboundUser], presented: &[u8]) -> io::Result<Option<String>> {
     let text = std::str::from_utf8(presented)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid snell client_id UTF-8"))?;
     if users.is_empty() {
-        return Ok((!text.is_empty()).then(|| text.to_owned()));
+        return Ok(None);
     }
     users
         .iter()
-        .find(|u| u.credential == text || u.name == text)
+        .find(|u| constant_time_eq(u.credential.as_bytes(), text.as_bytes()))
         .map(|u| Some(u.name.clone()))
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "unknown snell userkey"))
 }
@@ -779,5 +790,25 @@ mod tests {
 
         qp_task.abort();
         echo_handle.abort();
+    }
+
+    #[test]
+    fn resolve_snell_user_matches_credential_only_and_rejects_unauthenticated_identity() {
+        let users = vec![InboundUser {
+            name: "alice".into(),
+            credential: "secret-alice-key".into(),
+            flow: None,
+        }];
+
+        assert_eq!(
+            resolve_snell_user(&users, b"secret-alice-key").unwrap(),
+            Some("alice".to_owned())
+        );
+
+        let err = resolve_snell_user(&users, b"alice").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        assert_eq!(resolve_snell_user(&[], b"").unwrap(), None);
+        assert_eq!(resolve_snell_user(&[], b"spoofed-user").unwrap(), None);
     }
 }

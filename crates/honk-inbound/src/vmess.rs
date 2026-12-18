@@ -184,7 +184,7 @@ enum BodyCipher {
     Encrypted {
         ctx: AeadCtx,
         iv: [u8; 16],
-        count: u16,
+        next: Option<u16>,
     },
     None,
 }
@@ -198,7 +198,7 @@ impl BodyCipher {
                 Ok(Self::Encrypted {
                     ctx,
                     iv: *iv,
-                    count: 0,
+                    next: Some(0),
                 })
             }
             SEC_CHACHA20_POLY1305 => {
@@ -210,7 +210,7 @@ impl BodyCipher {
                 Ok(Self::Encrypted {
                     ctx,
                     iv: *iv,
-                    count: 0,
+                    next: Some(0),
                 })
             }
             SEC_NONE => Ok(Self::None),
@@ -231,17 +231,23 @@ impl BodyCipher {
     fn decrypt_in_place(&mut self, buf: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::None => Ok(()),
-            Self::Encrypted { ctx, iv, count } => {
+            Self::Encrypted { ctx, iv, next } => {
                 if buf.len() < GCM_TAG_LEN {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "VMess chunk shorter than AEAD tag",
                     ));
                 }
+                let count = next.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "VMess AEAD chunk counter exhausted",
+                    )
+                })?;
+                *next = count.checked_add(1);
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
-                *count = count.wrapping_add(1);
                 let payload_len = buf.len() - GCM_TAG_LEN;
                 let (body, tag) = buf.split_at_mut(payload_len);
                 ctx.open_in_place(&nonce, body, tag, b"").map_err(|_| {
@@ -259,11 +265,13 @@ impl BodyCipher {
                 out.extend_from_slice(plain);
                 Ok(())
             }
-            Self::Encrypted { ctx, iv, count } => {
+            Self::Encrypted { ctx, iv, next } => {
+                let count =
+                    next.ok_or_else(|| io::Error::other("VMess AEAD chunk counter exhausted"))?;
+                *next = count.checked_add(1);
                 let mut nonce = [0u8; 12];
                 nonce[..2].copy_from_slice(&count.to_be_bytes());
                 nonce[2..12].copy_from_slice(&iv[2..12]);
-                *count = count.wrapping_add(1);
                 let start = out.len();
                 out.extend_from_slice(plain);
                 let mut tag = [0u8; GCM_TAG_LEN];
@@ -650,10 +658,12 @@ where
                     let n = out_r.read(&mut plain_buf).await?;
                     if n == 0 {
                         wire_buf.clear();
-                        let _ =
-                            encode_chunk_into(&mut resp_cipher, &mut resp_mask, &[], &mut wire_buf);
-                        let _ = client_w.write_all(&wire_buf).await;
-                        let _ = client_w.flush().await;
+                        if encode_chunk_into(&mut resp_cipher, &mut resp_mask, &[], &mut wire_buf)
+                            .is_ok()
+                        {
+                            let _ = client_w.write_all(&wire_buf).await;
+                            let _ = client_w.flush().await;
+                        }
                         let _ = client_w.shutdown().await;
                         return Ok::<_, io::Error>(());
                     }
@@ -885,6 +895,49 @@ mod tests {
 
             drop(client);
             srv_task.await.unwrap().unwrap();
+        }
+    }
+
+    #[test]
+    fn body_cipher_exhausts_after_u16_max_without_wrapping() {
+        let key = [0x33u8; 16];
+        let iv = [0x44u8; 16];
+        for security in [SEC_AES_128_GCM, SEC_CHACHA20_POLY1305] {
+            let mut enc = BodyCipher::new(security, &key, &iv).unwrap();
+            let mut dec = BodyCipher::new(security, &key, &iv).unwrap();
+            if let BodyCipher::Encrypted { next, .. } = &mut enc {
+                *next = Some(u16::MAX);
+            }
+            if let BodyCipher::Encrypted { next, .. } = &mut dec {
+                *next = Some(u16::MAX);
+            }
+
+            // Chunk 65535 (u16::MAX) must succeed on both seal and decrypt.
+            let mut sealed = Vec::new();
+            enc.seal_into(b"last-valid-chunk", &mut sealed).unwrap();
+            dec.decrypt_in_place(&mut sealed).unwrap();
+            assert_eq!(sealed, b"last-valid-chunk");
+
+            // Chunk 65536 must fail instead of wrapping counter to 0.
+            let mut extra = Vec::new();
+            let seal_err = enc.seal_into(b"overflow", &mut extra).unwrap_err();
+            assert!(
+                seal_err.to_string().contains("exhausted"),
+                "unexpected seal error: {seal_err}"
+            );
+
+            // Even a chunk encrypted with counter 0 must be rejected rather than decrypted.
+            let mut fresh_enc = BodyCipher::new(security, &key, &iv).unwrap();
+            let mut wrapped_zero = Vec::new();
+            fresh_enc
+                .seal_into(b"wrapped-zero", &mut wrapped_zero)
+                .unwrap();
+            let dec_err = dec.decrypt_in_place(&mut wrapped_zero).unwrap_err();
+            assert_eq!(dec_err.kind(), io::ErrorKind::InvalidData);
+            assert!(
+                dec_err.to_string().contains("exhausted"),
+                "unexpected decrypt error: {dec_err}"
+            );
         }
     }
 }

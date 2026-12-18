@@ -309,7 +309,11 @@ impl LiveWgTunnel {
             tx,
             reserved: cfg.reserved,
         });
-        let netstack = ShardedNetstack::new(mtu, WG_NETSTACK_SHARDS, Arc::clone(&sink));
+        let netstack = ShardedNetstack::new(
+            mtu,
+            WG_NETSTACK_SHARDS,
+            Arc::clone(&sink) as Arc<dyn L3PacketSink>,
+        );
         let shutdown_notify = Arc::new(Notify::new());
         let (ready_tx, mut ready_rx) = watch::channel(false);
 

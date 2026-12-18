@@ -1,15 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-/// A proxy's explicit failure to open the requested target, not its carrier.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct TargetFailure(#[source] pub anyhow::Error);
-
-/// A failure of the shared proxy carrier or its protocol, not one target.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct NodeFailure(#[source] pub anyhow::Error);
+pub use honk_transport::error::{NodeFailure, TargetFailure, send_size_refusal};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.
@@ -391,24 +383,9 @@ pub fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
 }
 
 #[cfg(unix)]
-const EMSGSIZE_OS_CODE: i32 = libc::EMSGSIZE;
-#[cfg(windows)]
-const EMSGSIZE_OS_CODE: i32 = 10040; // WSAEMSGSIZE
-
-#[cfg(unix)]
 const ENOBUFS_OS_CODE: i32 = libc::ENOBUFS;
 #[cfg(windows)]
 const ENOBUFS_OS_CODE: i32 = 10055; // WSAENOBUFS
-
-/// A datagram the native UDP send refuses as too large is a local size refusal
-/// that must not end a shared association or demote the node.
-pub(crate) fn send_size_refusal(error: std::io::Error) -> std::io::Error {
-    if error.raw_os_error() == Some(EMSGSIZE_OS_CODE) {
-        PacketRejection::InvalidSize.into()
-    } else {
-        error
-    }
-}
 
 /// Coarse classification for packet-send failures shared with the control plane.
 ///

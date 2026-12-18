@@ -1,7 +1,11 @@
+#![cfg_attr(test, allow(clippy::clone_on_ref_ptr, clippy::redundant_clone))]
 //! ShadowTLS v3 client handshake and authenticated stream wrapper.
 
 mod hmac;
 mod stream;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;
@@ -15,9 +19,10 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use foreign_types::ForeignTypeRef as _;
+use honk_adapter::{AsyncReadWrite, TunnelUnsupported};
 use honk_config::node::{Node, TlsOptions};
+use honk_transport::ProxyStream;
 use parking_lot::Mutex;
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
@@ -26,11 +31,7 @@ use tokio::net::TcpStream;
 use tracing::debug;
 
 use self::hmac::ShadowTlsHmac;
-pub(crate) use self::stream::ShadowTlsStream;
-use super::{
-    AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions,
-    TunnelUnsupported,
-};
+pub use self::stream::ShadowTlsStream;
 
 const TLS_HEADER_LEN: usize = 5;
 const TLS_CONTENT_CHANGE_CIPHER_SPEC: u8 = 0x14;
@@ -51,45 +52,94 @@ const RETRY_REQUEST_RANDOM_BYTES: [u8; 32] = [
     0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
 ];
 
-/// ShadowTLS v3 standalone/chainable outbound handler.
-#[derive(Default)]
-pub struct ShadowTlsHandler;
-
-impl ShadowTlsHandler {
-    pub fn new() -> Self {
-        Self
+/// Run the ShadowTLS v3 handshake over an already-established `carrier`.
+pub async fn dial_carrier(
+    node: &Node,
+    carrier: Box<dyn AsyncReadWrite>,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+    allow_ech_discovery: bool,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
+) -> anyhow::Result<ProxyStream> {
+    let config = node
+        .shadow_tls()
+        .ok_or_else(|| anyhow::anyhow!("expected ShadowTls outbound config"))?;
+    node.validate_protocol()?;
+    let connector = honk_transport::tls::build_connector(node)?;
+    let server_name = node.tls_server_name();
+    if !allow_ech_discovery && connector.discovers_ech(&server_name) {
+        return Err(TunnelUnsupported("tls ech discovery").into());
     }
+    let password = config.password.as_deref().unwrap_or("");
+    let stream = tokio::time::timeout(
+        connect_timeout,
+        connect_shadow_tls_stream(carrier, &connector, &server_name, password, retain_error),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ShadowTLS handshake timeout"))??;
+    Ok(ProxyStream {
+        stream,
+        target_addr: target,
+        target_domain: target_domain.map(str::to_owned),
+    })
+}
 
-    async fn dial_carrier(
-        node: &Node,
-        carrier: Box<dyn AsyncReadWrite>,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        connect_timeout: Duration,
-        allow_ech_discovery: bool,
-    ) -> anyhow::Result<ProxyStream> {
-        let config = node
-            .shadow_tls()
-            .ok_or_else(|| anyhow::anyhow!("expected ShadowTls outbound config"))?;
-        node.validate_protocol()?;
-        let connector = crate::tls::build_connector(node)?;
-        let server_name = node.tls_server_name();
-        if !allow_ech_discovery && connector.discovers_ech(&server_name) {
-            return Err(TunnelUnsupported("tls ech discovery").into());
-        }
-        let password = config.password.as_deref().unwrap_or("");
-        let stream = tokio::time::timeout(
-            connect_timeout,
-            connect_shadow_tls_stream(carrier, &connector, &server_name, password),
-        )
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ShadowTLS handshake timeout"))??;
-        Ok(ProxyStream {
-            stream,
-            target_addr: target,
-            target_domain: target_domain.map(str::to_owned),
-        })
-    }
+/// Dial a ShadowTLS v3 node over a fresh TCP connection.
+pub async fn dial_tcp(
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
+) -> anyhow::Result<ProxyStream> {
+    node.validate_protocol()?;
+    let addr = format!("{}:{}", node.host(), node.port);
+    debug!(
+        "ShadowTLS: connecting to {} (SNI {})",
+        addr,
+        node.tls_server_name()
+    );
+    let tcp = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout)
+        .connect_proxy_tcp(&addr)
+        .await?;
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+    dial_carrier(
+        node,
+        Box::new(tcp),
+        target,
+        target_domain,
+        connect_timeout,
+        true,
+        retain_error,
+    )
+    .await
+}
+
+/// Dial a ShadowTLS v3 node over a pre-connected TCP stream.
+pub async fn dial_with_tcp(
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    server: TcpStream,
+    connect_timeout: Duration,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
+) -> anyhow::Result<ProxyStream> {
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+    dial_carrier(
+        node,
+        Box::new(server),
+        target,
+        target_domain,
+        connect_timeout,
+        true,
+        retain_error,
+    )
+    .await
 }
 
 struct ShadowTlsClientHelloState {
@@ -534,11 +584,12 @@ impl AsyncWrite for ShadowTlsHandshakeBridge {
     }
 }
 
-async fn connect_shadow_tls_stream(
+pub async fn connect_shadow_tls_stream(
     carrier: Box<dyn AsyncReadWrite>,
-    connector: &crate::tls::TlsConnector,
+    connector: &honk_transport::tls::TlsConnector,
     server_name: &str,
     password: &str,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     anyhow::ensure!(
         !password.is_empty(),
@@ -581,10 +632,7 @@ async fn connect_shadow_tls_stream(
     let tls_stream = match tokio_boring::connect(cfg, server_name, bridge).await {
         Ok(stream) => stream,
         Err(e) => {
-            if let Some(cause) = e
-                .as_io_error()
-                .and_then(crate::proxy::retain_typed_io_error)
-            {
+            if let Some(cause) = e.as_io_error().and_then(retain_error) {
                 return Err(anyhow::Error::new(cause)
                     .context(format!("ShadowTLS handshake with {server_name} failed")));
             }
@@ -632,12 +680,13 @@ async fn connect_shadow_tls_stream(
 }
 
 /// Wraps a Shadowsocks transport stream with ShadowTLS v3 (`plugin: shadow-tls`).
-pub(crate) async fn wrap_shadow_tls_plugin(
+pub async fn wrap_shadow_tls_plugin(
     node_name: &str,
     carrier: Box<dyn AsyncReadWrite>,
     host: &str,
     password: &str,
     connect_timeout: Duration,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let tls_opts = TlsOptions {
         enabled: true,
@@ -651,102 +700,27 @@ pub(crate) async fn wrap_shadow_tls_plugin(
         host,
         password,
         connect_timeout,
+        retain_error,
     )
     .await
 }
 
-async fn wrap_shadow_tls_plugin_with_tls(
+pub async fn wrap_shadow_tls_plugin_with_tls(
     node_name: &str,
     carrier: Box<dyn AsyncReadWrite>,
     tls_opts: &TlsOptions,
     host: &str,
     password: &str,
     connect_timeout: Duration,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    let connector =
-        crate::tls::build_connector_from_tls(node_name, tls_opts, None, false, false, true)?;
+    let connector = honk_transport::tls::build_connector_from_tls(
+        node_name, tls_opts, None, false, false, true,
+    )?;
     tokio::time::timeout(
         connect_timeout,
-        connect_shadow_tls_stream(carrier, &connector, host, password),
+        connect_shadow_tls_stream(carrier, &connector, host, password, retain_error),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ShadowTLS handshake timeout"))?
 }
-
-#[async_trait]
-impl TcpOutbound for ShadowTlsHandler {
-    async fn dial(
-        &self,
-        node: &Node,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        connect_timeout: Duration,
-    ) -> anyhow::Result<ProxyStream> {
-        node.validate_protocol()?;
-        let addr = format!("{}:{}", node.host(), node.port);
-        debug!(
-            "ShadowTLS: connecting to {} (SNI {})",
-            addr,
-            node.tls_server_name()
-        );
-        let tcp = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
-            .connect_proxy_tcp(&addr)
-            .await?;
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        Self::dial_carrier(
-            node,
-            Box::new(tcp),
-            target,
-            target_domain,
-            connect_timeout,
-            true,
-        )
-        .await
-    }
-
-    async fn dial_with_tcp(
-        &self,
-        node: &Node,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        server: TcpStream,
-        connect_timeout: Duration,
-    ) -> anyhow::Result<ProxyStream> {
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        Self::dial_carrier(
-            node,
-            Box::new(server),
-            target,
-            target_domain,
-            connect_timeout,
-            true,
-        )
-        .await
-    }
-
-    async fn dial_over(
-        &self,
-        runtime: Arc<crate::runtime::NodeRuntime>,
-        carrier: Box<dyn AsyncReadWrite>,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        options: TunnelDialOptions,
-    ) -> anyhow::Result<ProxyStream> {
-        Self::dial_carrier(
-            runtime.node.as_ref(),
-            carrier,
-            target,
-            target_domain,
-            options.connect_timeout,
-            false,
-        )
-        .await
-    }
-}
-
-#[async_trait]
-impl ProbeableOutbound for ShadowTlsHandler {}

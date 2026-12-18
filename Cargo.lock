@@ -2341,7 +2341,11 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
+ "honk-proto-direct",
+ "honk-proto-http",
  "honk-proto-masque",
+ "honk-proto-shadowtls",
+ "honk-proto-socks",
  "honk-proto-tailscale",
  "honk-proto-wireguard",
  "honk-transport",
@@ -2391,6 +2395,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-proto-direct"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "honk-adapter",
+ "honk-config",
+ "honk-ebpf-common",
+ "honk-transport",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rcgen",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "honk-proto-masque"
 version = "0.1.0"
 dependencies = [
@@ -2414,6 +2451,42 @@ dependencies = [
  "tokio",
  "tokio-boring",
  "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-shadowtls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "boring",
+ "boring-sys",
+ "foreign-types",
+ "hmac 0.13.0",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "rcgen",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-boring",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-socks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "tokio",
  "tracing",
 ]
 

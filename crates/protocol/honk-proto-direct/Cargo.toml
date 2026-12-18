@@ -1,0 +1,18 @@
+[package]
+name = "honk-proto-direct"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-ebpf-common.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

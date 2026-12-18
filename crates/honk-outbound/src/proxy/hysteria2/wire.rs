@@ -6,7 +6,7 @@ use bytes::Bytes;
 use crate::proxy::addr::dialed_domain_peer;
 
 pub use honk_transport::h3_wire::varint::{
-    MAX_FIELD_SECTION, random_padding, read_varint_stream, skip_bytes, varint_len, write_varint,
+    random_padding, read_varint_stream, skip_bytes, varint_len, write_varint,
 };
 
 /// Auth request target: `POST https://hysteria/auth` (`protocol/http.go:8-10`).

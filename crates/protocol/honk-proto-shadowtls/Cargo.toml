@@ -1,0 +1,36 @@
+[package]
+name = "honk-proto-shadowtls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+boring.workspace = true
+boring-sys.workspace = true
+foreign-types.workspace = true
+hmac.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+rcgen = { workspace = true, optional = true }
+sha1.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-boring.workspace = true
+tokio-rustls = { workspace = true, optional = true }
+tracing.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio-rustls.workspace = true
+
+[features]
+test-util = ["dep:rcgen", "dep:tokio-rustls"]
+
+[lints]
+workspace = true

@@ -5,16 +5,13 @@ use honk_config::node::Node;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::debug;
 
 use super::{
     PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, TcpOutbound,
     UdpSocketTransport,
 };
 
-pub use honk_adapter::DirectMark;
-
-const _: () = assert!(DirectMark::CLASSIFIED_MARK == honk_ebpf_common::CLASSIFIED_MARK);
+pub use honk_proto_direct::DirectMark;
 
 #[derive(Default)]
 pub struct DirectHandler;
@@ -31,35 +28,8 @@ impl DirectHandler {
         mark: Option<DirectMark>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
-            &Node::default(),
-            Some(mark),
-            connect_timeout,
-        );
-        Self::dial_with_dialer(target, &dialer).await
-    }
-
-    async fn dial_with_dialer(
-        target: SocketAddr,
-        dialer: &crate::dialer::OutboundDialer,
-    ) -> anyhow::Result<ProxyStream> {
-        use crate::dialer::Dialer as _;
-        debug!("Direct dial to {}", target);
-        let stream = crate::runtime::admit_physical_dial(dialer.dial_tcp_addr(target)).await?;
-        {
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TransportReady,
-            );
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TargetConfirmed,
-            );
-        }
-        Ok(ProxyStream {
-            stream: Box::new(stream),
-            target_addr: target,
-            target_domain: None,
-        })
+        honk_proto_direct::dial_direct_tcp_marked(&Node::default(), target, mark, connect_timeout)
+            .await
     }
 
     /// Create an unpooled direct UDP flow with its mark set before the first send.
@@ -67,34 +37,7 @@ impl DirectHandler {
         target: SocketAddr,
         mark: Option<DirectMark>,
     ) -> anyhow::Result<Arc<UdpSocketTransport>> {
-        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
-            &Node::default(),
-            Some(mark),
-            Duration::from_secs(5),
-        );
-        Self::dial_udp_with_dialer(target, &dialer)
-    }
-
-    fn dial_udp_with_dialer(
-        target: SocketAddr,
-        dialer: &crate::dialer::OutboundDialer,
-    ) -> anyhow::Result<Arc<UdpSocketTransport>> {
-        use crate::dialer::Dialer as _;
-        debug!("Direct UDP to {}", target);
-        let bind_addr = SocketAddr::new(
-            if target.is_ipv4() {
-                std::net::Ipv4Addr::UNSPECIFIED.into()
-            } else {
-                std::net::Ipv6Addr::UNSPECIFIED.into()
-            },
-            0,
-        );
-        let socket = dialer.bind_udp(bind_addr)?;
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        Ok(Arc::new(UdpSocketTransport::new(Arc::new(socket), target)))
+        honk_proto_direct::dial_direct_udp_marked(target, mark)
     }
 }
 
@@ -107,8 +50,7 @@ impl TcpOutbound for DirectHandler {
         _target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
-        Self::dial_with_dialer(target, &dialer).await
+        honk_proto_direct::dial_direct_tcp_node(node, target, connect_timeout).await
     }
 
     async fn dial_runtime_marked(
@@ -119,12 +61,13 @@ impl TcpOutbound for DirectHandler {
         connect_timeout: Duration,
         mark: DirectMark,
     ) -> anyhow::Result<ProxyStream> {
-        let dialer = crate::dialer::OutboundDialer::from_node_with_mark(
+        honk_proto_direct::dial_direct_tcp_marked(
             &runtime.node,
-            Some(mark.socket_mark()),
+            target,
+            Some(mark),
             connect_timeout,
-        );
-        Self::dial_with_dialer(target, &dialer).await
+        )
+        .await
     }
 }
 
@@ -137,8 +80,11 @@ impl PacketOutbound for DirectHandler {
         _target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
-        Ok(Self::dial_udp_with_dialer(target, &dialer)?)
+        Ok(honk_proto_direct::dial_direct_udp_node(
+            node,
+            target,
+            connect_timeout,
+        )?)
     }
 
     async fn dial_udp_transport_runtime_marked(

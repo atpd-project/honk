@@ -2,10 +2,12 @@
 
 //! Transport, dialer, TLS, REALITY, and core QUIC building blocks.
 
+pub mod addr;
 pub mod address_race;
 pub mod admission;
 pub mod bootstrap;
 pub mod dialer;
+pub mod error;
 pub mod flow_observation;
 pub mod h3_wire;
 pub mod obfs;

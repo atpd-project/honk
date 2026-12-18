@@ -7,7 +7,7 @@ use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::hmac::ShadowTlsHmac;
-use crate::proxy::AsyncReadWrite;
+use honk_adapter::AsyncReadWrite;
 
 const TLS_HEADER_LEN: usize = 5;
 const TLS_FRAME_MAX_LEN: usize = TLS_HEADER_LEN + 65535;
@@ -27,7 +27,7 @@ enum DeframeState {
 }
 
 #[derive(Debug)]
-pub(crate) struct ShadowTlsStream {
+pub struct ShadowTlsStream {
     stream: Box<dyn AsyncReadWrite>,
     read_hmac: ShadowTlsHmac,
     write_hmac: ShadowTlsHmac,

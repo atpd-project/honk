@@ -2,7 +2,7 @@
 //! per-capability trait objects (`TcpOutbound`, `PacketOutbound`,
 //! `WarmableOutbound`, `ProbeableOutbound`).
 
-pub(crate) mod addr;
+pub(crate) use honk_transport::addr;
 pub mod anytls;
 pub mod block;
 mod chain;

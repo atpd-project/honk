@@ -7,6 +7,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
+fn no_retain(_: &io::Error) -> Option<io::Error> {
+    None
+}
+
 fn http_node(port: u16, config: HttpConfig) -> Node {
     let mut node = Node {
         name: "http-test".into(),
@@ -81,10 +85,15 @@ async fn http1_connect_sends_auth_headers_respects_resolve_and_preserves_trailin
     );
     node.normalize_stream_transport().unwrap();
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 8443);
-    let mut stream = HttpProxyHandler::new()
-        .dial(&node, target, Some("example.com"), Duration::from_secs(3))
-        .await
-        .unwrap();
+    let mut stream = dial(
+        &node,
+        target,
+        Some("example.com"),
+        Duration::from_secs(3),
+        no_retain,
+    )
+    .await
+    .unwrap();
 
     let mut first = [0u8; 6];
     stream.stream.read_exact(&mut first).await.unwrap();
@@ -123,15 +132,15 @@ async fn http1_connect_resolve_hostname_sends_resolved_ip_and_rejects_407() {
         },
     );
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42)), 443);
-    let err = HttpProxyHandler::new()
-        .dial(
-            &node,
-            target,
-            Some("blocked.example"),
-            Duration::from_secs(3),
-        )
-        .await
-        .unwrap_err();
+    let err = dial(
+        &node,
+        target,
+        Some("blocked.example"),
+        Duration::from_secs(3),
+        no_retain,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("407"));
     server.await.unwrap();
 }
@@ -231,10 +240,15 @@ async fn https_h1_and_h2_connect_with_large_flow_control_payload() {
             },
         );
         let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
-        let mut stream = HttpProxyHandler::new()
-            .dial(&node, target, Some("target.test"), Duration::from_secs(5))
-            .await
-            .unwrap();
+        let mut stream = dial(
+            &node,
+            target,
+            Some("target.test"),
+            Duration::from_secs(5),
+            no_retain,
+        )
+        .await
+        .unwrap();
         stream.stream.write_all(&payload).await.unwrap();
         stream.stream.shutdown().await.unwrap();
         let mut echoed = Vec::new();
@@ -270,10 +284,15 @@ async fn https_alpn_mismatch_fails_closed() {
         },
     );
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
-    let err = HttpProxyHandler::new()
-        .dial(&node, target, Some("target.test"), Duration::from_secs(3))
-        .await
-        .unwrap_err();
+    let err = dial(
+        &node,
+        target,
+        Some("target.test"),
+        Duration::from_secs(3),
+        no_retain,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("non-h2 ALPN"));
     server.await.unwrap();
 }
@@ -298,21 +317,16 @@ async fn http_dial_over_carrier_chains_connect() {
     let node = http_node(8080, HttpConfig::default());
     assert_eq!(node.protocol(), NodeProtocol::Http);
     assert!(node.supports_tunneled_dial());
-    let owner = crate::runtime::NodeRuntime::try_ephemeral_guarded(&node).unwrap();
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
-    let mut stream = HttpProxyHandler::new()
-        .dial_over(
-            owner.runtime(),
-            Box::new(client),
-            target,
-            Some("dest.internal"),
-            TunnelDialOptions {
-                connect_timeout: Duration::from_secs(3),
-                reality_key_shares: false,
-            },
-        )
-        .await
-        .unwrap();
+    let mut stream = dial_over(
+        &node,
+        Box::new(client),
+        target,
+        Some("dest.internal"),
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
     stream.stream.write_all(b"ok").await.unwrap();
     stream.stream.flush().await.unwrap();
     server_task.await.unwrap();
@@ -355,10 +369,15 @@ async fn h2_connect_shutdown_flushes_end_stream_before_immediate_drop() {
         },
     );
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
-    let mut stream = HttpProxyHandler::new()
-        .dial(&node, target, Some("flush.test"), Duration::from_secs(3))
-        .await
-        .unwrap();
+    let mut stream = dial(
+        &node,
+        target,
+        Some("flush.test"),
+        Duration::from_secs(3),
+        no_retain,
+    )
+    .await
+    .unwrap();
     stream
         .stream
         .write_all(b"payload-before-drop")
@@ -373,12 +392,13 @@ async fn h2_connect_shutdown_flushes_end_stream_before_immediate_drop() {
 
 #[tokio::test]
 async fn http3_connect_roundtrip_and_disable_version_fallback() {
-    use crate::proxy::hysteria2::h3::{
+    use honk_transport::h3_wire::h3::{
         H3_FRAME_SETTINGS, H3_STREAM_CONTROL, qpack_decode_field_section,
     };
-    use crate::proxy::hysteria2::wire::read_varint_stream;
+    use honk_transport::h3_wire::varint::read_varint_stream;
 
-    let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
+    let (endpoint, addr) =
+        honk_transport::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
     let server = tokio::spawn(async move {
         let conn = endpoint.accept().await.unwrap().await.unwrap();
         let mut ctrl = conn.open_uni().await.unwrap();
@@ -431,10 +451,15 @@ async fn http3_connect_roundtrip_and_disable_version_fallback() {
         },
     );
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
-    let mut stream = HttpProxyHandler::new()
-        .dial(&node, target, Some("h3.example"), Duration::from_secs(5))
-        .await
-        .unwrap();
+    let mut stream = dial(
+        &node,
+        target,
+        Some("h3.example"),
+        Duration::from_secs(5),
+        no_retain,
+    )
+    .await
+    .unwrap();
     stream.stream.write_all(b"h3-ping").await.unwrap();
     stream.stream.flush().await.unwrap();
     let mut reply = [0u8; 7];
@@ -473,15 +498,15 @@ async fn http3_connect_roundtrip_and_disable_version_fallback() {
         },
     );
     assert!(
-        HttpProxyHandler::new()
-            .dial(
-                &locked_node,
-                target,
-                Some("fallback.test"),
-                Duration::from_millis(350)
-            )
-            .await
-            .is_err()
+        dial(
+            &locked_node,
+            target,
+            Some("fallback.test"),
+            Duration::from_millis(350),
+            no_retain,
+        )
+        .await
+        .is_err()
     );
 
     let fallback_node = http_node(
@@ -498,15 +523,15 @@ async fn http3_connect_roundtrip_and_disable_version_fallback() {
             ..Default::default()
         },
     );
-    let mut fallback_stream = HttpProxyHandler::new()
-        .dial(
-            &fallback_node,
-            target,
-            Some("fallback.test"),
-            Duration::from_secs(2),
-        )
-        .await
-        .unwrap();
+    let mut fallback_stream = dial(
+        &fallback_node,
+        target,
+        Some("fallback.test"),
+        Duration::from_secs(2),
+        no_retain,
+    )
+    .await
+    .unwrap();
     let mut fb = [0u8; 11];
     fallback_stream.stream.read_exact(&mut fb).await.unwrap();
     assert_eq!(&fb, b"h1-fallback");

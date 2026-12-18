@@ -46,17 +46,7 @@ impl TransportPreparation {
     }
 }
 
-pub(crate) async fn write_request<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
-    stream: &mut W,
-    request: &[u8],
-) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let write = async {
-        stream.write_all(request).await?;
-        stream.flush().await
-    };
-    crate::runtime::flow_observation::request_write(std::pin::pin!(write)).await
-}
+pub(crate) use honk_transport::stream::write_request;
 
 /// Connect if needed, then apply TLS and `node.transport` wrapping.
 pub(crate) async fn wrap_transport(

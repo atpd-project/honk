@@ -1,0 +1,31 @@
+[package]
+name = "honk-proto-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+h2.workspace = true
+http.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+honk-transport = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

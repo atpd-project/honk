@@ -193,3 +193,16 @@ pub async fn read_http1_head(
         trailing,
     })
 }
+
+/// Write a full protocol request header and flush it under flow observation.
+pub async fn write_request<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
+    stream: &mut W,
+    request: &[u8],
+) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let write = async {
+        stream.write_all(request).await?;
+        stream.flush().await
+    };
+    crate::flow_observation::request_write(std::pin::pin!(write)).await
+}

@@ -18,22 +18,22 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use tokio::io::AsyncReadExt;
 
 /// SOCKS5 (RFC 1928) ATYP bytes.
-pub(crate) const ATYP_IPV4: u8 = 0x01;
-pub(crate) const ATYP_DOMAIN: u8 = 0x03;
-pub(crate) const ATYP_IPV6: u8 = 0x04;
+pub const ATYP_IPV4: u8 = 0x01;
+pub const ATYP_DOMAIN: u8 = 0x03;
+pub const ATYP_IPV6: u8 = 0x04;
 
 /// The ATYP numbering of a protocol variant. The address layout (address
 /// bytes followed by a 2-byte big-endian port) is identical across
 /// protocols; only the type bytes differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AtypScheme {
-    pub(crate) ipv4: u8,
-    pub(crate) domain: u8,
-    pub(crate) ipv6: u8,
+pub struct AtypScheme {
+    pub ipv4: u8,
+    pub domain: u8,
+    pub ipv6: u8,
 }
 
 /// RFC 1928 / SOCKS5 numbering (trojan, shadowsocks, anytls, ...).
-pub(crate) const ATYP_SOCKS5: AtypScheme = AtypScheme {
+pub const ATYP_SOCKS5: AtypScheme = AtypScheme {
     ipv4: ATYP_IPV4,
     domain: ATYP_DOMAIN,
     ipv6: ATYP_IPV6,
@@ -41,14 +41,14 @@ pub(crate) const ATYP_SOCKS5: AtypScheme = AtypScheme {
 
 /// V2Ray numbering used by VMess.
 #[cfg(feature = "rprx")]
-pub(crate) const ATYP_VMESS: AtypScheme = AtypScheme {
+pub const ATYP_VMESS: AtypScheme = AtypScheme {
     ipv4: 0x01,
     domain: 0x02,
     ipv6: 0x03,
 };
 
 /// sing socksaddr numbering used by TUIC.
-pub(crate) const ATYP_SING: AtypScheme = AtypScheme {
+pub const ATYP_SING: AtypScheme = AtypScheme {
     ipv4: 0x01,
     domain: 0x00,
     ipv6: 0x02,
@@ -57,7 +57,7 @@ pub(crate) const ATYP_SING: AtypScheme = AtypScheme {
 /// A target address in SOCKS5-style form: either a socket address or a
 /// domain name plus port.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SocksAddr {
+pub enum SocksAddr {
     V4(SocketAddrV4),
     V6(SocketAddrV6),
     Domain(String, u16),
@@ -66,7 +66,7 @@ pub(crate) enum SocksAddr {
 impl SocksAddr {
     /// A domain override takes precedence over the IP form; the port always
     /// comes from `target`.
-    pub(crate) fn new(target: SocketAddr, target_domain: Option<&str>) -> io::Result<Self> {
+    pub fn new(target: SocketAddr, target_domain: Option<&str>) -> io::Result<Self> {
         if let Some(domain) = target_domain {
             if domain.is_empty() || domain.len() > u8::MAX as usize {
                 return Err(io::Error::new(
@@ -83,7 +83,7 @@ impl SocksAddr {
     }
 
     /// Length of the encoded form in bytes (same for every ATYP scheme).
-    pub(crate) fn encoded_len(&self) -> usize {
+    pub fn encoded_len(&self) -> usize {
         match self {
             SocksAddr::V4(_) => 1 + 4 + 2,
             SocksAddr::V6(_) => 1 + 16 + 2,
@@ -92,12 +92,12 @@ impl SocksAddr {
     }
 
     /// Append the SOCKS5-ATYP encoding to `out`.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    pub fn encode(&self, out: &mut Vec<u8>) {
         self.encode_with(out, ATYP_SOCKS5);
     }
 
     /// Append the encoding under a non-SOCKS5 ATYP numbering (VMess, TUIC).
-    pub(crate) fn encode_with(&self, out: &mut Vec<u8>, scheme: AtypScheme) {
+    pub fn encode_with(&self, out: &mut Vec<u8>, scheme: AtypScheme) {
         match self {
             SocksAddr::V4(v4) => {
                 out.push(scheme.ipv4);
@@ -123,7 +123,7 @@ impl SocksAddr {
     }
 
     /// SOCKS5-ATYP encoding as a fresh vector.
-    pub(crate) fn to_vec(&self) -> Vec<u8> {
+    pub fn to_vec(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.encoded_len());
         self.encode(&mut out);
         out
@@ -131,7 +131,7 @@ impl SocksAddr {
 
     /// Decode an address under the given ATYP numbering, advancing the
     /// cursor past it.
-    pub(crate) fn decode_with(cursor: &mut &[u8], scheme: AtypScheme) -> io::Result<Self> {
+    pub fn decode_with(cursor: &mut &[u8], scheme: AtypScheme) -> io::Result<Self> {
         let atyp = take(cursor, 1)?[0];
         Self::decode_body(atyp, cursor, scheme)
     }
@@ -175,7 +175,7 @@ impl SocksAddr {
 
     /// Read the body of an address whose ATYP byte was already consumed,
     /// under the given ATYP numbering.
-    pub(crate) async fn read_body<R: AsyncReadExt + Unpin>(
+    pub async fn read_body<R: AsyncReadExt + Unpin>(
         atyp: u8,
         rd: &mut R,
         scheme: AtypScheme,
@@ -222,10 +222,7 @@ fn take<'a>(cursor: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
 }
 
 /// Encode `target` (+ optional domain override) as SOCKS5-style wire bytes.
-pub(crate) fn encode_address(
-    target: SocketAddr,
-    target_domain: Option<&str>,
-) -> io::Result<Vec<u8>> {
+pub fn encode_address(target: SocketAddr, target_domain: Option<&str>) -> io::Result<Vec<u8>> {
     Ok(SocksAddr::new(target, target_domain)?.to_vec())
 }
 
@@ -234,7 +231,7 @@ pub(crate) fn encode_address(
 /// first destination, and a different name later tears the association down
 /// (or black-holes it, for Shadowsocks), so any other name goes out as the
 /// numeric `target`.
-pub(crate) fn dialed_name<'a>(dialed: Option<&str>, domain: Option<&'a str>) -> Option<&'a str> {
+pub fn dialed_name<'a>(dialed: Option<&str>, domain: Option<&'a str>) -> Option<&'a str> {
     domain.filter(|name| dialed == Some(*name))
 }
 
@@ -243,7 +240,7 @@ pub(crate) fn dialed_name<'a>(dialed: Option<&str>, domain: Option<&'a str>) -> 
 /// drops the frame, since any other name would need DNS. The match is
 /// ASCII-case-insensitive, unlike the exact [`dialed_name`] on the send side,
 /// because servers may fold the case of a name they echo.
-pub(crate) fn dialed_domain_peer(
+pub fn dialed_domain_peer(
     dialed: Option<&str>,
     target: SocketAddr,
     domain: impl AsRef<[u8]>,
@@ -255,12 +252,12 @@ pub(crate) fn dialed_domain_peer(
 
 #[derive(Debug, thiserror::Error)]
 #[error("unknown address type {0:#x}")]
-pub(super) struct UnknownReplyAddressType(u8);
+pub struct UnknownReplyAddressType(u8);
 
 /// Read a SOCKS5 reply address without validating a domain before its frame
 /// can be drained. Only the captured domain/port projects to `target`; an
 /// unknown ATYP stays terminal.
-pub(crate) async fn read_reply_source<R: AsyncReadExt + Unpin>(
+pub async fn read_reply_source<R: AsyncReadExt + Unpin>(
     rd: &mut R,
     dialed: Option<&str>,
     target: SocketAddr,

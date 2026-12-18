@@ -8,22 +8,7 @@ pub use honk_adapter::{
     packet_transport_with_owner,
 };
 
-/// A single send owns `admitted`. After the backend takes custody, poll the
-/// same future through its acknowledgement even if the selection changes.
-pub(crate) async fn send_with_admission_check(
-    send: impl Future<Output = std::io::Result<()>>,
-    admitted: &std::sync::atomic::AtomicBool,
-    current: &(dyn Fn() -> bool + Send + Sync),
-) -> std::io::Result<()> {
-    let mut send = std::pin::pin!(send);
-    std::future::poll_fn(|cx| {
-        if !admitted.load(std::sync::atomic::Ordering::Acquire) && !current() {
-            return std::task::Poll::Ready(Err(super::PacketRejection::Cancelled.into()));
-        }
-        send.as_mut().poll(cx)
-    })
-    .await
-}
+pub(crate) use honk_transport::error::send_with_admission_check;
 
 /// Poison flag of a reliable stream that carries every destination's frames.
 ///

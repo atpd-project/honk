@@ -7,6 +7,7 @@ use crate::types::SubscriptionType;
 /// A proxy subscription (e.g., subscription link).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscription {
+    /// Runtime/persisted subscription identifier (not required in declarative config JSON).
     #[serde(default = "uuid::Uuid::new_v4")]
     pub id: uuid::Uuid,
     #[serde(rename = "type", default = "default_provider_type")]
@@ -35,13 +36,13 @@ pub struct Subscription {
     /// `direct` goes straight to the host, anything else names a group.
     #[serde(default)]
     pub download_detour: String,
-    /// Last update time
-    #[serde(default)]
+    /// Last update time (runtime/persisted state, not a declarative config input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_updated: Option<DateTime<Utc>>,
-    /// Number of nodes from this subscription
-    #[serde(default)]
+    /// Number of nodes from this subscription (runtime/persisted state, not a declarative config input).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub node_count: u32,
-    /// Created at
+    /// Created at (runtime/persisted state, not a declarative config input).
     #[serde(default = "Utc::now")]
     pub created_at: DateTime<Utc>,
     /// The dae file that declared this subscription; `None` when it was not
@@ -61,6 +62,10 @@ impl PartialEq for DeclaringSource {
     }
 }
 impl Eq for DeclaringSource {}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
 
 fn default_provider_type() -> String {
     "remote".to_owned()

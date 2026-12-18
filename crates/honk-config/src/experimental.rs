@@ -104,12 +104,6 @@ pub struct CacheFileConfig {
     /// RDRC entry timeout duration (`sing-box` `rdrc_timeout`, e.g. `"7d"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdrc_timeout: Option<String>,
-    /// Cache write buffer size (`sing-box` `buffer_size`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub buffer_size: Option<String>,
-    /// Cache flush interval (`sing-box` `flush_interval`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flush_interval: Option<String>,
 }
 
 impl CacheFileConfig {

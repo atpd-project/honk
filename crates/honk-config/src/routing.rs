@@ -118,7 +118,6 @@ struct WireCondition {
     auth_user: Vec<String>,
     #[serde(
         default,
-        alias = "uid",
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_scalar_list"
     )]
@@ -141,11 +140,7 @@ struct WireCondition {
         deserialize_with = "deser_string_or_list"
     )]
     rule_set: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "is_false",
-        alias = "rule_set_ipcidr_match_source"
-    )]
+    #[serde(default, skip_serializing_if = "is_false")]
     rule_set_ip_cidr_match_source: bool,
     #[serde(default, skip_serializing)]
     ip_is_private: bool,

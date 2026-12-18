@@ -1341,17 +1341,11 @@ impl ShadowsocksConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SocksVersion {
     #[default]
-    #[serde(rename = "5", alias = "v5", alias = "V5", alias = "socks5")]
+    #[serde(rename = "5", alias = "v5", alias = "socks5")]
     V5,
-    #[serde(rename = "4", alias = "v4", alias = "V4", alias = "socks4")]
+    #[serde(rename = "4", alias = "v4", alias = "socks4")]
     V4,
-    #[serde(
-        rename = "4a",
-        alias = "v4a",
-        alias = "V4a",
-        alias = "V4A",
-        alias = "socks4a"
-    )]
+    #[serde(rename = "4a", alias = "v4a", alias = "socks4a")]
     V4a,
 }
 

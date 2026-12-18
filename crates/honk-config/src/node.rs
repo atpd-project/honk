@@ -1016,7 +1016,6 @@ pub enum GroupPolicy {
     URLTest,
     /// Round-robin across alive nodes (dae `roundrobin`). Each group keeps an
     /// independent rotation counter.
-    #[serde(alias = "roundrobin")]
     LoadBalance,
     /// First alive node in declaration order, pinned until it dies. A
     /// recovered higher-preference node does not immediately win the pin back.

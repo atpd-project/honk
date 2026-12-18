@@ -444,7 +444,6 @@ struct XhttpTransportWire {
     mode: Option<String>,
     #[serde(deserialize_with = "deser_strict_headers")]
     headers: BTreeMap<String, serde_json::Value>,
-    #[serde(alias = "x-padding-obfs-mode")]
     x_padding_obfs_mode: Option<bool>,
     #[serde(alias = "no-grpc-header")]
     no_grpc_header: Option<bool>,

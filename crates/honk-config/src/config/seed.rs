@@ -204,6 +204,18 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                 }
                 Field::Experimental => {
                     let mut exp_val: serde_json::Value = map.next_value()?;
+                    if exp_val
+                        .as_object()
+                        .is_some_and(|obj| obj.contains_key("native_api"))
+                    {
+                        self.diagnostics.push(DetailedDiagnostic::warning(
+                            "deprecated-native-api",
+                            self.source.clone(),
+                            SettingPath::new("experimental").field("native_api"),
+                            crate::diagnostic::SafeValue::Redacted,
+                            "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead",
+                        ));
+                    }
                     strip_compat_experimental_fields(&mut exp_val, self.diagnostics, &self.source);
                     config.experimental =
                         serde_json::from_value(exp_val).map_err(A::Error::custom)?;
@@ -940,6 +952,24 @@ mod tests {
             assert!(
                 Config::from_json_str_with_detailed_diagnostics(raw, &mut Vec::new()).is_err(),
                 "expected typo config to fail closed: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn experimental_native_api_emits_deprecation_warning() {
+        for raw in [
+            r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}}}"#,
+            r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}},"services":[{"type":"api","listen":"127.0.0.1:9092"}]}"#,
+            r#"{"experimental":{"native_api":{"enabled":false}}}"#,
+        ] {
+            let mut diagnostics = Vec::new();
+            Config::from_json_str_with_detailed_diagnostics(raw, &mut diagnostics)
+                .expect("deprecated experimental.native_api should still parse");
+            assert!(
+                diagnostics.iter().any(|d| d.code == "deprecated-native-api"
+                    && d.setting.to_string() == "experimental.native_api"),
+                "expected deprecated-native-api warning for {raw}, got: {diagnostics:?}"
             );
         }
     }

@@ -255,9 +255,9 @@ impl MasqueEndpointConfig {
 pub enum EndpointConfig {
     #[serde(rename = "wireguard", alias = "wg")]
     WireGuard(WireGuardEndpointConfig),
-    #[serde(rename = "masque", alias = "connect-ip")]
+    #[serde(rename = "masque")]
     Masque(MasqueEndpointConfig),
-    #[serde(rename = "tailscale", alias = "ts")]
+    #[serde(rename = "tailscale")]
     Tailscale(Box<crate::tailscale::TailscaleConfig>),
 }
 

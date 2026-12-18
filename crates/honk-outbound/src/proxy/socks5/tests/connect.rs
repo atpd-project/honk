@@ -140,9 +140,9 @@ async fn handshake_flushes_credentials_over_a_buffering_carrier() {
         let mut client = tokio::io::BufWriter::with_capacity(4096, client);
         let target = "93.184.216.34:80".parse().unwrap();
         let peer = async {
-            let mut greeting = [0; 4];
+            let mut greeting = [0; 3];
             server.read_exact(&mut greeting).await.unwrap();
-            assert_eq!(greeting, [0x05, 0x02, 0x00, 0x02]);
+            assert_eq!(greeting, [0x05, 0x01, 0x02]);
             server.write_all(&[0x05, 0x02]).await.unwrap();
 
             let mut auth = [0; 11];

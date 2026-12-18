@@ -797,8 +797,12 @@ mod tests {
              body"
         );
         cli.write_all(req.as_bytes()).await.unwrap();
+        cli.shutdown().await.unwrap();
         let mut resp = Vec::new();
-        cli.read_to_end(&mut resp).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), cli.read_to_end(&mut resp))
+            .await
+            .expect("plain http proxy response timed out")
+            .unwrap();
         srv.await.unwrap();
 
         assert!(String::from_utf8_lossy(&resp).contains("200 OK"));

@@ -424,7 +424,7 @@ jobs:
           fi
           HONK_SING_BOX_BIN="$peers/sing-box" \
           HONK_XRAY_BIN="$peers/xray" \
-            ci/run-exact-ignored-tests.sh --test chain_interop official_peers_carry_configured_tcp_chains
+            ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
       - run: cargo nextest run --workspace --features honk-native-api/native-ui,honk-core/dns-syslog,honk-core/server --profile ci
       - name: Upload workspace JUnit
         if: failure()
@@ -1426,8 +1426,8 @@ jobs:
         run: |
           set -euo pipefail
           test_name=parsed_vless_has_no_backend_without_rprx
-          test "$(cargo test -p honk-outbound --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-outbound --no-default-features --test feature_boundary
+          test "$(cargo test -p honk-group --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+          cargo test -p honk-group --no-default-features --test feature_boundary
       - name: Test DNS syslog feature boundaries independently
         run: |
           set -euo pipefail

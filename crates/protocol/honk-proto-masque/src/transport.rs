@@ -358,13 +358,19 @@ async fn connect_h3_inner(
 
         let (server_h3_dgram_tx, server_h3_dgram_rx) = watch::channel(None);
         let uni_conn = conn.clone();
+        const MAX_SERVER_UNI_TASKS: usize = 8;
         let uni_task = honk_transport::tasks::spawn_owned(async move {
+            let mut uni_guards: Vec<AbortOnDrop> = Vec::new();
             loop {
                 let Ok(mut uni) = uni_conn.accept_uni().await else {
                     break;
                 };
+                uni_guards.retain(|g| g.0.as_ref().is_some_and(|h| !h.is_finished()));
+                if uni_guards.len() >= MAX_SERVER_UNI_TASKS {
+                    continue;
+                }
                 let tx = server_h3_dgram_tx.clone();
-                let _ = honk_transport::tasks::spawn_owned(async move {
+                if let Some(handle) = honk_transport::tasks::spawn_owned(async move {
                     let Ok(stream_type) = read_varint_stream(&mut uni).await else {
                         return;
                     };
@@ -400,7 +406,9 @@ async fn connect_h3_inner(
                             break;
                         }
                     }
-                });
+                }) {
+                    uni_guards.push(AbortOnDrop(Some(handle)));
+                }
             }
         });
 

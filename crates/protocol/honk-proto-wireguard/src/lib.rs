@@ -265,7 +265,13 @@ impl LiveWgTunnel {
             .as_deref()
             .and_then(decode_wireguard_key)
             .ok_or_else(|| anyhow::anyhow!("WireGuard invalid public_key"))?;
-        let psk = cfg.preshared_key.as_deref().and_then(decode_wireguard_key);
+        let psk = match cfg.preshared_key.as_deref() {
+            Some(raw) => Some(
+                decode_wireguard_key(raw)
+                    .ok_or_else(|| anyhow::anyhow!("WireGuard invalid preshared_key"))?,
+            ),
+            None => None,
+        };
         let mut local_v4 = None;
         let mut local_v6 = None;
         for raw in &cfg.local_address {

@@ -31,6 +31,7 @@ use wire::{AddressRange, inspect_ip_packet, routes_contain};
 
 const MASQUE_NETSTACK_SHARDS: usize = 4;
 const MASQUE_TX_QUEUE: usize = 1024;
+const MAX_PREBUFFERED_PACKETS: usize = 256;
 const ADDRESS_ASSIGN_GRACE: Duration = Duration::from_millis(400);
 
 /// Generation-owned MASQUE tunnel runtime.
@@ -292,7 +293,11 @@ impl LiveMasqueTunnel {
                 Ok(Some(SessionEvent::Routes(routes))) => {
                     initial_routes = routes;
                 }
-                Ok(Some(SessionEvent::Packet(pkt))) => prebuffered_packets.push(pkt),
+                Ok(Some(SessionEvent::Packet(pkt))) => {
+                    if prebuffered_packets.len() < MAX_PREBUFFERED_PACKETS {
+                        prebuffered_packets.push(pkt);
+                    }
+                }
                 Ok(None) => anyhow::bail!("MASQUE session closed before ADDRESS_ASSIGN"),
                 Err(_) => break,
             }

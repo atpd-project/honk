@@ -84,7 +84,8 @@ pub fn server_synack_setting(data: &[u8]) -> Option<bool> {
         }
     }
     let version = std::str::from_utf8(value?).ok()?.parse::<i64>().ok()?;
-    Some((version as u8) >= 2)
+    let version = u8::try_from(version).ok()?;
+    Some(version >= 2)
 }
 
 /// Write a single AnyTLS frame.

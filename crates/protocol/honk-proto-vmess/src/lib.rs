@@ -250,7 +250,7 @@ pub struct VmessChunkOptions {
 }
 
 /// Per-connection session material (`encoding.NewClientSession`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Session {
     pub req_key: [u8; 16],
     pub req_iv: [u8; 16],
@@ -261,6 +261,22 @@ pub struct Session {
     pub ambiguous_header_io: bool,
     pub global_padding: bool,
     pub authenticated_length: bool,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("req_key", &"[REDACTED]")
+            .field("req_iv", &"[REDACTED]")
+            .field("resp_key", &"[REDACTED]")
+            .field("resp_iv", &"[REDACTED]")
+            .field("resp_header", &self.resp_header)
+            .field("security", &self.security)
+            .field("ambiguous_header_io", &self.ambiguous_header_io)
+            .field("global_padding", &self.global_padding)
+            .field("authenticated_length", &self.authenticated_length)
+            .finish()
+    }
 }
 
 impl Session {

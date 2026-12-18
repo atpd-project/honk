@@ -179,13 +179,15 @@ impl CapsuleDecoder {
         let Some((len, _)) = read_varint_slice(&mut cursor) else {
             return Ok(None);
         };
-        if len as usize > MAX_CAPSULE_PAYLOAD {
+        let Some(len) = usize::try_from(len)
+            .ok()
+            .filter(|&n| n <= MAX_CAPSULE_PAYLOAD)
+        else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "MASQUE capsule payload exceeds limit",
             ));
-        }
-        let len = len as usize;
+        };
         if cursor.len() < len {
             return Ok(None);
         }

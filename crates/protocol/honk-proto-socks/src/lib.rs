@@ -64,7 +64,7 @@ pub async fn negotiate_auth<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
     auth_failed_msg: &'static str,
 ) -> anyhow::Result<()> {
     let greeting: &[u8] = if username.is_some() && password.is_some() {
-        &[SOCKS5_VERSION, 2, METHOD_NO_AUTH, METHOD_USERNAME_PASSWORD]
+        &[SOCKS5_VERSION, 1, METHOD_USERNAME_PASSWORD]
     } else {
         &[SOCKS5_VERSION, 1, METHOD_NO_AUTH]
     };
@@ -84,7 +84,11 @@ pub async fn negotiate_auth<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
     }
 
     match response[1] {
-        METHOD_NO_AUTH => {}
+        METHOD_NO_AUTH => {
+            if username.is_some() && password.is_some() {
+                anyhow::bail!("SOCKS5: server bypassed requested username/password auth");
+            }
+        }
         METHOD_USERNAME_PASSWORD => {
             // Perform username/password auth (RFC 1929)
             let user = username.unwrap_or("");
@@ -101,7 +105,7 @@ pub async fn negotiate_auth<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
             let mut auth_resp = [0u8; 2];
             stream.read_exact(&mut auth_resp).await?;
 
-            if auth_resp[1] != 0x00 {
+            if auth_resp[0] != 0x01 || auth_resp[1] != 0x00 {
                 anyhow::bail!("{auth_failed_msg}");
             }
         }

@@ -51,6 +51,7 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+honk-dns = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

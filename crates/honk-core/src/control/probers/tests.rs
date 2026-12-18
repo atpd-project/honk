@@ -1,7 +1,7 @@
 use super::http::ProxyHttpProber;
 use super::*;
 use crate::control::tests::support::{UdpTestHandler, UdpTestMode, udp_test_node};
-use honk_outbound::alive::{HttpProbeResult, HttpProber, UdpProber};
+use honk_group::alive::{HttpProbeResult, HttpProber, UdpProber};
 use honk_outbound::proxy::{ProtocolEntry, ProxyStream, TcpOutbound};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -194,7 +194,7 @@ async fn rejected_first_response_cannot_become_fallback_success() {
             addr,
             &format!("http://probe.invalid:{}/health", addr.port()),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -245,7 +245,7 @@ async fn c25_health_sends_authority_and_path_query_without_credentials() {
                 addr,
                 &url,
                 Duration::from_secs(2),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(
@@ -285,7 +285,7 @@ async fn configured_target_and_method_reach_the_server() {
                 addr.port()
             ),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -331,7 +331,7 @@ async fn https_probe_starts_with_tls() {
             addr,
             &format!("https://localhost:{}/secure", addr.port()),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -388,7 +388,7 @@ async fn c27_http_rejects_invalid_nodes_before_dial() {
                 "127.0.0.1:9".parse().unwrap(),
                 "http://127.0.0.1:9/",
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(matches!(result.result, HttpProbeResult::SetupFailure(_)));
@@ -434,7 +434,7 @@ async fn c27_udp_rejects_invalid_nodes_without_data_path() {
             .probe_udp(
                 node.id,
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(result.dns.is_none());
@@ -507,7 +507,7 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
             .probe_udp(
                 node.id,
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
 
@@ -562,7 +562,7 @@ async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {
         .probe_udp(
             chain.id,
             Duration::from_millis(50),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -615,7 +615,7 @@ async fn c27_urltest_propagates_admission_before_dial() {
         mode: UdpTestMode::TcpCaptureTarget(captured.clone()),
     };
     for node in invalid_probe_nodes() {
-        let result = honk_outbound::urltest::urltest_node_in_generation_with_feedback(
+        let result = honk_group::urltest::urltest_node_in_generation_with_feedback(
             &generation,
             &node,
             &handler,
@@ -704,7 +704,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
             .probe_udp(
                 node.id,
                 Duration::from_secs(1),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         let error = first
@@ -718,7 +718,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
             .probe_udp(
                 node.id,
                 Duration::from_secs(1),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         let error = second.data_path.expect("QUIC must be retried").unwrap_err();
@@ -730,7 +730,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
 
 #[tokio::test]
 async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
-    use honk_outbound::alive::{AliveDialerSet, HealthState, HealthWarmth};
+    use honk_group::alive::{AliveDialerSet, HealthState, HealthWarmth};
     struct NodeEndpoint;
     #[async_trait::async_trait]
     impl TcpOutbound for NodeEndpoint {
@@ -857,7 +857,7 @@ async fn native_udp_dns_records_only_the_actual_target_family() {
         .probe_udp(
             node.id,
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
     finish_server(peer).await;

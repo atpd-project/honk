@@ -362,7 +362,7 @@ fn tcp_score_context_uses_target_family_not_health_family() {
 #[test]
 fn unpack_tcp_score_plan_deduplicates_shared_leaf_metadata() {
     use crate::control::reload::{OutboundConstraint, resolve_outbound_plan_for_target};
-    use honk_outbound::group::{DialKey, ScoreAttribution};
+    use honk_group::group::{DialKey, ScoreAttribution};
 
     let node = Node::from_share_link("socks5://127.0.0.1:1080#shared").unwrap();
     let exit = Node::from_share_link("socks5://127.0.0.1:1081#exit").unwrap();

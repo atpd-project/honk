@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::{RouteHttpProber, RouteProbeTicket};
-use honk_outbound::group::DialKey;
+use honk_group::alive::{RouteHttpProber, RouteProbeTicket};
+use honk_group::group::DialKey;
 use honk_outbound::proxy::{DialRef, is_packet_rejection};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use tokio::time::Instant as Deadline;
@@ -79,17 +79,16 @@ impl ProxyHttpProber {
     }
 }
 
-impl honk_outbound::alive::HttpProber for ProxyHttpProber {
+impl honk_group::alive::HttpProber for ProxyHttpProber {
     fn probe_http(
         &self,
         node_id: uuid::Uuid,
         addr: SocketAddr,
         url: &str,
         timeout: Duration,
-        cancel: honk_outbound::alive::ProbeCancellation,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = honk_outbound::alive::HttpProbeOutcome> + Send + 'static>,
-    > {
+        cancel: honk_group::alive::ProbeCancellation,
+    ) -> std::pin::Pin<Box<dyn Future<Output = honk_group::alive::HttpProbeOutcome> + Send + 'static>>
+    {
         let node = self.find_node(node_id);
         let registry = self.proxy_registry.clone();
         let generation = self.runtime_registry.read().clone();
@@ -100,17 +99,15 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
 
         Box::pin(async move {
             if cancel.is_cancelled() {
-                return honk_outbound::alive::HttpProbeResult::Cancelled.into();
+                return honk_group::alive::HttpProbeResult::Cancelled.into();
             }
             let Some(node) = node else {
-                return honk_outbound::alive::HttpProbeResult::SetupFailure(
-                    "node not found".into(),
-                )
-                .into();
+                return honk_group::alive::HttpProbeResult::SetupFailure("node not found".into())
+                    .into();
             };
             let protocol = node.protocol();
             let Some(entry) = registry.find(protocol) else {
-                return honk_outbound::alive::HttpProbeResult::SetupFailure(format!(
+                return honk_group::alive::HttpProbeResult::SetupFailure(format!(
                     "no handler for protocol {:?}",
                     protocol
                 ))
@@ -128,25 +125,23 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
                     Duration::from_secs(config.runtime().check_interval_secs),
                 ),
                 Err(_) => {
-                    return honk_outbound::alive::HttpProbeResult::SetupFailure(
+                    return honk_group::alive::HttpProbeResult::SetupFailure(
                         "config lock busy".to_string(),
                     )
                     .into();
                 }
             };
 
-            let request = match honk_outbound::urltest::health_http_probe_request(
-                &check_url,
-                &check_method,
-            ) {
-                Ok(request) => request,
-                Err(error) => {
-                    return honk_outbound::alive::HttpProbeResult::SetupFailure(format!(
-                        "invalid HTTP probe request: {error:#}"
-                    ))
-                    .into();
-                }
-            };
+            let request =
+                match honk_group::urltest::health_http_probe_request(&check_url, &check_method) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return honk_group::alive::HttpProbeResult::SetupFailure(format!(
+                            "invalid HTTP probe request: {error:#}"
+                        ))
+                        .into();
+                    }
+                };
             let host = request
                 .uri()
                 .host()
@@ -158,14 +153,14 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
                 } else {
                     Some(host.to_string())
                 };
-            let (runtime, ephemeral) = match honk_outbound::urltest::try_probe_runtime(
+            let (runtime, ephemeral) = match honk_group::urltest::try_probe_runtime(
                 &generation,
                 &node,
                 honk_outbound::proxy::WarmRequirement::Session,
             ) {
                 Ok(runtime) => runtime,
                 Err(_) => {
-                    return honk_outbound::alive::HttpProbeResult::SetupFailure(
+                    return honk_group::alive::HttpProbeResult::SetupFailure(
                         "invalid node for health probe".into(),
                     )
                     .into();
@@ -190,7 +185,7 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
             };
             let warm = cancel
                 .run(runtime.scope_tasks(generation.scope_dials(
-                    honk_outbound::urltest::warm_http_probe(
+                    honk_group::urltest::warm_http_probe(
                         &runtime,
                         entry.warmable.as_deref(),
                         connect_timeout,
@@ -201,14 +196,14 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
                 .await;
             let Some(warm) = warm else {
                 close_ephemeral(ephemeral, &cancel).await;
-                return honk_outbound::alive::HttpProbeResult::Cancelled.into();
+                return honk_group::alive::HttpProbeResult::Cancelled.into();
             };
             if let Err(error) = warm {
                 close_ephemeral(ephemeral, &cancel).await;
                 if let Some(rejection) = honk_outbound::proxy::packet_rejection(&error) {
-                    return honk_outbound::alive::HttpProbeResult::LocalRefusal(rejection).into();
+                    return honk_group::alive::HttpProbeResult::LocalRefusal(rejection).into();
                 }
-                return honk_outbound::alive::HttpProbeResult::SetupFailure(format!(
+                return honk_group::alive::HttpProbeResult::SetupFailure(format!(
                     "warm failed: {error:#}"
                 ))
                 .into();
@@ -225,7 +220,7 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
                 .map(|feedback| feedback.with_probe_interval(probe_interval));
             let result = cancel
                 .run(runtime.scope_tasks(generation.scope_dials(
-                    honk_outbound::urltest::measure_http_probe(
+                    honk_group::urltest::measure_http_probe(
                         &runtime,
                         entry.tcp.as_ref(),
                         &request,
@@ -239,7 +234,7 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
                 .await;
             let Some(result) = result else {
                 close_ephemeral(ephemeral, &cancel).await;
-                return honk_outbound::alive::HttpProbeResult::Cancelled.into();
+                return honk_group::alive::HttpProbeResult::Cancelled.into();
             };
             let observation = if result
                 .as_ref()
@@ -247,9 +242,9 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
             {
                 None
             } else {
-                Some(honk_outbound::alive::HealthObservation::probe(
+                Some(honk_group::alive::HealthObservation::probe(
                     ProbeDomain::Tcp,
-                    honk_outbound::alive::HealthMeasurement::HttpHeaders,
+                    honk_group::alive::HealthMeasurement::HttpHeaders,
                     target_family(addr),
                     result.as_ref().ok().map(|sample| sample.latency),
                     result.as_ref().map_or_else(
@@ -260,16 +255,15 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
             };
             close_ephemeral(ephemeral, &cancel).await;
             let result = match result {
-                Ok(sample) => honk_outbound::alive::HttpProbeResult::WarmSuccess(sample.latency),
+                Ok(sample) => honk_group::alive::HttpProbeResult::WarmSuccess(sample.latency),
                 Err(error) => {
                     if let Some(rejection) = honk_outbound::proxy::packet_rejection(&error) {
-                        return honk_outbound::alive::HttpProbeResult::LocalRefusal(rejection)
-                            .into();
+                        return honk_group::alive::HttpProbeResult::LocalRefusal(rejection).into();
                     }
-                    honk_outbound::alive::HttpProbeResult::ExchangeFailure(format!("{error:#}"))
+                    honk_group::alive::HttpProbeResult::ExchangeFailure(format!("{error:#}"))
                 }
             };
-            honk_outbound::alive::HttpProbeOutcome {
+            honk_group::alive::HttpProbeOutcome {
                 result,
                 observation,
             }
@@ -312,7 +306,7 @@ impl RouteHttpProber for ProxyHttpProber {
             }
             (Arc::clone(&generation), Arc::clone(&config))
         };
-        let Ok(request) = honk_outbound::urltest::health_http_probe_request(
+        let Ok(request) = honk_group::urltest::health_http_probe_request(
             ticket.url(),
             &config.runtime().tcp_check_http_method,
         ) else {
@@ -360,7 +354,7 @@ impl RouteHttpProber for ProxyHttpProber {
             }
             // Once the HTTP exchange starts, never replay the configured method.
             let sample =
-                honk_outbound::urltest::validate_routed_http_probe(stream, &request, remaining)
+                honk_group::urltest::validate_routed_http_probe(stream, &request, remaining)
                     .await?;
             return Ok(self
                 .route_probe_is_current(ticket, &generation)
@@ -377,7 +371,7 @@ impl RouteHttpProber for ProxyHttpProber {
         alive: &AliveDialerSet,
         ticket: &RouteProbeTicket,
         deadline: Deadline,
-        cancel: honk_outbound::alive::ProbeCancellation,
+        cancel: honk_group::alive::ProbeCancellation,
     ) -> anyhow::Result<()> {
         let (generation, connect_timeout) = {
             let Ok(config) = self.config.try_read() else {

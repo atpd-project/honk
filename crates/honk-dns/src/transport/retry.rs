@@ -1,7 +1,7 @@
 use std::future::Future;
 
-use honk_outbound::alive::{IpVersion, RouteHealthRevision};
-use honk_outbound::group::{DialKey, ExitCollapse, GroupManager, OwnedTarget, ScoreOutcome};
+use honk_group::alive::{IpVersion, RouteHealthRevision};
+use honk_group::group::{DialKey, ExitCollapse, GroupManager, OwnedTarget, ScoreOutcome};
 use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
 
 /// A DNS query can redial the same path in both its transport and address retry.
@@ -72,10 +72,10 @@ pub(super) async fn exchange_with_retry<Once, Fut, Reset, ResetFut>(
     raw_query: &[u8],
     once: Once,
     reset: Reset,
-    feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+    feedback: Option<honk_group::group::ScoreBusinessGuard>,
 ) -> anyhow::Result<Vec<u8>>
 where
-    Once: Fn(Option<honk_outbound::group::ScoreReporter>) -> Fut,
+    Once: Fn(Option<honk_group::group::ScoreReporter>) -> Fut,
     Fut: Future<Output = anyhow::Result<Vec<u8>>>,
     Reset: FnOnce(&anyhow::Error) -> ResetFut,
     ResetFut: Future<Output = ()>,
@@ -88,11 +88,11 @@ pub(super) async fn exchange_with_route_retry<Once, Fut, Reset, ResetFut>(
     raw_query: &[u8],
     once: Once,
     reset: Reset,
-    feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+    feedback: Option<honk_group::group::ScoreBusinessGuard>,
     route: Option<RouteExchange<'_>>,
 ) -> anyhow::Result<Vec<u8>>
 where
-    Once: Fn(Option<honk_outbound::group::ScoreReporter>) -> Fut,
+    Once: Fn(Option<honk_group::group::ScoreReporter>) -> Fut,
     Fut: Future<Output = anyhow::Result<Vec<u8>>>,
     Reset: FnOnce(&anyhow::Error) -> ResetFut,
     ResetFut: Future<Output = ()>,
@@ -103,7 +103,7 @@ where
         None => (None, None),
     };
     let first_stamp = route.as_ref().map(|route| route.revision.admit());
-    let reporter = feedback.map(honk_outbound::group::ScoreBusinessGuard::start);
+    let reporter = feedback.map(honk_group::group::ScoreBusinessGuard::start);
     let first_result = {
         let exchange = once(reporter.clone());
         crate::observe::scope_pin!(exchange);
@@ -203,8 +203,8 @@ fn record_reset(label: &'static str) {
 mod tests {
     use honk_config::group::GroupPolicy;
     use honk_config::node::{Group, Node};
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{
         GroupManager, ScoreOutcome, ScoreSelectionContext, ScoreTarget, SelectionNetwork,
     };
     use std::cell::Cell;
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn packet_score_projection_requires_an_attributable_bound_hop() {
-        use honk_outbound::group::OwnedTarget;
+        use honk_group::group::OwnedTarget;
         use honk_outbound::proxy::{ChainHopFailure, NodeFailure, PacketRejection, TargetFailure};
 
         let front = Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap();

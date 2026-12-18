@@ -260,7 +260,7 @@ async fn attach_source(
     runtime: &Arc<honk_outbound::runtime::NodeRuntime>,
     client: SocketAddr,
     target: SocketAddr,
-    alive: &Arc<honk_outbound::alive::AliveDialerSet>,
+    alive: &Arc<honk_group::alive::AliveDialerSet>,
     stats: &Arc<StatsManager>,
 ) -> SourceAttachment {
     pool.prepare_source(
@@ -275,7 +275,7 @@ async fn attach_source(
         Duration::from_secs(2),
         Arc::clone(alive),
         Arc::clone(stats),
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         false,
     )
     .await
@@ -291,7 +291,7 @@ fn source_endpoint(
     target: SocketAddr,
     stats: &Arc<StatsManager>,
     node_id: uuid::Uuid,
-    reporter: Option<honk_outbound::group::ScoreReporter>,
+    reporter: Option<honk_group::group::ScoreReporter>,
 ) -> Arc<UdpEndpoint> {
     Arc::new(UdpEndpoint::new_source_scored(
         attachment,
@@ -300,17 +300,17 @@ fn source_endpoint(
         Arc::new(pool.create_reply_socket(target).unwrap()),
         stats.outbound_tracker("core-source-vless", crate::stats::OutboundKind::Node),
         node_id,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         reporter,
     ))
 }
 
-fn score_context(target: SocketAddr) -> honk_outbound::group::ScoreSelectionContext {
-    honk_outbound::group::ScoreSelectionContext {
-        network: honk_outbound::group::SelectionNetwork::Udp,
-        probe_domain: honk_outbound::alive::ProbeDomain::DataUdp,
-        target_family: Some(honk_outbound::alive::IpVersion::V4),
-        health_family: honk_outbound::alive::IpVersion::V4,
+fn score_context(target: SocketAddr) -> honk_group::group::ScoreSelectionContext {
+    honk_group::group::ScoreSelectionContext {
+        network: honk_group::group::SelectionNetwork::Udp,
+        probe_domain: honk_group::alive::ProbeDomain::DataUdp,
+        target_family: Some(honk_group::alive::IpVersion::V4),
+        health_family: honk_group::alive::IpVersion::V4,
         target: Some(target.into()),
     }
 }
@@ -347,7 +347,7 @@ fn install_source(
         reply_socket,
         stats.outbound_tracker("core-source-vless", crate::stats::OutboundKind::Node),
         node_id,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         None,
     ));
     assert!(lease.commit_ready(Arc::clone(&endpoint)));
@@ -525,7 +525,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
         Arc::new(SourceReplySocketFactory::new([raw_a, raw_b, raw_c, raw_d])),
     ));
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let (removed_tx, mut removed_rx) = mpsc::channel(8);
     pool.set_remove_sink(removed_tx);
 
@@ -544,7 +544,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
         Duration::from_secs(2),
         Arc::clone(&alive),
         Arc::clone(&stats),
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         false,
     );
     let prepare_b = pool.prepare_source(
@@ -559,7 +559,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
         Duration::from_secs(2),
         Arc::clone(&alive),
         Arc::clone(&stats),
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         false,
     );
     let (prepared_a, prepared_b) = tokio::join!(prepare_a, prepare_b);
@@ -657,7 +657,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
             Duration::from_secs(2),
             Arc::clone(&alive),
             Arc::clone(&stats),
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             false,
         )
         .await
@@ -732,7 +732,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
             Duration::from_secs(2),
             Arc::clone(&alive),
             Arc::clone(&stats),
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             false,
         )
         .await
@@ -845,7 +845,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
             Duration::from_secs(2),
             Arc::clone(&alive),
             Arc::clone(&stats),
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             false,
         )
         .await
@@ -866,22 +866,22 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
     for _ in 0..49 {
         alive.report_unavailable_traffic(
             node.id,
-            honk_outbound::alive::ProbeDomain::DataUdp,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::ProbeDomain::DataUdp,
+            honk_group::alive::IpVersion::V4,
         );
     }
     assert!(alive.is_alive_for(
         node.id,
-        honk_outbound::alive::ProbeDomain::DataUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     ));
     let remote_end = io::Error::new(io::ErrorKind::ConnectionAborted, "remote source END");
     assert!(!owner.handle_transport_error(&remote_end));
     owner.fail(ScoreOutcome::from_io_error(&remote_end), Some(&remote_end));
     assert!(!alive.is_alive_for(
         node.id,
-        honk_outbound::alive::ProbeDomain::DataUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     ));
     assert!(endpoint_d.dead.load(Ordering::Acquire));
     for _ in 0..2 {
@@ -911,7 +911,7 @@ async fn source_scope_shares_wire_demuxes_and_replaces_exact_owner() {
             Duration::from_secs(2),
             Arc::clone(&alive),
             Arc::clone(&stats),
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             false,
         )
         .await

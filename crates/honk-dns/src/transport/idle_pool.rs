@@ -22,7 +22,7 @@ pub(super) async fn idle_pool_exchange<S, Dial, DialFut>(
     dial: Dial,
     raw_query: &[u8],
     query_timeout: Duration,
-    reporter: Option<&honk_outbound::group::ScoreReporter>,
+    reporter: Option<&honk_group::group::ScoreReporter>,
     routed: bool,
 ) -> anyhow::Result<Vec<u8>>
 where

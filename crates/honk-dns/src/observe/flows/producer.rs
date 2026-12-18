@@ -558,10 +558,10 @@ pub fn bounded(value: &str) -> String {
     value[..end].to_owned()
 }
 
-pub fn ip_family(version: honk_outbound::alive::IpVersion) -> &'static str {
+pub fn ip_family(version: honk_group::alive::IpVersion) -> &'static str {
     match version {
-        honk_outbound::alive::IpVersion::V4 => "ipv4",
-        honk_outbound::alive::IpVersion::V6 => "ipv6",
+        honk_group::alive::IpVersion::V4 => "ipv4",
+        honk_group::alive::IpVersion::V6 => "ipv6",
     }
 }
 
@@ -587,11 +587,11 @@ pub fn captured_selection<'a>(
 }
 
 pub fn map_selection_observation(
-    observation: &honk_outbound::group::observation::SelectionObservation,
+    observation: &honk_group::group::observation::SelectionObservation,
     catalog: &crate::observe::catalog::CatalogIdentity,
     observer: &FlowObserver,
 ) -> Vec<super::record::Selection> {
-    use honk_outbound::group::observation::ObservedMember;
+    use honk_group::group::observation::ObservedMember;
     fn member(
         value: &ObservedMember,
         catalog: &crate::observe::catalog::CatalogIdentity,

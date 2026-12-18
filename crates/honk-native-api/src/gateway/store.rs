@@ -35,14 +35,6 @@ impl Pin {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn recheck(&self) -> Result<(), WriteError> {
-        match self {
-            Self::File(file) => file.recheck(),
-            Self::Revision(db, pin) => db.recheck(pin),
-        }
-    }
-
     /// `before` runs after the last precondition and must recheck the candidate.
     pub(crate) fn commit(
         self,

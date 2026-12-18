@@ -877,12 +877,12 @@ async fn target_refusals_are_scoped_only_to_valid_connect_replies() {
             error.context("dial"),
         )));
         assert_eq!(crate::proxy::target_failure(&error), target_failure);
-        let outcome = crate::group::ScoreOutcome::from_error(&error);
+        let outcome = crate::ScoreOutcome::from_error(&error);
         assert_eq!(
-            outcome == crate::group::ScoreOutcome::TargetFailure,
+            outcome == crate::ScoreOutcome::TargetFailure,
             target_failure
         );
-        assert_ne!(outcome, crate::group::ScoreOutcome::Success);
+        assert_ne!(outcome, crate::ScoreOutcome::Success);
     }
 }
 

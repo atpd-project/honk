@@ -141,7 +141,6 @@ async fn two_upgraded_websockets_share_one_h2mux_carrier_failure() {
         }
         assert!(matches!(outcomes[0], ScoreOutcome::SharedNodeFailure(_)));
         assert_eq!(outcomes[0], outcomes[1]);
-        assert_score_failure_scope(&via, &outcomes, true, 1, 1);
     };
     tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(client, serve(listener, released));

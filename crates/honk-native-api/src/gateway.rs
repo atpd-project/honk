@@ -72,8 +72,8 @@ pub struct NativeState {
     stats: Arc<StatsManager>,
     tracker: Arc<ConnectionTracker>,
     pub(crate) observation: Arc<observation::NativeObservation>,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
-    group_manager: honk_outbound::group::SharedGroupManager,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
+    group_manager: honk_group::group::SharedGroupManager,
     dns: honk_core::dns::DnsService,
     traffic_router: Arc<RwLock<honk_core::routing::Router>>,
     backend: Arc<RwLock<Box<dyn honk_core::ebpf::EbpfBackend>>>,
@@ -989,29 +989,6 @@ mod tests {
     use super::server::sample_traffic;
     use super::*;
     use std::time::Duration;
-
-    pub(crate) fn run_local_schedule_test(name: &str) -> bool {
-        let (_, name) = name
-            .split_once("::")
-            .expect("test module path includes its crate");
-        const CHILD: &str = "HONK_LOCAL_SCHEDULE_TEST";
-        if std::env::var(CHILD).as_deref() == Ok(name) {
-            return false;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, name)
-            .env("TZ", "EST5EDT,M3.2.0/2,M11.1.0/2")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        true
-    }
 
     pub(super) async fn state() -> Arc<NativeState> {
         let mut config = Config::default();

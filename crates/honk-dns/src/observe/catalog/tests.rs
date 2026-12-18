@@ -147,7 +147,7 @@ fn check_url_reports_the_probed_url_without_fallback_entries() {
         check_url: Some(configured.into()),
         ..Default::default()
     };
-    let probed = honk_outbound::urltest::health_http_probe_request(configured, "")
+    let probed = honk_group::urltest::health_http_probe_request(configured, "")
         .unwrap()
         .uri()
         .to_string();
@@ -190,11 +190,7 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
             .collect::<Vec<_>>()
     );
     manager
-        .set_selector_choice(
-            "child",
-            "child",
-            honk_outbound::group::SelectorNetworks::Both,
-        )
+        .set_selector_choice("child", "child", honk_group::group::SelectorNetworks::Both)
         .unwrap();
     let probes = manager.delay_test_targets("parent");
     assert_eq!(

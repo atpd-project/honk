@@ -16,10 +16,10 @@ fn overall_dial_timeout(connect_timeout: std::time::Duration) -> std::time::Dura
 
 pub(in crate::control) fn report_dial_failure_if_current(
     generation: &honk_outbound::runtime::OutboundRuntimeRegistry,
-    alive_set: &honk_outbound::alive::AliveDialerSet,
+    alive_set: &honk_group::alive::AliveDialerSet,
     node_id: uuid::Uuid,
-    domain: honk_outbound::alive::ProbeDomain,
-    ipver: honk_outbound::alive::IpVersion,
+    domain: honk_group::alive::ProbeDomain,
+    ipver: honk_group::alive::IpVersion,
 ) {
     if generation.is_shutdown() {
         return;

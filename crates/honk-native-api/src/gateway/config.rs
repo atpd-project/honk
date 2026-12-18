@@ -90,8 +90,8 @@ enum Work {
     Manage {
         mutation: super::management::Mutation,
         catalog: Arc<honk_core::observe::catalog::Catalog>,
-        group_manager: honk_outbound::group::SharedGroupManager,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        group_manager: honk_group::group::SharedGroupManager,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         response: oneshot::Sender<Result<super::management::Completion, ApiError>>,
     },
     GroupPatch {
@@ -248,8 +248,8 @@ impl ConfigService {
         &self,
         mutation: super::management::Mutation,
         catalog: Arc<honk_core::observe::catalog::Catalog>,
-        group_manager: honk_outbound::group::SharedGroupManager,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        group_manager: honk_group::group::SharedGroupManager,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
     ) -> Result<super::management::Completion, ApiError> {
         let (response, wait) = oneshot::channel();
         self.enqueue(Work::Manage {

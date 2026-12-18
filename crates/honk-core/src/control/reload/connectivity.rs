@@ -40,7 +40,7 @@ fn group_leaf_ids(graph: &GroupGraph<'_>, group: usize) -> BTreeSet<uuid::Uuid> 
     }
     let mut leaves = Leaves {
         graph,
-        path: Vec::with_capacity(honk_outbound::group::MAX_GROUP_DEPTH),
+        path: Vec::with_capacity(honk_group::group::MAX_GROUP_DEPTH),
         ids: BTreeSet::new(),
     };
     let _ = graph.visit(group, &mut leaves);
@@ -94,7 +94,7 @@ pub(in crate::control) fn sync_health_check_nodes(
 /// non-builtin TCP and UDP recovery leaves for datapath-parity idle recovery.
 pub(in crate::control) fn idle_group_registrations(
     config: &Config,
-) -> Vec<honk_outbound::alive::IdleGroupRegistration> {
+) -> Vec<honk_group::alive::IdleGroupRegistration> {
     let groups = config.groups_vec();
     let nodes = config.nodes_vec();
     let graph = GroupGraph::new(&groups, &nodes);
@@ -122,7 +122,7 @@ pub(in crate::control) fn idle_group_registrations(
             let (kind, tcp_recovery_members, udp_recovery_members) =
                 if group.policy == GroupPolicy::Selector {
                     (
-                        honk_outbound::alive::IdleGroupKind::Selector,
+                        honk_group::alive::IdleGroupKind::Selector,
                         Vec::new(),
                         Vec::new(),
                     )
@@ -145,9 +145,9 @@ pub(in crate::control) fn idle_group_registrations(
                             })
                         })
                         .collect();
-                    (honk_outbound::alive::IdleGroupKind::Automatic, tcp, udp)
+                    (honk_group::alive::IdleGroupKind::Automatic, tcp, udp)
                 };
-            honk_outbound::alive::IdleGroupRegistration {
+            honk_group::alive::IdleGroupRegistration {
                 name: group.name.clone(),
                 members: members.into_iter().collect(),
                 idle_timeout: group.idle_timeout.map(std::time::Duration::from_secs),
@@ -185,9 +185,9 @@ pub(in crate::control) fn group_check_url_registrations(config: &Config) -> Vec<
 pub(in crate::control) fn publish_group_probe_state(
     alive_set: &AliveDialerSet,
     group_manager: &GroupManager,
-    idle_groups: &[honk_outbound::alive::IdleGroupRegistration],
+    idle_groups: &[honk_group::alive::IdleGroupRegistration],
     check_urls: &[(String, String)],
-) -> honk_outbound::group::SelectedProbeWake {
+) -> honk_group::group::SelectedProbeWake {
     alive_set.sync_idle_groups(idle_groups);
     alive_set.sync_group_check_urls(check_urls);
     group_manager.stage_selected_probe_wake()
@@ -228,8 +228,8 @@ pub(in crate::control) fn install_interrupt_callback(
             return;
         };
         let network = match network {
-            honk_outbound::group::SelectionNetwork::Tcp => "tcp",
-            honk_outbound::group::SelectionNetwork::Udp => "udp",
+            honk_group::group::SelectionNetwork::Tcp => "tcp",
+            honk_group::group::SelectionNetwork::Udp => "udp",
         };
         for selected in tracker.snapshot_group(&identity, Some(network)) {
             // The transport/removal owner, not this synchronous callback, owns completion.

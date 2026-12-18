@@ -19,7 +19,7 @@ pub(super) async fn execute(
     let mut pending = plan.attempts.iter();
     let mut running = futures::stream::FuturesUnordered::new();
     loop {
-        while running.len() < honk_outbound::urltest::URLTEST_MAX_CONCURRENT
+        while running.len() < honk_group::urltest::URLTEST_MAX_CONCURRENT
             && let Some(attempt) = pending.next()
         {
             let stop = stop.clone();
@@ -247,7 +247,7 @@ async fn attempt_wire(
             bounded(
                 deadline,
                 cancel.clone(),
-                honk_outbound::urltest::measure_pinned_http_probe(
+                honk_group::urltest::measure_pinned_http_probe(
                     &runtime,
                     entry.tcp.as_ref(),
                     plan.http.as_ref().expect("HTTP plan"),

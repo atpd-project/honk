@@ -162,11 +162,7 @@ async fn native_tcp_success_keeps_decision_path_after_selector_change() -> anyho
             .handle
             .group_manager
             .read()
-            .set_selector_choice(
-                "inner",
-                "block",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("inner", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         let after = fixture.flow("active").await?;
         assert_eq!(leaf_attempts(&after), attempts);
@@ -724,7 +720,7 @@ async fn native_tcp_overall_deadline_retains_cancelled_started_attempt() -> anyh
         );
         let generation = fixture.handle.runtime_registry.read().clone();
         let manager = fixture.handle.group_manager.read().clone();
-        let candidate = honk_outbound::group::OwnedTarget::node(node.clone());
+        let candidate = honk_group::group::OwnedTarget::node(node.clone());
         let candidates = [&candidate];
         let feedback = HashMap::new();
         let chains = HashMap::new();
@@ -803,9 +799,9 @@ async fn a_routed_flow_reports_the_captured_leaf() -> anyhow::Result<()> {
             honk_config::group_graph::Composed::Routed(route) => route,
             other => panic!("expected a route, got {other:?}"),
         };
-        let candidate = honk_outbound::group::OwnedTarget {
+        let candidate = honk_group::group::OwnedTarget {
             node: direct.clone(),
-            route: Some(Box::new(honk_outbound::group::RoutedTarget {
+            route: Some(Box::new(honk_group::group::RoutedTarget {
                 route,
                 hop_names: ["peer".to_owned(), "absent".to_owned()].into(),
             })),

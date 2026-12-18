@@ -388,7 +388,7 @@ use std::time::Duration;
 
 use honk_config::dns::{DnsStrategy, DnsUpstream};
 use honk_config::node::{Group, Node};
-use honk_outbound::group::{GroupManager, SharedGroupManager};
+use honk_group::group::{GroupManager, SharedGroupManager};
 #[cfg(test)]
 use tokio::sync::Notify;
 use tokio::sync::RwLock as AsyncRwLock;

@@ -102,8 +102,8 @@ impl ControlPlane {
                 .filter(|group| group.policy == GroupPolicy::Selector)
             {
                 for network in [
-                    honk_outbound::group::SelectionNetwork::Tcp,
-                    honk_outbound::group::SelectionNetwork::Udp,
+                    honk_group::group::SelectionNetwork::Tcp,
+                    honk_group::group::SelectionNetwork::Udp,
                 ] {
                     if let Some(Ok(member)) = db.load_network_selector(&group.name, network)
                         && let Ok(update) = group_manager.publish_selector_choice(
@@ -288,7 +288,7 @@ impl ControlPlane {
 mod tests {
     use super::*;
     use crate::control::tests::support::{canonical_socks5, control_plane};
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
+    use honk_group::alive::{IpVersion, ProbeDomain};
 
     #[tokio::test(start_paused = true)]
     async fn blocking_tick_survives_cancelled_join_and_owner_drop() {
@@ -382,7 +382,7 @@ mod tests {
         plane
             .group_manager
             .read()
-            .set_selector_choice("proxy", "b", honk_outbound::group::SelectorNetworks::Both)
+            .set_selector_choice("proxy", "b", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         stop(plane);
 

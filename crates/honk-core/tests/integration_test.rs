@@ -355,7 +355,7 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
     // Runtime selector choice made before the reload.
     cp.group_manager()
         .read()
-        .set_selector_choice("proxy", "b", honk_outbound::group::SelectorNetworks::Both)
+        .set_selector_choice("proxy", "b", honk_group::group::SelectorNetworks::Both)
         .unwrap();
 
     // v2: "proxy" unchanged; new group "extra" with c; new URLTest
@@ -373,7 +373,7 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
         let gm = gm.read();
         // The old runtime choice migrated to the rebuilt manager.
         assert_eq!(
-            gm.get_selector_choice("proxy", honk_outbound::group::SelectionNetwork::Tcp),
+            gm.get_selector_choice("proxy", honk_group::group::SelectionNetwork::Tcp),
             Some("b".to_string())
         );
         assert_eq!(gm.select_node("proxy").map(|n| n.name.as_str()), Some("b"));
@@ -401,7 +401,7 @@ async fn test_reload_rebuilds_group_manager_preserving_choices() {
         let gm = cp.group_manager();
         let gm = gm.read();
         assert_eq!(
-            gm.get_selector_choice("proxy", honk_outbound::group::SelectionNetwork::Tcp),
+            gm.get_selector_choice("proxy", honk_group::group::SelectionNetwork::Tcp),
             None
         );
         assert!(gm.select_node("extra").is_none());

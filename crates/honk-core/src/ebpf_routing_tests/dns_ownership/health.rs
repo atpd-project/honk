@@ -151,8 +151,8 @@ async fn check_routed_tcp_health() {
     use honk_config::Config;
     use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig};
     use honk_config::types::NodeProtocol;
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, Target};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, Target};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use tokio::net::TcpListener;
 
@@ -426,8 +426,8 @@ async fn check_routed_udp_health() {
     use honk_config::Config;
     use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig, TrojanConfig};
     use honk_config::types::NodeProtocol;
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use tokio::net::{TcpListener, UdpSocket};
 
@@ -714,13 +714,13 @@ async fn check_routed_udp_health() {
     // consume the scripted peers' accepts. Every raw node is a selector pick
     // or a final here, and held nodes keep probing while idle, so the
     // exemption is cleared as well.
-    alive.sync_idle_groups(&[honk_outbound::alive::IdleGroupRegistration {
+    alive.sync_idle_groups(&[honk_group::alive::IdleGroupRegistration {
         name: "ordinary health probes".into(),
         tcp_recovery_members: raw_nodes.clone(),
         udp_recovery_members: raw_nodes.clone(),
         members: raw_nodes,
         idle_timeout: Some(WAIT),
-        kind: honk_outbound::alive::IdleGroupKind::Automatic,
+        kind: honk_group::alive::IdleGroupKind::Automatic,
     }]);
     alive.set_selected_nodes(Default::default());
     let cycle = tokio::spawn({

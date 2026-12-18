@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native-api = ["honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+native-api = ["honk-group/flow-observation", "honk-group/owned-tasks", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 dns-syslog = []
 tailscale = ["dep:honk-tailscale", "honk-outbound/tailscale"]
 dns-bench = []
@@ -22,6 +22,7 @@ test-support = []
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
+honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
 honk-tailscale = { workspace = true, optional = true }

@@ -54,7 +54,7 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
         let mut endpoint = UdpEndpoint::new(transport, dst, TEST_NODE_ID);
         endpoint.native.set_flow(Some(flow), &pool, None);
         let endpoint = Arc::new(endpoint);
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let death_called = Arc::new(AtomicBool::new(false));
         if reason == "transport_error" {
             let callback_pool = Arc::clone(&pool);
@@ -66,8 +66,8 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
             for _ in 0..49 {
                 alive.report_unavailable_traffic(
                     TEST_NODE_ID,
-                    honk_outbound::alive::ProbeDomain::DataUdp,
-                    honk_outbound::alive::IpVersion::V4,
+                    honk_group::alive::ProbeDomain::DataUdp,
+                    honk_group::alive::IpVersion::V4,
                 );
             }
         }
@@ -436,7 +436,7 @@ async fn native_udp_received_reply_survives_client_send_failure_until_cleanup() 
             Arc::clone(&endpoint),
             lease.take_queue_receiver().unwrap(),
             test_reply_socket().await,
-            Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+            Arc::new(honk_group::alive::AliveDialerSet::new()),
             Arc::clone(&stats),
             stats.outbound_tracker("loopback", crate::stats::OutboundKind::Node),
         );

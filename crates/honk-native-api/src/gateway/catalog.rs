@@ -19,7 +19,7 @@ use honk_config::{
     Config,
     group::{Group, GroupPolicy},
 };
-use honk_outbound::{
+use honk_group::{
     alive::{AliveDialerSet, HealthAverages, HealthObservation},
     group::{GroupManager, GroupMember, SelectionNetwork},
 };

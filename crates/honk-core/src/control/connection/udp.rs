@@ -942,7 +942,7 @@ impl ControlPlaneHandle {
                             selection_chain,
                             node,
                             target.hop_names(),
-                            target.collapse == honk_outbound::group::ExitCollapse::Direct,
+                            target.collapse == honk_group::group::ExitCollapse::Direct,
                         ),
                         upload,
                         download,

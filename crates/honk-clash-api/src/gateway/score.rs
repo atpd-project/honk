@@ -1,5 +1,5 @@
-use honk_outbound::alive::IpVersion;
-use honk_outbound::group::{
+use honk_group::alive::IpVersion;
+use honk_group::group::{
     GroupManager, ScoreBudgetCounters, ScoreChallenger, ScoreEvidenceBasis, ScoreEvidenceQuestion,
     ScoreRelation, ScoreValidationAction, ScoreVerificationCounters, ScoreVerificationSnapshot,
     ScoreVerificationState, ScoreWaitReason, SelectionNetwork,

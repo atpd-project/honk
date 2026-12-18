@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::{HealthMeasurement, HealthObservation, ProbeMeasurement};
-use honk_outbound::group::{
+use honk_group::alive::{HealthMeasurement, HealthObservation, ProbeMeasurement};
+use honk_group::group::{
     ScoreFeedback, ScoreOutcome, ScoreReporter, ScoreSelectionContext, ScoreSource, ScoreTarget,
     SelectionNetwork,
 };
@@ -66,7 +66,7 @@ fn target_family(addr: SocketAddr) -> IpVersion {
 
 async fn close_ephemeral(
     guard: Option<honk_outbound::runtime::EphemeralRuntimeGuard>,
-    cancel: &honk_outbound::alive::ProbeCancellation,
+    cancel: &honk_group::alive::ProbeCancellation,
 ) {
     if let Some(mut guard) = guard
         && guard.close().await.is_err()
@@ -306,18 +306,14 @@ impl ProxyUdpProber {
     }
 }
 
-impl honk_outbound::alive::UdpProber for ProxyUdpProber {
+impl honk_group::alive::UdpProber for ProxyUdpProber {
     fn probe_udp(
         &self,
         node_id: uuid::Uuid,
         timeout: Duration,
-        cancel: honk_outbound::alive::ProbeCancellation,
+        cancel: honk_group::alive::ProbeCancellation,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = honk_outbound::alive::UdpProbeOutcome>
-                + Send
-                + 'static,
-        >,
+        Box<dyn std::future::Future<Output = honk_group::alive::UdpProbeOutcome> + Send + 'static>,
     > {
         let node = self.find_node(node_id);
         let registry = self.proxy_registry.clone();
@@ -329,7 +325,7 @@ impl honk_outbound::alive::UdpProber for ProxyUdpProber {
         let quic_score_target = self.quic_score_target.clone();
 
         Box::pin(async move {
-            let skipped = || honk_outbound::alive::UdpProbeOutcome {
+            let skipped = || honk_group::alive::UdpProbeOutcome {
                 dns: None,
                 data_path: None,
                 observations: [None, None],
@@ -361,7 +357,7 @@ impl honk_outbound::alive::UdpProber for ProxyUdpProber {
                     Duration::from_secs(config.runtime().check_interval_secs),
                 )
             };
-            let (runtime, ephemeral) = match honk_outbound::urltest::try_probe_runtime(
+            let (runtime, ephemeral) = match honk_group::urltest::try_probe_runtime(
                 &generation,
                 &node,
                 honk_outbound::proxy::WarmRequirement::Udp,
@@ -493,7 +489,7 @@ impl honk_outbound::alive::UdpProber for ProxyUdpProber {
                 stats.mark_warm(node.id, crate::stats::WarmReason::Health);
             }
             close_ephemeral(ephemeral, &cancel).await;
-            honk_outbound::alive::UdpProbeOutcome {
+            honk_group::alive::UdpProbeOutcome {
                 dns,
                 data_path,
                 observations: [dns_observation, data_observation],
@@ -525,7 +521,7 @@ async fn score_quic_probe(
     connect_timeout: Duration,
     timeout: Duration,
     observation: &mut Option<HealthObservation>,
-    cancel: &honk_outbound::alive::ProbeCancellation,
+    cancel: &honk_group::alive::ProbeCancellation,
 ) -> Option<anyhow::Result<Duration>> {
     // Nodes outside Score groups create no reporter and are not probed.
     let reporter = start_probe_feedback(
@@ -561,7 +557,7 @@ async fn score_quic_probe(
             std::io::Error::new(std::io::ErrorKind::TimedOut, "QUIC probe dial timed out")
         })??;
         measurement = HealthMeasurement::QuicHandshake;
-        honk_outbound::quic::quic_handshake_probe(
+        honk_group::quic_handshake_probe(
             transport,
             target.addr,
             &target.host,
@@ -577,7 +573,7 @@ async fn score_quic_probe(
         Ok(None) => return None,
         Err(error)
             if error
-                .downcast_ref::<honk_outbound::alive::HealthCheckError>()
+                .downcast_ref::<honk_group::alive::HealthCheckError>()
                 .is_some() =>
         {
             return None;

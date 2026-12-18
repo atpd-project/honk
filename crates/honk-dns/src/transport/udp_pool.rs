@@ -306,7 +306,7 @@ impl UdpPool {
     pub async fn exchange(
         &self,
         query: &[u8],
-        reporter: Option<&honk_outbound::group::ScoreReporter>,
+        reporter: Option<&honk_group::group::ScoreReporter>,
     ) -> anyhow::Result<Vec<u8>> {
         if query.len() < 12 {
             anyhow::bail!("malformed DNS query");

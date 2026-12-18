@@ -310,7 +310,7 @@ impl honk_adapter::Provider for SubscriptionProviderAdapter {
 /// Cross-platform background URLTest/Score health-check lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct HealthCheckComponent {
-    alive: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive: Arc<honk_group::alive::AliveDialerSet>,
     interval: std::time::Duration,
     timeout: std::time::Duration,
     task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -319,7 +319,7 @@ pub struct HealthCheckComponent {
 #[cfg(feature = "userspace")]
 impl HealthCheckComponent {
     pub fn new(
-        alive: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive: Arc<honk_group::alive::AliveDialerSet>,
         interval: std::time::Duration,
         timeout: std::time::Duration,
     ) -> Self {

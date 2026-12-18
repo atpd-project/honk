@@ -90,7 +90,7 @@ async fn completed_setup_header_stall_is_target_scoped_but_carrier_loss_is_node_
         };
         let manager = GroupManager::new(std::slice::from_ref(&group), &nodes);
         let healthy = ScoreSelectionContext {
-            target: Some(honk_outbound::group::ScoreTarget::domain(
+            target: Some(honk_group::group::ScoreTarget::domain(
                 "healthy.example",
                 443,
             )),
@@ -127,7 +127,7 @@ async fn completed_setup_header_stall_is_target_scoped_but_carrier_loss_is_node_
         })
         .unwrap();
         let failing = ScoreSelectionContext {
-            target: Some(honk_outbound::group::ScoreTarget::domain("localhost", 443)),
+            target: Some(honk_group::group::ScoreTarget::domain("localhost", 443)),
             ..healthy.clone()
         };
         let dir = tempfile::tempdir().unwrap();

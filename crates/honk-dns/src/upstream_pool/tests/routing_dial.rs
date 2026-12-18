@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use honk_config::group::GroupPolicy;
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
-use honk_outbound::group::GroupManager;
+use honk_group::group::GroupManager;
 use tokio::sync::RwLock;
 
 use super::*;
@@ -143,11 +143,11 @@ async fn resolve_dial_leaf_implicit_uses_traffic_router() {
 async fn implicit_quic_routes_use_data_udp_health() {
     let node = test_node("proxy-leaf");
     let group = test_group("proxy", GroupPolicy::Score, vec![node.id]);
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     alive.report_unavailable_forced(
         node.id,
-        honk_outbound::alive::ProbeDomain::DnsUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DnsUdp,
+        honk_group::alive::IpVersion::V4,
     );
     let manager = GroupManager::with_alive_set(&[group], std::slice::from_ref(&node), Some(alive))
         .into_shared();
@@ -185,10 +185,10 @@ async fn implicit_quic_routes_use_data_udp_health() {
             node.id
         );
         let context = route.feedback.expect("Score feedback").context().clone();
-        assert_eq!(context.network, honk_outbound::group::SelectionNetwork::Udp);
+        assert_eq!(context.network, honk_group::group::SelectionNetwork::Udp);
         assert_eq!(
             context.probe_domain,
-            honk_outbound::alive::ProbeDomain::DataUdp
+            honk_group::alive::ProbeDomain::DataUdp
         );
     }
 }
@@ -200,11 +200,11 @@ async fn implicit_quic_routes_use_data_udp_health() {
 async fn implicit_udp_route_follows_tcp_carrier_health() {
     let node = test_node("proxy-leaf");
     let group = test_group("proxy", GroupPolicy::Score, vec![node.id]);
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     alive.report_unavailable_forced(
         node.id,
-        honk_outbound::alive::ProbeDomain::DnsUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DnsUdp,
+        honk_group::alive::IpVersion::V4,
     );
     let manager = GroupManager::with_alive_set(&[group], std::slice::from_ref(&node), Some(alive))
         .into_shared();
@@ -238,8 +238,8 @@ async fn implicit_udp_route_follows_tcp_carrier_health() {
         node.id
     );
     let context = route.feedback.expect("Score feedback").context().clone();
-    assert_eq!(context.network, honk_outbound::group::SelectionNetwork::Tcp);
-    assert_eq!(context.probe_domain, honk_outbound::alive::ProbeDomain::Tcp);
+    assert_eq!(context.network, honk_group::group::SelectionNetwork::Tcp);
+    assert_eq!(context.probe_domain, honk_group::alive::ProbeDomain::Tcp);
 }
 
 #[tokio::test]
@@ -431,11 +431,11 @@ async fn tcp_fallback_keeps_selected_score_group_chain() {
     );
     assert_eq!(
         feedback.context().network,
-        honk_outbound::group::SelectionNetwork::Tcp
+        honk_group::group::SelectionNetwork::Tcp
     );
     assert_eq!(
         feedback.context().probe_domain,
-        honk_outbound::alive::ProbeDomain::Tcp
+        honk_group::alive::ProbeDomain::Tcp
     );
 }
 
@@ -497,7 +497,7 @@ async fn an_exit_group_without_a_group_manager_resolves_to_no_node() {
 
 #[tokio::test]
 async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
-    use honk_outbound::group::{OwnedTarget, RoutedTarget};
+    use honk_group::group::{OwnedTarget, RoutedTarget};
 
     use crate::upstream_pool::transports::PooledTransport;
 
@@ -522,7 +522,7 @@ async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
                 route,
                 hop_names: [leaf.name.clone(), exit.name.clone()].into(),
             })),
-            collapse: honk_outbound::group::ExitCollapse::None,
+            collapse: honk_group::group::ExitCollapse::None,
         },
         other => panic!("expected a route, got {other:?}"),
     };
@@ -600,7 +600,7 @@ async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
 #[tokio::test]
 async fn proxy_codec_fault_keeps_its_hop_through_dns_tls_and_retry() {
     use crate::test_support::socks5_relay;
-    use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
     use tokio::io::AsyncWriteExt;
@@ -774,8 +774,8 @@ async fn routed_tcp_reuse_rejects_a_previous_queries_wire_response() {
 async fn a_pooled_dns_reply_uses_the_query_plans_selector_revision() {
     use crate::test_support::{socks5_chain, socks5_relay};
     use crate::transport::{read_length_prefixed_into, write_length_prefixed};
-    use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-    use honk_outbound::group::SelectorNetworks;
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+    use honk_group::group::SelectorNetworks;
     use honk_outbound::runtime::OutboundRuntimeRegistry;
     use std::time::Duration;
     use tokio::net::TcpListener;
@@ -876,8 +876,8 @@ async fn a_pooled_dns_reply_uses_the_query_plans_selector_revision() {
 #[tokio::test]
 async fn stale_dns_attempt_does_not_consume_the_current_paths_failure() {
     use crate::test_support::socks5_relay;
-    use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
     use std::time::Duration;

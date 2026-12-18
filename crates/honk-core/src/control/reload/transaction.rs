@@ -405,18 +405,15 @@ impl ControlPlane {
                     // identical reload allocation-free.
                     .filter(|group| {
                         [
-                            honk_outbound::group::SelectionNetwork::Tcp,
-                            honk_outbound::group::SelectionNetwork::Udp,
+                            honk_group::group::SelectionNetwork::Tcp,
+                            honk_group::group::SelectionNetwork::Udp,
                         ]
                         .into_iter()
                         .any(|network| group_manager.has_override(&group.name, network))
                     })
                     .filter_map(|group| {
                         group_manager
-                            .clear_override(
-                                &group.name,
-                                honk_outbound::group::SelectorNetworks::Both,
-                            )
+                            .clear_override(&group.name, honk_group::group::SelectorNetworks::Both)
                             .ok()
                     })
                     .collect();

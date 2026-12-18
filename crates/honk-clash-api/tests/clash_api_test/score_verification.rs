@@ -1,6 +1,6 @@
 use super::*;
 use honk_config::group::GroupPolicy;
-use honk_outbound::group::{
+use honk_group::group::{
     GroupManager, ScoreOutcome, ScoreSelectionContext, ScoreSource, ScoreTarget, SelectionNetwork,
 };
 

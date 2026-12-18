@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use honk_config::node::Node;
 use honk_config::types::{DnsProtocol, NodeProtocol};
-use honk_outbound::alive::{IpVersion, ProbeDomain, RouteHealthRevision};
-use honk_outbound::group::GroupManager;
-use honk_outbound::group::{
+use honk_group::alive::{IpVersion, ProbeDomain, RouteHealthRevision};
+use honk_group::group::GroupManager;
+use honk_group::group::{
     OwnedTarget, ScoreAttempt, ScoreContinuation, ScoreSelectionContext, ScoreTarget,
     SelectionNetwork, Target,
 };

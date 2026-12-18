@@ -194,48 +194,6 @@ fn cold_probe_vless_node(name: &str) -> Node {
 }
 
 #[test]
-fn cold_http_and_udp_probes_share_exhausted_generation_and_dns_carrier_gate() {
-    let node = cold_probe_vless_node("carrier-cold-probes");
-    let (generation, _) = OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-        std::slice::from_ref(&node),
-        1,
-        1,
-        1,
-        false,
-        None,
-    )
-    .unwrap();
-    let dns = generation.fork_for_dns().unwrap();
-    let held = dns.get(&node.id).unwrap().acquire_vless_carrier().unwrap();
-    let (http, http_guard) = crate::urltest::try_probe_runtime(
-        &generation,
-        &node,
-        crate::proxy::WarmRequirement::Session,
-    )
-    .unwrap();
-    let (udp, udp_guard) =
-        crate::urltest::try_probe_runtime(&dns, &node, crate::proxy::WarmRequirement::Udp).unwrap();
-    assert!(http_guard.is_some());
-    assert!(udp_guard.is_some());
-    for runtime in [&http, &udp] {
-        let error = runtime.acquire_vless_carrier().unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
-        ));
-    }
-
-    drop(held);
-    let held = http.acquire_vless_carrier().unwrap();
-    let error = udp.acquire_vless_carrier().unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<crate::proxy::PacketRejection>(),
-        Some(crate::proxy::PacketRejection::Capacity)
-    ));
-    drop(held);
-}
-
-#[test]
 fn reload_and_dns_share_the_startup_vless_carrier_ceiling() {
     let first_node = vless_node("carrier-first", honk_config::node::VlessMultiplex::Off);
     let (first, _) = OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
@@ -274,32 +232,6 @@ fn reload_and_dns_share_the_startup_vless_carrier_ceiling() {
     drop(successor_runtime.acquire_vless_carrier().unwrap());
 }
 
-#[test]
-fn zero_vless_carrier_ceiling_remains_zero_for_cold_probes() {
-    let node = cold_probe_vless_node("carrier-zero");
-    let (registry, _) = OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-        std::slice::from_ref(&node),
-        1,
-        1,
-        0,
-        false,
-        None,
-    )
-    .unwrap();
-    for requirement in [
-        crate::proxy::WarmRequirement::Session,
-        crate::proxy::WarmRequirement::Udp,
-    ] {
-        let (runtime, guard) =
-            crate::urltest::try_probe_runtime(&registry, &node, requirement).unwrap();
-        assert!(guard.is_some());
-        let error = runtime.acquire_vless_carrier().unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
-        ));
-    }
-}
 #[test]
 fn vless_runtime_reuse_is_path_exact() {
     use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpMux};

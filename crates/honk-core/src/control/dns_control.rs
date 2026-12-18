@@ -430,7 +430,7 @@ impl DnsController {
     ) -> bool {
         use crate::dns::outcome::{OutcomeStatus, ResponseClass};
         use crate::dns::projection::ProjectionObservation;
-        use honk_outbound::alive::IpVersion;
+        use honk_group::alive::IpVersion;
 
         let projection = &self.routing_projection;
         let snapshot = runtime.routing_projection();

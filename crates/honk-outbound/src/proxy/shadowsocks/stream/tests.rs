@@ -50,8 +50,8 @@ async fn authenticated_stream_corruption_is_a_node_failure() {
         .unwrap()
         .unwrap_err();
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::NodeFailure
+        crate::ScoreOutcome::from_io_error(&error),
+        crate::ScoreOutcome::NodeFailure
     );
 }
 

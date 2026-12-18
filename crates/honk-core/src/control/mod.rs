@@ -71,7 +71,7 @@ use honk_config::{
     types::{DialMode, NodeProtocol},
 };
 use honk_ebpf_common::*;
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use janitor::BpfJanitor;
 use socket2::{Domain, Socket, Type};
 use std::io;

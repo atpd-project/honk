@@ -10,7 +10,7 @@ use crate::control::udp_endpoint::{SourcePath, SourcePreparation, SourceScope, U
 use honk_config::node::{
     Node, OutboundConfig, ShadowsocksConfig, Socks5Config, TlsOptions, TrojanConfig,
 };
-use honk_outbound::alive::IpVersion;
+use honk_group::alive::IpVersion;
 use honk_outbound::proxy::{MultiTargetTransport, PreparedUdpTransport, ProxyRegistry};
 use honk_outbound::runtime::{NodeRuntime, OutboundRuntimeRegistry};
 use std::io;

@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use honk_adapter::{Lifecycle, StartStage};
 use honk_config::Config;
-use honk_outbound::group::{SelectionNetwork, SelectorNetworks};
+use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;

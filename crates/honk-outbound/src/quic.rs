@@ -16,7 +16,6 @@ mod stream;
 
 pub use packet_transport::{
     PacketTransportEndpoint, packet_transport_endpoint, packet_transport_endpoint_with_metrics,
-    quic_handshake_probe,
 };
 pub use stream::QuicBiStream;
 pub(crate) use stream::{QuicConnState, dial_quic_stream, exporter_auth, spawn_conn_reaper};

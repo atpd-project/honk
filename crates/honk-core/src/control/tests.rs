@@ -407,7 +407,7 @@ async fn test_resolve_udp_check_target() {
 
 #[tokio::test]
 async fn c24_dns_target_resolution_and_score_identity_agree() {
-    use honk_outbound::group::ScoreTarget;
+    use honk_group::group::ScoreTarget;
     for (value, address) in [
         ("[::1]", "[::1]:53"),
         ("[::1]:5353", "[::1]:5353"),
@@ -442,7 +442,7 @@ async fn c24_dns_target_resolution_and_score_identity_agree() {
 #[tokio::test]
 async fn quic_failure_trains_score_without_failing_dns_udp_health() {
     use honk_config::node::{Group, GroupPolicy};
-    use honk_outbound::group::{ScoreTarget, SelectionNetwork};
+    use honk_group::group::{ScoreTarget, SelectionNetwork};
 
     let node = udp_test_node();
     let mut other = node.clone();
@@ -509,7 +509,7 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
         .reload_runtime_config(candidate, Default::default())
         .await;
 
-    let result = honk_outbound::alive::UdpProber::probe_udp(
+    let result = honk_group::alive::UdpProber::probe_udp(
         &prober,
         node.id,
         Duration::from_millis(30),
@@ -539,7 +539,7 @@ async fn quic_failure_trains_score_without_failing_dns_udp_health() {
 #[tokio::test]
 async fn quic_probe_still_runs_when_dns_target_resolution_is_refused() {
     use honk_config::node::{Group, GroupPolicy};
-    use honk_outbound::group::GroupManager;
+    use honk_group::group::GroupManager;
 
     // Local DNS setup refusal must not suppress the independent Score handshake.
     let node = udp_test_node();
@@ -597,7 +597,7 @@ async fn quic_probe_still_runs_when_dns_target_resolution_is_refused() {
         manager.clone(),
     );
 
-    let result = honk_outbound::alive::UdpProber::probe_udp(
+    let result = honk_group::alive::UdpProber::probe_udp(
         &prober,
         node.id,
         Duration::from_millis(30),
@@ -1763,7 +1763,7 @@ async fn tcp_flow_over_a_chain_crosses_every_hop() -> anyhow::Result<()> {
     plane
         .group_manager()
         .read()
-        .set_selector_choice("G", "via", honk_outbound::group::SelectorNetworks::Both)
+        .set_selector_choice("G", "via", honk_group::group::SelectorNetworks::Both)
         .unwrap();
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
@@ -1828,7 +1828,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
     plane
         .group_manager()
         .read()
-        .set_selector_choice("G", "direct", honk_outbound::group::SelectorNetworks::Both)
+        .set_selector_choice("G", "direct", honk_group::group::SelectorNetworks::Both)
         .unwrap();
     #[cfg(feature = "native-api")]
     let mut plane = plane;
@@ -1880,7 +1880,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         handle
             .group_manager
             .read()
-            .set_selector_choice("G", "block", honk_outbound::group::SelectorNetworks::Both)
+            .set_selector_choice("G", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         let mut after = Vec::new();
         handle.connection_tracker.visit(|entry, _| {
@@ -1903,7 +1903,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         handle
             .group_manager
             .read()
-            .set_selector_choice("G", "direct", honk_outbound::group::SelectorNetworks::Both)
+            .set_selector_choice("G", "direct", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         let echo = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_client = UdpSocket::bind("127.0.0.1:0").await?;
@@ -2381,7 +2381,7 @@ async fn tcp_tracker_keeps_the_dial_selection_snapshot() -> anyhow::Result<()> {
         .set_selector_choice(
             "devops",
             "us-163",
-            honk_outbound::group::SelectorNetworks::Both,
+            honk_group::group::SelectorNetworks::Both,
         )
         .unwrap();
     assert_eq!(

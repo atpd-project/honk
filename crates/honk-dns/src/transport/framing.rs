@@ -1,6 +1,6 @@
 //! Shared DNS stream framing helpers (RFC 7766 length-prefix).
 
-use honk_outbound::group::ScoreReporter;
+use honk_group::group::ScoreReporter;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

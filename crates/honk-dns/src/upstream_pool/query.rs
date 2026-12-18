@@ -48,9 +48,9 @@ fn retryable_error(error: anyhow::Error) -> anyhow::Result<anyhow::Error> {
 }
 
 fn admit_score_attempt(
-    feedback: Option<&honk_outbound::group::ScoreAttempt>,
-    original: &mut Option<honk_outbound::group::ScoreContinuation>,
-) -> anyhow::Result<Option<honk_outbound::group::ScoreBusinessGuard>> {
+    feedback: Option<&honk_group::group::ScoreAttempt>,
+    original: &mut Option<honk_group::group::ScoreContinuation>,
+) -> anyhow::Result<Option<honk_group::group::ScoreBusinessGuard>> {
     feedback
         .map(|feedback| {
             let business = feedback.begin()?;
@@ -407,7 +407,7 @@ impl UpstreamPool {
         entry: &UpstreamEntry,
         route: &DnsDialRoute,
         raw_query: &[u8],
-        business: Option<honk_outbound::group::ScoreBusinessGuard>,
+        business: Option<honk_group::group::ScoreBusinessGuard>,
         route_failures: &mut RouteFailures,
     ) -> anyhow::Result<Vec<u8>> {
         Box::pin(async move {
@@ -427,7 +427,7 @@ impl UpstreamPool {
                 }
                 Err(error) => {
                     if let Some(business) = business {
-                        let outcome = honk_outbound::group::ScoreOutcome::from_error(&error);
+                        let outcome = honk_group::group::ScoreOutcome::from_error(&error);
                         let outcome = route
                             .node
                             .as_ref()
@@ -449,7 +449,7 @@ impl UpstreamPool {
         entry: &UpstreamEntry,
         route: &DnsDialRoute,
         raw_query: &[u8],
-        original: &mut Option<honk_outbound::group::ScoreContinuation>,
+        original: &mut Option<honk_group::group::ScoreContinuation>,
         route_failures: &mut RouteFailures,
     ) -> anyhow::Result<Vec<u8>> {
         let exchange = async {
@@ -543,7 +543,7 @@ impl UpstreamPool {
         route: &DnsDialRoute,
         raw_query: &[u8],
         affinity_epoch: u64,
-        original: &mut Option<honk_outbound::group::ScoreContinuation>,
+        original: &mut Option<honk_group::group::ScoreContinuation>,
         route_failures: &mut RouteFailures,
     ) -> anyhow::Result<Vec<u8>> {
         if route.node.is_some() {

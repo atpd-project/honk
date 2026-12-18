@@ -9,7 +9,7 @@ use honk_config::node::{Node, OutboundConfig};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_config::subscription::{Subscription, SubscriptionHeader};
 use honk_config::types::NodeProtocol;
-use honk_outbound::group::GroupManager;
+use honk_group::group::GroupManager;
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry, ProxyStream, TcpOutbound};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

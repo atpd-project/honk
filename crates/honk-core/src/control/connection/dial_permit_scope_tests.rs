@@ -1,5 +1,5 @@
 use super::*;
-use honk_outbound::group::DialKey;
+use honk_group::group::DialKey;
 
 #[tokio::test]
 async fn dns_wait_timeout_remains_retryable_with_free_admission() {
@@ -302,8 +302,8 @@ fn retired_generation_dial_failures_do_not_poison_health() {
             .unwrap()
             .0;
     retired_generation.begin_retirement();
-    let live = honk_outbound::alive::AliveDialerSet::new();
-    let retired = honk_outbound::alive::AliveDialerSet::new();
+    let live = honk_group::alive::AliveDialerSet::new();
+    let retired = honk_group::alive::AliveDialerSet::new();
     let node_id = uuid::Uuid::new_v4();
 
     for _ in 0..50 {

@@ -1,8 +1,8 @@
 use super::*;
-use crate::group::ScoreOutcome;
+use crate::ScoreOutcome;
 use crate::proxy::{ProxyRegistry, node_failure, target_failure};
 use crate::runtime::OutboundRuntimeRegistry;
-use crate::test_support::{TCP_TARGET, assert_score_failure_scope, chain, node};
+use crate::test_support::{TCP_TARGET, chain, node};
 use base64::Engine as _;
 use honk_config::node::{OutboundConfig, TlsOptions, TrojanConfig};
 
@@ -114,7 +114,6 @@ async fn truncated_hy2_proxy_response_survives_exit_tls_and_reality_setup() {
                 error.root_cause().to_string(),
                 "Hysteria2 TCP response truncated",
             );
-            assert_score_failure_scope(&via, &[outcome], false, 1, 1);
             check.send(()).unwrap();
         };
         tokio::time::timeout(TIMEOUT * 2, async {

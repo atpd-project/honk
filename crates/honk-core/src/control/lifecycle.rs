@@ -964,7 +964,7 @@ mod tests;
 async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -> anyhow::Result<()>
 {
     use crate::control::tests::support::{canonical_socks5, control_plane};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, DialRef, dial_failure_scope};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1230,8 +1230,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     use crate::test_support::routed_udp::{
         PASSWORD, Peer, dns_reply, front as serve_front, trojan_peer,
     };
-    use honk_outbound::alive::{ProbeCancellation, RouteHttpProber};
-    use honk_outbound::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{ProbeCancellation, RouteHttpProber};
+    use honk_group::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::proxy::{ChainHopFailure, NodeFailure};
 
     let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

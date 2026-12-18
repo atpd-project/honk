@@ -19,6 +19,7 @@ native-api = ["honk-core/native-api"]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["clash-api", "userspace"] }
+honk-group.workspace = true
 honk-outbound.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

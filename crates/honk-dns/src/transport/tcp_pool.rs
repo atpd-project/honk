@@ -29,7 +29,7 @@ impl TcpPool {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
     ) -> anyhow::Result<Vec<u8>> {
         self.exchange_routed(raw_query, feedback, None).await
     }
@@ -37,7 +37,7 @@ impl TcpPool {
     pub async fn exchange_routed(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_outbound::group::ScoreBusinessGuard>,
+        feedback: Option<honk_group::group::ScoreBusinessGuard>,
         route: Option<RouteExchange<'_>>,
     ) -> anyhow::Result<Vec<u8>> {
         let routed = route.is_some();
@@ -58,7 +58,7 @@ impl TcpPool {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_outbound::group::ScoreReporter>,
+        reporter: Option<&honk_group::group::ScoreReporter>,
         routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
         idle_pool_exchange(

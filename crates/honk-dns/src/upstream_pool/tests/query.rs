@@ -751,7 +751,7 @@ async fn test_tcp_query_pooled() {
 async fn tcp_dns_through_a_chain_or_group_exit_crosses_both_hops_after_traffic_retirement() {
     use crate::test_support::{socks5_chain, socks5_relay};
     use crate::transport::{read_length_prefixed_into, write_length_prefixed};
-    use honk_outbound::group::GroupManager;
+    use honk_group::group::GroupManager;
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     for (outbound, id) in [("via", 0x4321), ("proxy", 0x4322)] {

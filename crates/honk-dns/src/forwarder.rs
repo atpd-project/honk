@@ -811,7 +811,7 @@ pub fn validate_dns_probe_response(query: &[u8], response: &[u8]) -> anyhow::Res
 /// come from the relay's own address.
 pub async fn udp_dns_probe(
     transport: &dyn honk_outbound::proxy::PacketTransport,
-) -> anyhow::Result<honk_outbound::alive::ProbeMeasurement> {
+) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     udp_dns_probe_exchange(transport, UdpProbeSend::Ordinary).await
 }
 
@@ -839,7 +839,7 @@ impl<'a> UdpProbeSend<'a> {
 pub async fn udp_dns_probe_exchange(
     transport: &dyn honk_outbound::proxy::PacketTransport,
     send: UdpProbeSend<'_>,
-) -> anyhow::Result<honk_outbound::alive::ProbeMeasurement> {
+) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     let query = dns_probe_query();
     let start = std::time::Instant::now();
     match send {
@@ -870,7 +870,7 @@ pub async fn udp_dns_probe_exchange(
         "DNS response peer mismatch"
     );
     validate_dns_probe_response(&query, &response[..length])?;
-    Ok(honk_outbound::alive::ProbeMeasurement {
+    Ok(honk_group::alive::ProbeMeasurement {
         latency: start.elapsed(),
         observed_at: std::time::SystemTime::now(),
     })

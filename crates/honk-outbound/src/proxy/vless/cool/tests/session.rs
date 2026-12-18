@@ -671,8 +671,8 @@ async fn end_error_and_physical_eof_fail_children() {
     let refused = second.read_u8().await.unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::ConnectionReset);
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&refused),
-        crate::group::ScoreOutcome::TargetFailure
+        crate::ScoreOutcome::from_io_error(&refused),
+        crate::ScoreOutcome::TargetFailure
     );
 
     let udp = open_xudp(
@@ -716,15 +716,15 @@ async fn end_error_and_physical_eof_fail_children() {
     .await
     .unwrap();
     let udp_error = udp.recv_packet(&mut [0; 1]).await.unwrap_err();
-    let source_failure = crate::group::ScoreOutcome::from_io_error(&udp_error);
+    let source_failure = crate::ScoreOutcome::from_io_error(&udp_error);
     assert!(matches!(
         source_failure,
-        crate::group::ScoreOutcome::SharedNodeFailure(_)
+        crate::ScoreOutcome::SharedNodeFailure(_)
     ));
     for target in [udp_target(), other_target] {
         let error = udp.send_to(target, None, b"late", None).await.unwrap_err();
         assert_eq!(
-            crate::group::ScoreOutcome::from_io_error(&error),
+            crate::ScoreOutcome::from_io_error(&error),
             source_failure,
             "late sends repeat the source's one END|ERROR event"
         );
@@ -765,14 +765,14 @@ async fn end_error_and_physical_eof_fail_children() {
     let _ = read_wire_frame(&mut wire).await;
     let _ = read_wire_frame(&mut wire).await;
     drop(wire);
-    let physical = crate::group::ScoreOutcome::from_io_error(&third.read_u8().await.unwrap_err());
+    let physical = crate::ScoreOutcome::from_io_error(&third.read_u8().await.unwrap_err());
     assert!(matches!(
         physical,
-        crate::group::ScoreOutcome::SharedNodeFailure(_)
+        crate::ScoreOutcome::SharedNodeFailure(_)
     ));
     assert_ne!(physical, source_failure);
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&fourth.read_u8().await.unwrap_err()),
+        crate::ScoreOutcome::from_io_error(&fourth.read_u8().await.unwrap_err()),
         physical,
         "one carrier failure is one episode"
     );

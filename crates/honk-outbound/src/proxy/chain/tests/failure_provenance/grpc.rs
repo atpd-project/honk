@@ -128,11 +128,9 @@ async fn established_grpc_retains_shadowsocks_auth_failure_and_distinguishes_str
                 if routed {
                     assert_eq!(dial_failure_scope(&error), DialFailureScope::Hop(0));
                 }
-                assert_score_failure_scope(&via, &[outcome], true, 1, 1);
             } else {
                 assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
                 assert_eq!(outcome, ScoreOutcome::Io(io::ErrorKind::ConnectionReset));
-                assert_score_failure_scope(&via, &[outcome], true, 1, 0);
             }
             check.send(()).unwrap();
         };

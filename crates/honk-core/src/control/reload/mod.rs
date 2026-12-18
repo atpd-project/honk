@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::RouteHealthRevision;
-use honk_outbound::group::{OwnedTarget, ScoreSelectionPlan, Target};
+use honk_group::alive::RouteHealthRevision;
+use honk_group::group::{OwnedTarget, ScoreSelectionPlan, Target};
 mod connectivity;
 mod dns;
 mod fingerprint;
@@ -52,15 +52,15 @@ pub(in crate::control) enum OutboundConstraint {
 
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedScorePlan {
-    pub(super) mode: honk_outbound::group::SelectionPlanMode,
+    pub(super) mode: honk_group::group::SelectionPlanMode,
     pub(super) targets: Vec<OwnedTarget>,
     pub(super) health_family: IpVersion,
     pub(super) route_revision: RouteHealthRevision,
-    pub(super) feedback: Vec<Option<honk_outbound::group::ScoreAttempt>>,
+    pub(super) feedback: Vec<Option<honk_group::group::ScoreAttempt>>,
     pub(super) selection_chains: Vec<Vec<String>>,
     pub(super) final_owners: Vec<Vec<String>>,
     #[cfg(feature = "native-api")]
-    pub(super) observation: Option<Arc<honk_outbound::group::observation::SelectionObservation>>,
+    pub(super) observation: Option<Arc<honk_group::group::observation::SelectionObservation>>,
 }
 
 fn own_score_plan(
@@ -103,8 +103,8 @@ fn own_score_plan(
 pub(super) fn resolve_urltest_retry_plan_for_target(
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
-    original: Option<&honk_outbound::group::ScoreContinuation>,
+    context: &honk_group::group::ScoreSelectionContext,
+    original: Option<&honk_group::group::ScoreContinuation>,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,
@@ -115,10 +115,10 @@ pub(super) fn resolve_urltest_retry_plan_for_target(
 pub(super) fn resolve_score_retry_plan_for_target(
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
     failed_node: uuid::Uuid,
     final_owners: &[String],
-    original: &honk_outbound::group::ScoreContinuation,
+    original: &honk_group::group::ScoreContinuation,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,
@@ -136,7 +136,7 @@ pub(super) fn resolve_outbound_plan_for_target(
     config: &Config,
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
     constraint: OutboundConstraint,
 ) -> ResolvedScorePlan {
     if matches!(constraint, OutboundConstraint::Group) {
@@ -149,7 +149,7 @@ pub(super) fn resolve_outbound_plan_for_target(
         OutboundConstraint::Any | OutboundConstraint::Group => false,
     } {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: Vec::new(),
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
@@ -164,7 +164,7 @@ pub(super) fn resolve_outbound_plan_for_target(
         && let Some(node) = config.builtin_node(outbound_name)
     {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: vec![OwnedTarget::node(node)],
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
@@ -201,13 +201,13 @@ pub(super) fn resolve_outbound_plan_for_target(
             None
         };
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: health_family
                 .map(|_| OwnedTarget::node(node.clone()))
                 .into_iter()
                 .collect(),
             health_family: health_family.unwrap_or(context.health_family),
-            route_revision: if context.network == honk_outbound::group::SelectionNetwork::Udp
+            route_revision: if context.network == honk_group::group::SelectionNetwork::Udp
                 && node.protocol() == NodeProtocol::Chain
                 && health_family.is_some()
             {
@@ -227,7 +227,7 @@ pub(super) fn resolve_outbound_plan_for_target(
     }
     if !config.groups().any(|group| group.name == outbound_name) {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: vec![OwnedTarget::node(Config::builtin_direct_node())],
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
@@ -244,7 +244,7 @@ pub(super) fn resolve_outbound_plan_for_target(
 pub(super) fn resolve_group_outbound_plan_for_target(
     group_manager: &GroupManager,
     group_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,

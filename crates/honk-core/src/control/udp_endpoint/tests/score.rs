@@ -1,7 +1,7 @@
 use super::*;
 use honk_config::group::{Group, GroupPolicy};
 use honk_config::node::Node;
-use honk_outbound::group::{
+use honk_group::group::{
     GroupManager, ScoreEvidenceQuestion, ScoreSelectionContext, ScoreVerificationState,
     SelectionNetwork,
 };
@@ -37,9 +37,9 @@ async fn accepted_udp_progress_changes_selection_before_endpoint_finishes() {
     );
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Udp,
-        probe_domain: honk_outbound::alive::ProbeDomain::DataUdp,
-        target_family: Some(honk_outbound::alive::IpVersion::V4),
-        health_family: honk_outbound::alive::IpVersion::V4,
+        probe_domain: honk_group::alive::ProbeDomain::DataUdp,
+        target_family: Some(honk_group::alive::IpVersion::V4),
+        health_family: honk_group::alive::IpVersion::V4,
         target: Some(target.into()),
     };
     let histories: Vec<Vec<_>> = nodes
@@ -82,7 +82,7 @@ async fn accepted_udp_progress_changes_selection_before_endpoint_finishes() {
         target,
         false,
         TEST_NODE_ID,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         Some(reporter),
     ));
     let pool = Arc::new(UdpEndpointPool::new());
@@ -101,7 +101,7 @@ async fn accepted_udp_progress_changes_selection_before_endpoint_finishes() {
         Arc::clone(&endpoint),
         lease.take_queue_receiver().unwrap(),
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("live", crate::stats::OutboundKind::Node),
     );
@@ -221,9 +221,9 @@ async fn delivered_udp_reply_restores_incumbent_protection_before_endpoint_finis
     );
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Udp,
-        probe_domain: honk_outbound::alive::ProbeDomain::DataUdp,
-        target_family: Some(honk_outbound::alive::IpVersion::V4),
-        health_family: honk_outbound::alive::IpVersion::V4,
+        probe_domain: honk_group::alive::ProbeDomain::DataUdp,
+        target_family: Some(honk_group::alive::IpVersion::V4),
+        health_family: honk_group::alive::IpVersion::V4,
         target: Some(target.into()),
     };
     for (index, node) in nodes.iter().enumerate() {
@@ -237,7 +237,7 @@ async fn delivered_udp_reply_restores_incumbent_protection_before_endpoint_finis
             reporter.rx(1);
             reporter.finish(ScoreOutcome::Success);
         }
-        let probe = feedback.with_source(honk_outbound::group::ScoreSource::HealthProbe);
+        let probe = feedback.with_source(honk_group::group::ScoreSource::HealthProbe);
         for _ in 0..8 {
             let reporter = probe.start();
             reporter.probe_latency(Duration::from_millis(100 + index as u64));
@@ -246,8 +246,8 @@ async fn delivered_udp_reply_restores_incumbent_protection_before_endpoint_finis
     }
     let aggregate = ScoreSelectionContext::aggregate(
         SelectionNetwork::Udp,
-        honk_outbound::alive::ProbeDomain::DataUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     );
     assert_eq!(
         manager
@@ -262,7 +262,7 @@ async fn delivered_udp_reply_restores_incumbent_protection_before_endpoint_finis
         .unwrap();
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let mut half_open = None;
     for flow in 0..4 {
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -276,7 +276,7 @@ async fn delivered_udp_reply_restores_incumbent_protection_before_endpoint_finis
             target,
             false,
             TEST_NODE_ID,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             Some(reporter),
         ));
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
@@ -434,14 +434,14 @@ async fn four_live_udp_drivers_establish_observed_usability_before_retirement() 
     );
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Udp,
-        probe_domain: honk_outbound::alive::ProbeDomain::DataUdp,
-        target_family: Some(honk_outbound::alive::IpVersion::V4),
-        health_family: honk_outbound::alive::IpVersion::V4,
+        probe_domain: honk_group::alive::ProbeDomain::DataUdp,
+        target_family: Some(honk_group::alive::IpVersion::V4),
+        health_family: honk_group::alive::IpVersion::V4,
         target: Some(target.into()),
     };
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let mut clients = Vec::new();
     let mut endpoints = Vec::new();
     let mut drivers = Vec::new();
@@ -460,7 +460,7 @@ async fn four_live_udp_drivers_establish_observed_usability_before_retirement() 
             target,
             false,
             node.id,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             Some(reporter),
         ));
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
@@ -578,9 +578,9 @@ async fn quic_stall_terminal_invalidates_aggregate_without_changing_alive_conges
     );
     let context = ScoreSelectionContext {
         network: SelectionNetwork::Udp,
-        probe_domain: honk_outbound::alive::ProbeDomain::DataUdp,
-        target_family: Some(honk_outbound::alive::IpVersion::V4),
-        health_family: honk_outbound::alive::IpVersion::V4,
+        probe_domain: honk_group::alive::ProbeDomain::DataUdp,
+        target_family: Some(honk_group::alive::IpVersion::V4),
+        health_family: honk_group::alive::IpVersion::V4,
         target: Some(target.into()),
     };
     for (index, node) in nodes.iter().enumerate() {
@@ -593,7 +593,7 @@ async fn quic_stall_terminal_invalidates_aggregate_without_changing_alive_conges
             reporter.rx(1);
             reporter.finish(ScoreOutcome::Success);
         }
-        let probe = feedback.with_source(honk_outbound::group::ScoreSource::HealthProbe);
+        let probe = feedback.with_source(honk_group::group::ScoreSource::HealthProbe);
         for _ in 0..8 {
             let reporter = probe.start();
             reporter.probe_latency(Duration::from_millis(10 + 90 * index as u64));
@@ -628,12 +628,12 @@ async fn quic_stall_terminal_invalidates_aggregate_without_changing_alive_conges
         target,
         false,
         TEST_NODE_ID,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::IpVersion::V4,
         Some(reporter),
     ));
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("127.0.0.1", 12345);
     let (first, queue_rx) = reserve_driver_packets(&pool, &stats, client, target, b"q", &[]);
     let (first_ack, ack) = oneshot::channel();
@@ -648,7 +648,7 @@ async fn quic_stall_terminal_invalidates_aggregate_without_changing_alive_conges
             alive_set: Arc::clone(&alive),
             outbound_tracker: stats.outbound_tracker("stalled", crate::stats::OutboundKind::Node),
             stats,
-            health_family: honk_outbound::alive::IpVersion::V4,
+            health_family: honk_group::alive::IpVersion::V4,
         },
         UdpDriverStart {
             first,

@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::RouteHealthRevision;
-use honk_outbound::group::{DialKey, OwnedTarget};
+use honk_group::alive::RouteHealthRevision;
+use honk_group::group::{DialKey, OwnedTarget};
 use std::collections::HashSet;
 
 pub(super) fn tcp_relay_score_outcome(error: &anyhow::Error) -> crate::group::ScoreOutcome {

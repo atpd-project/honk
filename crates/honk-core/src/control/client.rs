@@ -1,9 +1,9 @@
 //! Shared command client for state changes that must serialize with reload.
 
 #[cfg(feature = "native-api")]
-use honk_outbound::group::SelectorMember;
+use honk_group::group::SelectorMember;
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
-use honk_outbound::group::SelectorNetworks;
+use honk_group::group::SelectorNetworks;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
@@ -156,12 +156,12 @@ impl super::ControlPlane {
                 let selected = manager
                     .group_members(&name)
                     .find_map(|member| match member {
-                        honk_outbound::group::GroupMember::Node(node)
+                        honk_group::group::GroupMember::Node(node)
                             if node.id.to_string() == member_id =>
                         {
                             Some(SelectorMember::Node(node.id))
                         }
-                        honk_outbound::group::GroupMember::Group(group)
+                        honk_group::group::GroupMember::Group(group)
                             if catalog.groups.get(&group.name) == Some(&member_id) =>
                         {
                             Some(SelectorMember::Group(group.name.clone()))
@@ -199,8 +199,8 @@ impl super::ControlPlane {
         let mut selected = Vec::new();
         if group.interrupt_connections {
             for (network, label) in [
-                (honk_outbound::group::SelectionNetwork::Tcp, "tcp"),
-                (honk_outbound::group::SelectionNetwork::Udp, "udp"),
+                (honk_group::group::SelectionNetwork::Tcp, "tcp"),
+                (honk_group::group::SelectionNetwork::Udp, "udp"),
             ] {
                 if networks.contains(network) {
                     selected.push((
@@ -296,11 +296,11 @@ fn native_group_name(
 }
 
 #[cfg(any(feature = "native-api", feature = "clash-api"))]
-fn selection_error(error: honk_outbound::group::SelectorError) -> ControlError {
+fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     match error {
-        honk_outbound::group::SelectorError::GroupNotFound => ControlError::NotFound,
-        honk_outbound::group::SelectorError::RevisionExhausted => ControlError::Unavailable,
-        honk_outbound::group::SelectorError::IsSelector => ControlError::Conflict,
+        honk_group::group::SelectorError::GroupNotFound => ControlError::NotFound,
+        honk_group::group::SelectorError::RevisionExhausted => ControlError::Unavailable,
+        honk_group::group::SelectorError::IsSelector => ControlError::Conflict,
         _ => ControlError::Unsupported,
     }
 }

@@ -25,8 +25,8 @@ async fn test_synack_with_data_surfaces_open_error() {
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
     assert!(err.to_string().contains("refused"));
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&err),
-        crate::group::ScoreOutcome::TargetFailure
+        crate::ScoreOutcome::from_io_error(&err),
+        crate::ScoreOutcome::TargetFailure
     );
     assert!(!session.is_closed(), "target refusal keeps the session");
     assert!(!session.streams.lock().unwrap().contains_key(&stream.sid));
@@ -95,7 +95,7 @@ async fn reused_v2_session_requires_synack_within_deadline() {
         "a silent carrier takes no new streams"
     );
     let error = third.read_u8().await.unwrap_err();
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
 
     tokio::time::advance(SILENT_SESSION_GRACE).await;
     tokio::task::yield_now().await;
@@ -108,7 +108,7 @@ async fn reused_v2_session_requires_synack_within_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn silent_window_reports_one_node_failure_episode() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
 
     let (session, mut server) = establish_test_session("127.0.0.1:443").await;
     expect_handshake(&mut server).await;
@@ -369,11 +369,11 @@ async fn synack_timeout_on_active_session_resets_only_the_stream() {
     let err = second.read(&mut buf).await.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&err),
-        crate::group::ScoreOutcome::TargetFailure
+        crate::ScoreOutcome::from_io_error(&err),
+        crate::ScoreOutcome::TargetFailure
     );
     let service_error = uot.recv_packet(&mut buf).await.unwrap_err();
-    assert!(crate::group::ScoreOutcome::from_io_error(&service_error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&service_error).is_node_failure());
     let n = first.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b"ok", "the sibling stream keeps its data");
     let (cmd, sid, _) = read_frame(&mut server).await.unwrap();
@@ -435,7 +435,7 @@ async fn silent_window_resets_only_the_open_and_a_recovering_carrier_survives() 
     tokio::time::advance(SYNACK_TIMEOUT + Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
     let error = third.read_u8().await.unwrap_err();
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
     assert!(!session.is_closed());
     assert!(session.streams.lock().unwrap().contains_key(&first.sid));
     assert!(session.streams.lock().unwrap().contains_key(&second.sid));

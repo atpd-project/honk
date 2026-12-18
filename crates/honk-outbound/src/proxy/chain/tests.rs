@@ -1,5 +1,5 @@
 use super::*;
-use crate::group::ScoreOutcome;
+use crate::ScoreOutcome;
 use crate::proxy::{
     DialFailureScope, DialRef, NodeFailure, ProxyRegistry, TargetFailure, dial_failure_scope,
     failed_hop, node_failure, target_failure,
@@ -124,7 +124,6 @@ async fn an_earlier_hop_target_failure_is_a_chain_failure() {
 
 #[tokio::test]
 async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_not() {
-    use crate::group::{OwnedTarget, RoutedTarget};
     use std::sync::atomic::Ordering;
 
     let ingress = socks5_relay(Vec::new(), true).await;
@@ -134,23 +133,14 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
     let exit = socks5("exit", "127.0.0.1", 9);
     let configured = chain(&[&front, &mid]);
     let route = route(&configured, &[&front, &mid, &exit]);
-    let standalone = OwnedTarget::node(configured.clone());
-    let mut routed = OwnedTarget::node(configured.clone());
-    routed.route = Some(Box::new(RoutedTarget {
-        route,
-        hop_names: [front.name.clone(), mid.name.clone(), exit.name.clone()].into(),
-    }));
+    let configured_id = configured.id;
     let generation =
-        Arc::new(OutboundRuntimeRegistry::build(&[configured.clone(), front, mid, exit]).unwrap());
+        Arc::new(OutboundRuntimeRegistry::build(&[configured, front, mid, exit]).unwrap());
     let registry = ProxyRegistry::default_resolver().unwrap();
-    for (owner_target, scope, owner) in [
-        (
-            &standalone,
-            DialFailureScope::Prefix(1),
-            Some(configured.id),
-        ),
-        (&routed, DialFailureScope::Prefix(1), Some(configured.id)),
-        (&routed, DialFailureScope::Prefix(2), None),
+    for (dial, scope) in [
+        (DialRef::Node(configured_id), DialFailureScope::Prefix(1)),
+        (DialRef::Route(&route), DialFailureScope::Prefix(1)),
+        (DialRef::Route(&route), DialFailureScope::Prefix(2)),
     ] {
         ingress
             .refuse
@@ -158,7 +148,7 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
         let error = registry
             .dial_ref(
                 Arc::clone(&generation),
-                owner_target.dial_ref(),
+                dial,
                 target(),
                 None,
                 Duration::from_secs(1),
@@ -166,7 +156,6 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
             .await
             .unwrap_err();
         assert_eq!(dial_failure_scope(error.as_ref()), scope);
-        assert_eq!(owner_target.failure_owner(&error), owner);
     }
     assert_eq!(middle.requests(), ["127.0.0.1:9"]);
 }
@@ -409,9 +398,7 @@ async fn three_hops_carry_udp_to_the_exit() {
 #[tokio::test]
 async fn four_hop_configured_chain_and_nested_group_route_carry_udp() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        use crate::alive::{IpVersion, ProbeDomain};
-        use crate::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
-        use honk_config::group::Group;
+        use honk_config::group_graph::{Composed, compose};
 
         let server = trojan_udp_echo().await;
         let inner = socks5_relay(vec![("land.test", server)], false).await;
@@ -422,44 +409,17 @@ async fn four_hop_configured_chain_and_nested_group_route_carry_udp() {
         let next = socks5("inner", "inner.test", inner.addr.port());
         let land = trojan_exit("land", "land.test", server.port());
         let via = chain(&[&front, &mid, &next, &land]);
-        let groups = [
-            Group {
-                name: "first".into(),
-                nodes: vec![front.id],
-                exit: Some(mid.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "second".into(),
-                groups: vec!["first".into()],
-                exit: Some(next.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "last".into(),
-                groups: vec!["second".into()],
-                exit: Some(land.name.clone()),
-                ..Default::default()
-            },
-        ];
         let hops = [front.id, mid.id, next.id, land.id];
-        let chain_id = via.id;
-        let nodes = [via, front, mid, next, land];
-        let manager = GroupManager::new(&groups, &nodes);
-        let context = ScoreSelectionContext::aggregate(
-            SelectionNetwork::Udp,
-            ProbeDomain::DataUdp,
-            IpVersion::V4,
-        );
-        let plan = manager.selection_plan_for_target("last", &context);
-        let [entry] = plan.entries.as_slice() else {
+        let Composed::Routed(route) = compose(front.id, &[front.id], [mid.id, next.id, land.id])
+        else {
             panic!("expected one route")
         };
-        let route = entry.route.as_deref().unwrap();
         assert_eq!(route.hops(), hops);
+        let chain_id = via.id;
+        let nodes = [via, front, mid, next, land];
         let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
         let registry = ProxyRegistry::default_resolver().unwrap();
-        for dial in [DialRef::Node(chain_id), DialRef::Route(route)] {
+        for dial in [DialRef::Node(chain_id), DialRef::Route(&route)] {
             let timeout = Duration::from_secs(3);
             let transport = match dial {
                 DialRef::Node(id) => {

@@ -12,7 +12,7 @@ use super::super::{
     UdpReplySocketFactory, queue_now,
 };
 use crate::stats::StatsManager;
-use honk_outbound::alive::{AliveDialerSet, IpVersion};
+use honk_group::alive::{AliveDialerSet, IpVersion};
 use honk_outbound::proxy::PacketTransport;
 use std::collections::HashMap;
 use std::io;

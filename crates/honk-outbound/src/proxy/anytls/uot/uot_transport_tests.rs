@@ -113,7 +113,7 @@ async fn uot_magic_refusal_is_not_a_target_failure() {
         .await
         .unwrap()
         .unwrap_err();
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
     assert!(!transport.session.is_closed());
 }
 

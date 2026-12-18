@@ -459,7 +459,7 @@ mod direct_endpoint_tests {
 #[cfg(all(unix, test))]
 mod packet_cause_tests {
     use super::*;
-    use honk_outbound::group::ScoreOutcome;
+    use honk_group::group::ScoreOutcome;
     use honk_outbound::proxy::{NodeFailure, PacketTransport};
     use std::{io, net::SocketAddr, sync::Arc};
 

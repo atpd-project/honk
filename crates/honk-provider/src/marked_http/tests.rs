@@ -146,7 +146,7 @@ fn direct_routing() -> crate::download_route::SharedOutbounds {
             honk_router::Router::new(&[], "direct").unwrap(),
         )),
         group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(
-            honk_outbound::group::GroupManager::new(&config.groups_vec(), &config.nodes_vec()),
+            honk_group::group::GroupManager::new(&config.groups_vec(), &config.nodes_vec()),
         ))),
         config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
         proxy_registry: Arc::new(honk_outbound::proxy::ProxyRegistry::new()),

@@ -493,8 +493,8 @@ async fn stream_capacity_race_is_a_health_neutral_refusal() {
         Some(crate::proxy::PacketRejection::Capacity)
     );
     assert_eq!(
-        crate::group::ScoreOutcome::from_error(&error),
-        crate::group::ScoreOutcome::Rejected
+        crate::ScoreOutcome::from_error(&error),
+        crate::ScoreOutcome::Rejected
     );
     assert_eq!(session.state(), SessionState::Active);
     #[cfg(feature = "flow-observation")]

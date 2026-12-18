@@ -15,7 +15,7 @@ use honk_config::types::NodeProtocol;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::wrap_tunnel;
-use crate::group::ScoreOutcome;
+use crate::ScoreOutcome;
 use crate::proxy::{
     ProxyStream, TcpOutbound, TunnelDialOptions, TunnelUnsupported, tunnel_unsupported,
 };

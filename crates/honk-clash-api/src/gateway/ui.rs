@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_config::Config;
-use honk_outbound::group::{
+use honk_group::group::{
     ScoreAttempt, ScoreBusinessGuard, ScoreContinuation, ScoreOutcome, ScoreReporter,
     SharedGroupManager,
 };
@@ -751,8 +751,8 @@ mod tests {
     use honk_config::node::Node;
     use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
     use honk_config::types::NodeProtocol;
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::proxy::{ProtocolEntry, ProxyStream, TcpOutbound};
     use tokio::io::AsyncReadExt;
 
@@ -1422,8 +1422,8 @@ mod tests {
     #[tokio::test]
     async fn a_valid_routed_ui_reply_can_restore_health_before_zip_validation() {
         use self::socks5_test_support::{socks5_chain, socks5_relay};
-        use honk_outbound::alive::AliveDialerSet;
-        use honk_outbound::group::SelectorNetworks;
+        use honk_group::alive::AliveDialerSet;
+        use honk_group::group::SelectorNetworks;
         use honk_outbound::runtime::OutboundRuntimeRegistry;
 
         let front = socks5_relay().await;

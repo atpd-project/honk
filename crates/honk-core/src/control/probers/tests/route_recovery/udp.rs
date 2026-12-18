@@ -9,7 +9,7 @@ use honk_config::{
     node::{OutboundConfig, TlsOptions, TrojanConfig},
     routing::{RoutingCondition, RoutingOutbound, RoutingRule},
 };
-use honk_outbound::{alive::UdpRouteAdmission, group::SelectorNetworks};
+use honk_group::{alive::UdpRouteAdmission, group::SelectorNetworks};
 use std::io::ErrorKind;
 use tokio::{
     net::UdpSocket,
@@ -599,8 +599,8 @@ async fn stale_or_cancelled_routed_udp_recovery_keeps_the_prefix_down() {
 
 #[tokio::test]
 async fn collapsed_udp_recovery_rechecks_a_pending_native_send() {
-    use honk_outbound::alive::{ProbeCancellation, RouteHttpProber};
-    use honk_outbound::group::{DialKey, ExitCollapse};
+    use honk_group::alive::{ProbeCancellation, RouteHttpProber};
+    use honk_group::group::{DialKey, ExitCollapse};
     use honk_outbound::proxy::NodeFailure;
 
     for (withdraw, hold_reply) in [(false, false), (true, false), (true, true)] {
@@ -725,7 +725,7 @@ impl honk_outbound::proxy::PacketTransport for QueuedDnsProbe {
 #[tokio::test]
 async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
     use crate::dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
-    use honk_outbound::group::DialKey;
+    use honk_group::group::DialKey;
     use honk_outbound::proxy::{
         ChainHopFailure, DialRef, NodeFailure, PacketRejection, packet_rejection,
     };
@@ -808,7 +808,7 @@ async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
                 .settle_udp(
                     true,
                     tokio::time::Instant::now() + Duration::from_secs(1),
-                    &honk_outbound::alive::ProbeCancellation::default(),
+                    &honk_group::alive::ProbeCancellation::default(),
                 )
                 .notify();
         }

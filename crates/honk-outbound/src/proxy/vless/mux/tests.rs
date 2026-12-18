@@ -529,11 +529,11 @@ async fn carrier_failure_fans_out_and_stream_capacity_is_bounded() {
     let mut outcomes = Vec::new();
     for stream in [&mut first, &mut second] {
         let error = stream.read_exact(&mut byte).await.unwrap_err();
-        outcomes.push(crate::group::ScoreOutcome::from_io_error(&error));
+        outcomes.push(crate::ScoreOutcome::from_io_error(&error));
     }
     assert!(matches!(
         outcomes[0],
-        crate::group::ScoreOutcome::SharedNodeFailure(_)
+        crate::ScoreOutcome::SharedNodeFailure(_)
     ));
     assert_eq!(
         outcomes[0], outcomes[1],
@@ -638,8 +638,8 @@ async fn remote_no_error_close_keeps_half_close_failure_stream_scoped() {
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
         let error = stream.shutdown().await.unwrap_err();
         assert_eq!(
-            crate::group::ScoreOutcome::from_io_error(&error),
-            crate::group::ScoreOutcome::Io(io::ErrorKind::ConnectionReset)
+            crate::ScoreOutcome::from_io_error(&error),
+            crate::ScoreOutcome::Io(io::ErrorKind::ConnectionReset)
         );
         let mut sibling = Arc::clone(&session)
             .open_stream(
@@ -691,15 +691,15 @@ async fn mux_refusal_distinguishes_target_status_from_http_envelope() {
             .unwrap_or_else(|_| panic!("logical stream must open before lazy rejection"));
         let error = stream.read_u8().await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        let outcome = crate::group::ScoreOutcome::from_io_error(&error);
+        let outcome = crate::ScoreOutcome::from_io_error(&error);
         if envelope {
             assert!(outcome.is_node_failure(), "{outcome:?}");
         } else {
-            assert_eq!(outcome, crate::group::ScoreOutcome::TargetFailure);
+            assert_eq!(outcome, crate::ScoreOutcome::TargetFailure);
         }
         let repeated = stream.read_u8().await.unwrap_err();
         assert_eq!(
-            crate::group::ScoreOutcome::from_io_error(&repeated),
+            crate::ScoreOutcome::from_io_error(&repeated),
             outcome,
             "a replayed refusal is the same event"
         );

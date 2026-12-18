@@ -7,8 +7,8 @@ impl Worker {
         &mut self,
         mutation: Mutation,
         catalog: &honk_core::observe::catalog::Catalog,
-        group_manager: &honk_outbound::group::SharedGroupManager,
-        alive_set: &honk_outbound::alive::AliveDialerSet,
+        group_manager: &honk_group::group::SharedGroupManager,
+        alive_set: &honk_group::alive::AliveDialerSet,
     ) -> Result<Completion, ApiError> {
         self.service.manage_admission()?;
         let active = self.active.read().await.clone();

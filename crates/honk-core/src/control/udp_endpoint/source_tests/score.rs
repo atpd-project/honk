@@ -1,5 +1,5 @@
 use super::*;
-use honk_outbound::group::{GroupManager, ScoreVerificationState, SelectionNetwork};
+use honk_group::group::{GroupManager, ScoreVerificationState, SelectionNetwork};
 use std::pin::Pin;
 use std::task::Poll;
 
@@ -14,7 +14,7 @@ struct ScoreSourceFixture {
     targets: [SocketAddr; 4],
     pool: Arc<UdpEndpointPool>,
     stats: Arc<StatsManager>,
-    alive: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive: Arc<honk_group::alive::AliveDialerSet>,
     manager: GroupManager,
 }
 
@@ -34,7 +34,7 @@ impl ScoreSourceFixture {
             Arc::new(SourceReplySocketFactory::new(sockets)),
         ));
         let stats = Arc::new(StatsManager::new());
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let manager = GroupManager::new(
             &[honk_config::group::Group {
                 name: "score".into(),
@@ -120,7 +120,7 @@ impl ScoreSourceFixture {
                 .stats
                 .outbound_tracker("core-source-vless", crate::stats::OutboundKind::Node),
             stats: Arc::clone(&self.stats),
-            health_family: honk_outbound::alive::IpVersion::V4,
+            health_family: honk_group::alive::IpVersion::V4,
         };
         (
             endpoint,

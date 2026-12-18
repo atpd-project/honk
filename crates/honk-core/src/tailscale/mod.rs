@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
-use honk_outbound::group::ScoreOutcome;
+use honk_group::group::ScoreOutcome;
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::disco::PeerRoute;
 use honk_tailscale::engine::{

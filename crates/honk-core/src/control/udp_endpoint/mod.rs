@@ -13,7 +13,7 @@ use crate::ebpf::UdpFlowOwner;
 use crate::stats::{ActiveConnectionGuard, OutboundTracker, StatsManager};
 use bytes::Bytes;
 use dashmap::DashMap;
-use honk_outbound::group::{ScoreOutcome, ScoreReporter};
+use honk_group::group::{ScoreOutcome, ScoreReporter};
 use parking_lot::Mutex;
 pub(in crate::control) use source::UplinkStall;
 use std::collections::HashSet;
@@ -189,7 +189,7 @@ pub struct UdpEndpoint {
     upload: Arc<AtomicU64>,
     download: Arc<AtomicU64>,
     score_reporter: Option<ScoreReporter>,
-    health_family: honk_outbound::alive::IpVersion,
+    health_family: honk_group::alive::IpVersion,
     evidence: Option<Arc<UdpTrafficEvidence>>,
     #[cfg(test)]
     source_reply_hook: Mutex<Option<Arc<source::ReplyAdmissionHook>>>,
@@ -209,7 +209,7 @@ impl UdpEndpoint {
             relay_addr,
             false,
             node_id,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             None,
         )
     }
@@ -219,7 +219,7 @@ impl UdpEndpoint {
         relay_addr: SocketAddr,
         target_is_domain: bool,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         Self::new_inner(
@@ -240,7 +240,7 @@ impl UdpEndpoint {
         reply_socket: Arc<ReplySocket>,
         flow_tracker: OutboundTracker,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         Self::new_inner(
@@ -264,7 +264,7 @@ impl UdpEndpoint {
         relay_addr: SocketAddr,
         target_is_domain: bool,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         let now = monotonic_nanos();

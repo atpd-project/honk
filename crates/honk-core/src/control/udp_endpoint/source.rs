@@ -131,9 +131,9 @@ pub(super) struct SourceOwner {
     next_alive_report_at: AtomicI64,
     pub(super) uplink_stall: UplinkStall,
     pool: std::sync::Weak<UdpEndpointPool>,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     node_id: uuid::Uuid,
-    health_family: honk_outbound::alive::IpVersion,
+    health_family: honk_group::alive::IpVersion,
     evidence: Option<Arc<UdpTrafficEvidence>>,
     node_tracker: OutboundTracker,
     stats: Arc<StatsManager>,
@@ -152,9 +152,9 @@ impl SourceOwner {
         transport: SourceTransport,
         runtime: Arc<NodeRuntime>,
         pool: &Arc<UdpEndpointPool>,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         node_tracker: OutboundTracker,
         stats: Arc<StatsManager>,
         source_permit: OwnedSemaphorePermit,
@@ -393,7 +393,7 @@ impl SourceOwner {
         let ordinary = if scoped.is_none() && evidence.is_none_or(|evidence| !evidence.is_route()) {
             self.alive_set.settle_available_traffic(
                 self.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 self.health_family,
             )
         } else {
@@ -877,9 +877,9 @@ impl UdpEndpointPool {
         target: SocketAddr,
         target_domain: Option<&str>,
         connect_timeout: Duration,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         stats: Arc<StatsManager>,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         speculative: bool,
     ) -> anyhow::Result<SourcePreparation> {
         let scope = SourceScope::new(&runtime, client, path, reply_destination);
@@ -1090,7 +1090,7 @@ impl UdpEndpointPool {
             }
             owner.alive_set.report_unavailable_traffic(
                 owner.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 owner.health_family,
             );
         }

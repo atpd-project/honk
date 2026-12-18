@@ -335,7 +335,7 @@ async fn a_slow_member_does_not_starve_later_members_of_the_deadline() {
 #[tokio::test]
 async fn members_beyond_the_concurrency_bound_still_report_deadline_or_cancelled() {
     let mut members = Vec::new();
-    for _ in 0..honk_outbound::urltest::URLTEST_MAX_CONCURRENT {
+    for _ in 0..honk_group::urltest::URLTEST_MAX_CONCURRENT {
         members.push(socks_member(true).await);
     }
     members.push(socks_member(false).await);

@@ -1,14 +1,13 @@
 use std::{error::Error, sync::Arc};
 
-use honk_outbound::{
+use honk_group::{
     alive::{
         IpVersion, ProbeDomain, RouteHealthRevision, UdpBareReply, UdpHealthNotifications,
         UdpHopRole, UdpRouteAdmission,
     },
     group::{ExitCollapse, GroupManager, OwnedTarget, ScoreOutcome, ScoreReporter},
-    proxy::DialFailureScope,
-    runtime::OutboundRuntimeRegistry,
 };
+use honk_outbound::{proxy::DialFailureScope, runtime::OutboundRuntimeRegistry};
 
 pub(in crate::control) struct UdpTrafficEvidence {
     manager: Arc<GroupManager>,

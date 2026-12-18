@@ -26,11 +26,7 @@ async fn native_tcp_delete_closes_both_peers_without_recording() -> anyhow::Resu
             .handle
             .group_manager
             .read()
-            .set_selector_choice(
-                "inner",
-                "block",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("inner", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         let connection = tracker.snapshot().pop().unwrap();
         assert_eq!(

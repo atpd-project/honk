@@ -214,7 +214,7 @@ pub type SharedRoutingPlan = Arc<parking_lot::RwLock<ActiveRoutingPlan>>;
 impl ActiveRoutingPlan {
     pub fn new(
         plan: Arc<RoutingPushPlan>,
-        manager: &honk_outbound::group::GroupManager,
+        manager: &honk_group::group::GroupManager,
         generation: u64,
         config: &Arc<honk_config::Config>,
     ) -> Self {
@@ -254,8 +254,8 @@ impl ActiveRoutingPlan {
 
     pub fn rebind_manager(
         &mut self,
-        old: &honk_outbound::group::GroupManager,
-        new: &honk_outbound::group::GroupManager,
+        old: &honk_group::group::GroupManager,
+        new: &honk_group::group::GroupManager,
         config: &Arc<honk_config::Config>,
     ) {
         self.rebind_requires_commit = false;
@@ -279,7 +279,7 @@ impl ActiveRoutingPlan {
 
     pub fn composition(
         plan: &RoutingPushPlan,
-        manager: &honk_outbound::group::GroupManager,
+        manager: &honk_group::group::GroupManager,
     ) -> [bool; USER_SLOTS] {
         let mut capable = [false; USER_SLOTS];
         for (value, (_, name)) in capable.iter_mut().zip(&plan.group_slots) {

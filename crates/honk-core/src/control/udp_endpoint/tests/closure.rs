@@ -112,7 +112,7 @@ async fn udp_close_waits_for_driver_and_exact_backend_ack() {
                 Arc::clone(&endpoint),
                 queue,
                 test_reply_socket().await,
-                Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+                Arc::new(honk_group::alive::AliveDialerSet::new()),
                 Arc::clone(&stats),
                 stats.outbound_tracker("direct", crate::stats::OutboundKind::Builtin),
             );

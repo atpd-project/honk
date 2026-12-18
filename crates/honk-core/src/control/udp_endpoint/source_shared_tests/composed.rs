@@ -140,7 +140,7 @@ async fn composed_source_installation_drops_a_second_prepared_carrier() {
 #[tokio::test]
 async fn collapsed_first_datagram_uses_the_selecting_view_until_admission() {
     use crate::control::reload::resolve_group_outbound_plan_for_target;
-    use honk_outbound::group::{ExitCollapse, SelectorNetworks};
+    use honk_group::group::{ExitCollapse, SelectorNetworks};
     use honk_outbound::proxy::{PacketRejection, packet_rejection};
 
     let fixture = Fixture::new(false, 4).await;

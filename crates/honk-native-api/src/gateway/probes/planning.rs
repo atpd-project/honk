@@ -298,8 +298,8 @@ fn plan(
                 .ok_or_else(|| configured("No HTTP check URL is configured", &URLS))?;
             let method = &config.runtime().tcp_check_http_method;
             let http =
-                honk_outbound::urltest::health_http_probe_request(url, method).map_err(|_| {
-                    if honk_outbound::urltest::probe_method(method).is_err() {
+                honk_group::urltest::health_http_probe_request(url, method).map_err(|_| {
+                    if honk_group::urltest::probe_method(method).is_err() {
                         configured(
                             "The configured HTTP check method is not usable",
                             &["tcp_check_http_method"],

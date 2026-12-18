@@ -109,8 +109,8 @@ pub mod test_support {
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
 }
 
-pub use honk_outbound::alive as outbound;
-pub use honk_outbound::group;
+pub use honk_group::alive as outbound;
+pub use honk_group::group;
 pub use honk_outbound::proxy;
 
 /// Build-time release tag or Git description; package version without Git metadata.

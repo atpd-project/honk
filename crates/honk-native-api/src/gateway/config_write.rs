@@ -108,11 +108,6 @@ impl SourceFile {
         self.hash.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn same_target(&self, other: &Self) -> bool {
-        same_inode(&self.metadata, &other.metadata)
-    }
-
     /// The callback must recheck the accepted root and complete dependency set.
     /// Neither this check nor the subsequent rename locks out external editors.
     pub(crate) fn replace(
@@ -314,16 +309,6 @@ pub(crate) struct InstalledFile {
 }
 
 impl StagedFile {
-    #[cfg(test)]
-    pub(crate) fn sha256(&self) -> &str {
-        &self.hash
-    }
-
-    #[cfg(test)]
-    pub(crate) fn same_target(&self, other: &SourceFile) -> bool {
-        self.source.same_target(other)
-    }
-
     #[cfg(test)]
     pub(crate) fn recheck(&self) -> Result<(), WriteError> {
         self.source.recheck()

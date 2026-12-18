@@ -239,10 +239,10 @@ pub(super) struct UdpDriverContext {
     pub(super) foreign_replies: Arc<ForeignReplySockets>,
     pub(super) client_addr: SocketAddr,
     pub(super) client_dst: SocketAddr,
-    pub(super) alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    pub(super) alive_set: Arc<honk_group::alive::AliveDialerSet>,
     pub(super) stats: Arc<StatsManager>,
     pub(super) outbound_tracker: OutboundTracker,
-    pub(super) health_family: honk_outbound::alive::IpVersion,
+    pub(super) health_family: honk_group::alive::IpVersion,
 }
 
 impl Drop for UdpDriverCleanupGuard {
@@ -365,8 +365,8 @@ pub(super) fn score_driver_outcome(
 
 fn report_flow_failure(
     endpoint: &UdpEndpoint,
-    alive_set: &honk_outbound::alive::AliveDialerSet,
-    family: honk_outbound::alive::IpVersion,
+    alive_set: &honk_group::alive::AliveDialerSet,
+    family: honk_group::alive::IpVersion,
     error: &io::Error,
 ) {
     if let Some(evidence) = &endpoint.evidence
@@ -376,7 +376,7 @@ fn report_flow_failure(
     } else {
         alive_set.report_unavailable_traffic(
             endpoint.node_id,
-            honk_outbound::alive::ProbeDomain::DataUdp,
+            honk_group::alive::ProbeDomain::DataUdp,
             family,
         );
     }
@@ -428,7 +428,7 @@ impl UdpEndpointPool {
         endpoint: Arc<UdpEndpoint>,
         queue_rx: mpsc::Receiver<QueuedDatagram>,
         reply_socket: impl Into<DriverReplySocket>,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         stats: Arc<StatsManager>,
         outbound_tracker: OutboundTracker,
     ) -> UdpDriverHandle {

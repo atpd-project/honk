@@ -30,7 +30,7 @@ use terminal::{wait_for_close, write_sniff_prefix};
 struct TcpDnsRoute {
     decision: super::routing::RoutingDecision,
     config: Arc<Config>,
-    group_manager: Arc<honk_outbound::group::GroupManager>,
+    group_manager: Arc<honk_group::group::GroupManager>,
     runtime: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     #[cfg(feature = "native-api")]
     native: Option<(u64, Arc<CatalogIdentity>)>,

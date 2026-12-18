@@ -21,7 +21,7 @@ pub(super) async fn receive_loop(
     foreign_replies: Arc<ForeignReplySockets>,
     client_addr: SocketAddr,
     client_dst: SocketAddr,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     stats: Arc<StatsManager>,
     outbound_tracker: OutboundTracker,
 ) -> io::Result<()> {
@@ -138,7 +138,7 @@ pub(super) async fn receive_loop(
             }
             alive_set.report_available_traffic(
                 endpoint.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 ipver,
             );
         }

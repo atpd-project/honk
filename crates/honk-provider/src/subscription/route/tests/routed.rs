@@ -138,7 +138,7 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
     use honk_dns::forwarder::{DnsUpstreamPool, build_dns_query};
     use honk_dns::routing::DnsRouter;
     use honk_dns::upstream_pool::UpstreamPool;
-    use honk_outbound::alive::AliveDialerSet;
+    use honk_group::alive::AliveDialerSet;
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     const REFUSED: [u8; 10] = [5, 5, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -439,7 +439,7 @@ async fn a_refused_score_admission_leaves_no_usable_node() {
 #[test]
 fn a_failed_download_settles_as_failure_not_cancellation() {
     use crate::download_route::settlement;
-    use honk_outbound::group::ScoreOutcome;
+    use honk_group::group::ScoreOutcome;
     assert_eq!(settlement(&Err("connection_failed")), ScoreOutcome::Other);
     assert_eq!(settlement(&Err("tls_failed")), ScoreOutcome::Other);
     assert_eq!(settlement(&Err("download_timeout")), ScoreOutcome::Timeout);

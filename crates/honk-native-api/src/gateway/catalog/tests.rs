@@ -2,7 +2,7 @@ use super::*;
 use crate::gateway::pages::{MAX_SNAPSHOTS, SNAPSHOT_TTL};
 use honk_config::group::GroupPolicy;
 use honk_core::observe::catalog::Catalog;
-use honk_outbound::alive::IpVersion;
+use honk_group::alive::IpVersion;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -312,7 +312,7 @@ fn native_reads_do_not_rotate_load_balance_wake_urltest_or_train_score() {
 
 #[test]
 fn group_health_falls_back_by_member_and_full_measurement_key() {
-    use honk_outbound::alive::{
+    use honk_group::alive::{
         GroupProbeContext, HealthMeasurement, HealthPurpose, HealthState, HealthTransport,
         HealthWarmth, ProbeDomain,
     };

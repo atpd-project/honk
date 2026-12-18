@@ -420,7 +420,7 @@ async fn vmess_does_not_certify_an_incomplete_response_or_an_unproved_ws_close()
                 "command extent" | "bad tag" | "bad terminal tag" | "bad tag after ordinary eof"
             ) {
                 assert!(
-                    crate::group::ScoreOutcome::from_io_error(&read_error).is_node_failure(),
+                    crate::ScoreOutcome::from_io_error(&read_error).is_node_failure(),
                     "{case}: {read_error}"
                 );
             }

@@ -72,8 +72,8 @@ async fn detached_capacity_refusal_is_health_neutral_and_rolls_back() {
         Some(crate::proxy::PacketRejection::Capacity)
     );
     assert_eq!(
-        crate::group::ScoreOutcome::from_error(&error),
-        crate::group::ScoreOutcome::Rejected
+        crate::ScoreOutcome::from_error(&error),
+        crate::ScoreOutcome::Rejected
     );
 
     drop(reservation);

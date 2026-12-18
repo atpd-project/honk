@@ -18,7 +18,7 @@ async fn native_shared_source_idle_keeps_reply_evidence_per_flow_view() {
         Arc::new(SourceReplySocketFactory::new([raw_a, raw_b])),
     ));
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let (removed_tx, mut removed_rx) = mpsc::channel(2);
     pool.set_remove_sink(removed_tx);
     let mut endpoints = Vec::new();
@@ -45,7 +45,7 @@ async fn native_shared_source_idle_keeps_reply_evidence_per_flow_view() {
                 Duration::from_secs(2),
                 Arc::clone(&alive),
                 Arc::clone(&stats),
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::IpVersion::V4,
                 false,
             )
             .await
@@ -60,7 +60,7 @@ async fn native_shared_source_idle_keeps_reply_evidence_per_flow_view() {
             Arc::new(pool.create_reply_socket(target).unwrap()),
             stats.outbound_tracker("core-source-vless", crate::stats::OutboundKind::Node),
             node.id,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             None,
         );
         endpoint

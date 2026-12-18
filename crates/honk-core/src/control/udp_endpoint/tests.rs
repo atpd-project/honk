@@ -208,7 +208,7 @@ async fn run_endpoint_driver(
     reply_socket: Arc<UdpSocket>,
     client_addr: SocketAddr,
     client_dst: SocketAddr,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     stats: Arc<StatsManager>,
     outbound_name: String,
     first: QueuedDatagram,
@@ -226,7 +226,7 @@ async fn run_endpoint_driver(
             alive_set,
             stats,
             outbound_tracker,
-            health_family: honk_outbound::alive::IpVersion::V4,
+            health_family: honk_group::alive::IpVersion::V4,
         },
         UdpDriverStart {
             first,
@@ -1710,7 +1710,7 @@ async fn udp_ready_endpoint_survives_ordinary_reload_cancellation() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -1767,7 +1767,7 @@ async fn local_reply_failures_do_not_become_upstream_failures() {
             EndpointReservation::Initializing(lease) => lease,
             _ => panic!("local reply fixture must initialize"),
         };
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let (first_ack, ack) = oneshot::channel();
         let result = tokio::time::timeout(
             Duration::from_secs(2),
@@ -1783,7 +1783,7 @@ async fn local_reply_failures_do_not_become_upstream_failures() {
                     stats: Arc::clone(&stats),
                     outbound_tracker: stats
                         .outbound_tracker("test-node", crate::stats::OutboundKind::Node),
-                    health_family: honk_outbound::alive::IpVersion::V4,
+                    health_family: honk_group::alive::IpVersion::V4,
                 },
                 UdpDriverStart {
                     first: lease.take_first().unwrap(),
@@ -1807,8 +1807,8 @@ async fn local_reply_failures_do_not_become_upstream_failures() {
             alive
                 .get_probe_history(
                     TEST_NODE_ID,
-                    honk_outbound::alive::ProbeDomain::DataUdp,
-                    honk_outbound::alive::IpVersion::V4
+                    honk_group::alive::ProbeDomain::DataUdp,
+                    honk_group::alive::IpVersion::V4
                 )
                 .is_empty()
         );
@@ -1876,7 +1876,7 @@ async fn udp_endpoint_reply_sources_follow_target_policy() {
                 source_a,
                 true,
                 TEST_NODE_ID,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::IpVersion::V4,
                 None,
             ))
         } else {
@@ -1899,7 +1899,7 @@ async fn udp_endpoint_reply_sources_follow_target_policy() {
             Arc::clone(&endpoint),
             queue_rx,
             reply_socket,
-            Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+            Arc::new(honk_group::alive::AliveDialerSet::new()),
             Arc::clone(&stats),
             stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
         );
@@ -2015,7 +2015,7 @@ async fn start_ordinary_flow(
         Arc::clone(&endpoint),
         queue_rx,
         reply_socket,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(stats),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -2102,7 +2102,7 @@ async fn udp_endpoint_worker_sends_first_then_fifo_followers() {
         test_reply_socket().await,
         client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         first,
@@ -2138,7 +2138,7 @@ async fn udp_endpoint_worker_rejects_stale_first_packet() {
         test_reply_socket().await,
         client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         first,
@@ -2174,7 +2174,7 @@ async fn udp_endpoint_worker_treats_stream_send_timeout_as_connection_dead() {
         test_reply_socket().await,
         client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         first,
@@ -2199,7 +2199,7 @@ async fn udp_endpoint_worker_treats_stream_send_timeout_as_connection_dead() {
 async fn udp_endpoint_worker_keeps_flow_alive_on_congested_steady_send() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.1", 12345);
     let dst = make_addr("8.8.8.8", 53);
     let relay = make_addr("192.168.1.1", 1080);
@@ -2239,8 +2239,8 @@ async fn udp_endpoint_worker_keeps_flow_alive_on_congested_steady_send() {
         alive
             .get_probe_history(
                 TEST_NODE_ID,
-                honk_outbound::alive::ProbeDomain::DataUdp,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::ProbeDomain::DataUdp,
+                honk_group::alive::IpVersion::V4,
             )
             .is_empty(),
         "send congestion must not report the node unavailable"
@@ -2251,7 +2251,7 @@ async fn udp_endpoint_worker_keeps_flow_alive_on_congested_steady_send() {
 async fn udp_endpoint_worker_keeps_first_packet_rejection_health_neutral() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.1", 12345);
     let dst = make_addr("8.8.8.8", 53);
     let relay = make_addr("192.168.1.1", 1080);
@@ -2288,8 +2288,8 @@ async fn udp_endpoint_worker_keeps_first_packet_rejection_health_neutral() {
         alive
             .get_probe_history(
                 TEST_NODE_ID,
-                honk_outbound::alive::ProbeDomain::DataUdp,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::ProbeDomain::DataUdp,
+                honk_group::alive::IpVersion::V4,
             )
             .is_empty()
     );
@@ -2299,7 +2299,7 @@ async fn udp_endpoint_worker_keeps_first_packet_rejection_health_neutral() {
 async fn udp_endpoint_worker_keeps_steady_packet_rejection_health_neutral() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.1", 12345);
     let dst = make_addr("8.8.8.8", 53);
     let relay = make_addr("192.168.1.1", 1080);
@@ -2335,8 +2335,8 @@ async fn udp_endpoint_worker_keeps_steady_packet_rejection_health_neutral() {
         alive
             .get_probe_history(
                 TEST_NODE_ID,
-                honk_outbound::alive::ProbeDomain::DataUdp,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::ProbeDomain::DataUdp,
+                honk_group::alive::IpVersion::V4,
             )
             .is_empty()
     );
@@ -2364,7 +2364,7 @@ async fn udp_endpoint_worker_blocked_flow_does_not_block_another() {
         test_reply_socket().await,
         blocked_client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         blocked_first,
@@ -2382,7 +2382,7 @@ async fn udp_endpoint_worker_blocked_flow_does_not_block_another() {
         test_reply_socket().await,
         ready_client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         stats,
         "test-node".to_owned(),
         ready_first,
@@ -2424,7 +2424,7 @@ async fn udp_endpoint_node_death_stops_after_blocked_first_send() {
         test_reply_socket().await,
         client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         first,
@@ -2478,7 +2478,7 @@ async fn udp_endpoint_node_death_stops_after_blocked_steady_send() {
         test_reply_socket().await,
         client,
         dst,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         "test-node".to_owned(),
         first,
@@ -2502,7 +2502,7 @@ async fn udp_endpoint_node_death_stops_after_blocked_steady_send() {
 async fn udp_endpoint_driver_reply_idle_timeout_cleans_up_once() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.1", 12345);
     let dst = make_addr("8.8.8.8", 53);
     let relay = make_addr("192.168.1.1", 1080);
@@ -2550,8 +2550,8 @@ async fn udp_endpoint_driver_reply_idle_timeout_cleans_up_once() {
     assert!(pool.is_empty());
     let history = alive.get_probe_history(
         TEST_NODE_ID,
-        honk_outbound::alive::ProbeDomain::DataUdp,
-        honk_outbound::alive::IpVersion::V4,
+        honk_group::alive::ProbeDomain::DataUdp,
+        honk_group::alive::IpVersion::V4,
     );
     assert_eq!(history.len(), 1);
     assert!(!history[0].success);
@@ -2569,7 +2569,7 @@ async fn udp_endpoint_driver_reply_idle_timeout_cleans_up_once() {
 async fn udp_endpoint_pool_shutdown_joins_blocked_ready_driver() {
     let pool = Arc::new(UdpEndpointPool::new());
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let client = make_addr("10.0.0.9", 43000);
     let dst = make_addr("8.8.4.4", 53);
     let relay = make_addr("192.168.1.1", 1080);
@@ -2631,8 +2631,8 @@ async fn udp_endpoint_pool_shutdown_joins_blocked_ready_driver() {
         alive
             .get_probe_history(
                 TEST_NODE_ID,
-                honk_outbound::alive::ProbeDomain::DataUdp,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::ProbeDomain::DataUdp,
+                honk_group::alive::IpVersion::V4,
             )
             .is_empty()
     );
@@ -2752,7 +2752,7 @@ async fn udp_endpoint_driver_receive_and_reply_errors_clean_up() {
     ] {
         let pool = Arc::new(UdpEndpointPool::new());
         let stats = Arc::new(StatsManager::new());
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let dst = make_addr("8.8.8.8", 53);
         let relay = make_addr("192.168.1.1", 1080);
         let (removed_tx, mut removed_rx) = tokio::sync::mpsc::channel(16);
@@ -2797,8 +2797,8 @@ async fn udp_endpoint_driver_receive_and_reply_errors_clean_up() {
         assert!(pool.is_empty());
         let history = alive.get_probe_history(
             TEST_NODE_ID,
-            honk_outbound::alive::ProbeDomain::DataUdp,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::ProbeDomain::DataUdp,
+            honk_group::alive::IpVersion::V4,
         );
         if upstream_failure {
             assert_eq!(history.len(), 1);
@@ -2853,7 +2853,7 @@ async fn udp_endpoint_receive_failure_cancels_blocked_steady_send_and_releases_p
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -2891,7 +2891,7 @@ async fn udp_driver_scores_transport_failure_before_synchronous_node_retirement(
     for failure_at in ["first", "retained", "steady"] {
         let pool = Arc::new(UdpEndpointPool::new());
         let stats = Arc::new(StatsManager::new());
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let client = make_addr("10.0.0.1", 12345);
         let dst = make_addr("8.8.8.8", 53);
         let relay = make_addr("192.168.1.1", 1080);
@@ -2913,11 +2913,11 @@ async fn udp_driver_scores_transport_failure_before_synchronous_node_retirement(
             nodes: nodes.iter().map(|node| node.id).collect(),
             ..Default::default()
         };
-        let manager = honk_outbound::group::GroupManager::new(&[group], &nodes);
-        let score_context = honk_outbound::group::ScoreSelectionContext::aggregate(
-            honk_outbound::group::SelectionNetwork::Udp,
-            honk_outbound::alive::ProbeDomain::DataUdp,
-            honk_outbound::alive::IpVersion::V4,
+        let manager = honk_group::group::GroupManager::new(&[group], &nodes);
+        let score_context = honk_group::group::ScoreSelectionContext::aggregate(
+            honk_group::group::SelectionNetwork::Udp,
+            honk_group::alive::ProbeDomain::DataUdp,
+            honk_group::alive::IpVersion::V4,
         );
         assert_eq!(
             manager
@@ -2947,7 +2947,7 @@ async fn udp_driver_scores_transport_failure_before_synchronous_node_retirement(
             relay,
             false,
             TEST_NODE_ID,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             Some(reporter),
         ));
         let (removed_tx, mut removed_rx) = tokio::sync::mpsc::channel(4);
@@ -2960,8 +2960,8 @@ async fn udp_driver_scores_transport_failure_before_synchronous_node_retirement(
         for _ in 0..49 {
             alive.report_unavailable_traffic(
                 TEST_NODE_ID,
-                honk_outbound::alive::ProbeDomain::DataUdp,
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::ProbeDomain::DataUdp,
+                honk_group::alive::IpVersion::V4,
             );
         }
 
@@ -3056,7 +3056,7 @@ async fn udp_endpoint_worker_failure_removes_tracker_once() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -3118,7 +3118,7 @@ async fn udp_endpoint_driver_panic_releases_all_resources_exactly_once() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("driver-node", crate::stats::OutboundKind::Node),
     );
@@ -3188,7 +3188,7 @@ async fn udp_endpoint_driver_abort_releases_ready_mapping_and_allows_reuse() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("driver-node", crate::stats::OutboundKind::Node),
     );
@@ -3266,7 +3266,7 @@ async fn udp_endpoint_worker_old_generation_cannot_remove_replacement() {
         Arc::clone(&old_endpoint),
         old_queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("test-node", crate::stats::OutboundKind::Node),
     );
@@ -3446,7 +3446,7 @@ async fn udp_endpoint_node_death_before_commit_sends_nothing() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("dead-node", crate::stats::OutboundKind::Node),
     );
@@ -3510,7 +3510,7 @@ async fn udp_endpoint_node_death_before_driver_start_sends_nothing() {
         Arc::clone(&endpoint),
         queue_rx,
         test_reply_socket().await,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker("dead-node", crate::stats::OutboundKind::Node),
     );

@@ -57,8 +57,7 @@ pub(in crate::control) fn selector_warm_candidates(
         .groups()
         .filter(|group| group.policy == GroupPolicy::Selector)
         .filter_map(|group| {
-            group_manager
-                .selector_warm_node(&group.name, honk_outbound::group::SelectionNetwork::Tcp)
+            group_manager.selector_warm_node(&group.name, honk_group::group::SelectionNetwork::Tcp)
         })
         .filter(|node| {
             !matches!(node.protocol(), NodeProtocol::Direct | NodeProtocol::Block)

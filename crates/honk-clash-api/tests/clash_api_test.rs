@@ -20,7 +20,7 @@ use honk_core::dns::routing::DnsRouter;
 use honk_core::mode::ModeState;
 use honk_core::state::StateDb;
 use honk_core::state::cache::CacheDb;
-use honk_outbound::alive::{IpVersion, ProbeDomain};
+use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_outbound::proxy::ProxyRegistry;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -478,9 +478,7 @@ async fn test_proxies_report_node_alive_from_measured_tcp_families() {
 
 #[tokio::test]
 async fn test_score_proxy_contract_and_put_rejection() {
-    use honk_outbound::group::{
-        ScoreOutcome, ScoreSelectionContext, ScoreTarget, SelectionNetwork,
-    };
+    use honk_group::group::{ScoreOutcome, ScoreSelectionContext, ScoreTarget, SelectionNetwork};
 
     let (a, b) = (make_node("node-a"), make_node("node-b"));
     let group = Group {
@@ -553,7 +551,7 @@ async fn test_score_proxy_contract_and_put_rejection() {
             .cache_db
             .as_ref()
             .unwrap()
-            .load_network_selector("auto", honk_outbound::group::SelectionNetwork::Tcp)
+            .load_network_selector("auto", honk_group::group::SelectionNetwork::Tcp)
             .is_none()
     );
     let body: serde_json::Value = client
@@ -569,7 +567,7 @@ async fn test_score_proxy_contract_and_put_rejection() {
 
 #[tokio::test]
 async fn test_automatic_group_pin_is_reported_as_now() {
-    use honk_outbound::group::{SelectorMember, SelectorNetworks};
+    use honk_group::group::{SelectorMember, SelectorNetworks};
 
     let (a, b) = (make_node("node-a"), make_node("node-b"));
     for policy in [
@@ -625,7 +623,7 @@ async fn test_automatic_group_pin_is_reported_as_now() {
 
 #[tokio::test]
 async fn score_stats_are_authenticated_deterministic_and_private() {
-    use honk_outbound::group::{ScoreSelectionContext, ScoreTarget, SelectionNetwork};
+    use honk_group::group::{ScoreSelectionContext, ScoreTarget, SelectionNetwork};
 
     let data_dir = tempfile::tempdir().unwrap();
     let fixture = serde_json::json!({
@@ -1611,7 +1609,7 @@ async fn test_group_delay_omits_failed_members() {
 
 #[tokio::test]
 async fn delay_owner_errors_distinguish_saturation_stop_and_failure() {
-    use honk_outbound::alive::HealthCheckError;
+    use honk_group::alive::HealthCheckError;
 
     // State-db setup fsyncs; under disk pressure it alone can exceed the owner deadline.
     let app = spawn_app("", "").await;
@@ -1668,7 +1666,7 @@ async fn delay_owner_errors_distinguish_saturation_stop_and_failure() {
 
 #[tokio::test]
 async fn test_score_group_delay_returns_current_winner_latency() {
-    use honk_outbound::group::{ScoreOutcome, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::group::{ScoreOutcome, ScoreSelectionContext, SelectionNetwork};
 
     let direct = Config::builtin_direct_node();
     let unreachable = make_node("unreachable");
@@ -1832,7 +1830,7 @@ async fn node_delay_resolver_refusal_does_not_demote_node() {
         return;
     }
     let app = spawn_app("", "").await;
-    honk_outbound::urltest::set_urltest_resolver(Arc::new(|host, port| {
+    honk_group::urltest::set_urltest_resolver(Arc::new(|host, port| {
         Box::pin(async move {
             if host == "packet-refusal.invalid" {
                 return Err(honk_outbound::proxy::PacketRejection::Policy.into());

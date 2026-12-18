@@ -17,7 +17,7 @@ async fn pending_attachment_survives_last_binding_retirement() {
         Arc::new(SourceReplySocketFactory::new([raw_a, raw_b])),
     ));
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let attach = async |target| {
         pool.prepare_source(
             &honk_outbound::proxy::ProxyRegistry::new(),
@@ -31,7 +31,7 @@ async fn pending_attachment_survives_last_binding_retirement() {
             Duration::from_secs(2),
             Arc::clone(&alive),
             Arc::clone(&stats),
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             false,
         )
         .await

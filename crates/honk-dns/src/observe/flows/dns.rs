@@ -759,7 +759,7 @@ pub fn route_upstream(
 pub type SelectionPath = Vec<super::record::Selection>;
 
 pub fn selection_evaluated(
-    observation: Option<&honk_outbound::group::observation::SelectionObservation>,
+    observation: Option<&honk_group::group::observation::SelectionObservation>,
 ) -> SelectionPath {
     let Some((observer, api)) = authority() else {
         return Vec::new();
@@ -797,8 +797,8 @@ pub fn selection_evaluated(
 pub fn selection_path(
     selections: &[super::record::Selection],
     chain: &[String],
-    dialed: &honk_outbound::group::OwnedTarget,
-    family: honk_outbound::alive::IpVersion,
+    dialed: &honk_group::group::OwnedTarget,
+    family: honk_group::alive::IpVersion,
 ) -> SelectionPath {
     let Some(observer) = flow_observation::current() else {
         return Vec::new();
@@ -845,7 +845,7 @@ pub fn outbound_evidence(
     outbound: &str,
     routing_source: RoutingSource,
     evaluation_id: Option<String>,
-    dialed: Option<&honk_outbound::group::OwnedTarget>,
+    dialed: Option<&honk_group::group::OwnedTarget>,
     target: SocketAddr,
     selection_path: SelectionPath,
 ) -> Option<super::record::OutboundAttempt> {

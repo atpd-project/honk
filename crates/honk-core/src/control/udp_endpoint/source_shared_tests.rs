@@ -7,8 +7,8 @@ use super::source_quic_tests::{BoundReplies, TEST_TIMEOUT, no_reply, received};
 use super::*;
 use async_trait::async_trait;
 use honk_config::node::{Node, OutboundConfig};
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_outbound::group::{
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{
     GroupManager, ScoreSelectionContext, ScoreVerificationState, SelectionNetwork,
 };
 use honk_outbound::proxy::{MultiTargetTransport, PacketTransport, PreparedUdpTransport};

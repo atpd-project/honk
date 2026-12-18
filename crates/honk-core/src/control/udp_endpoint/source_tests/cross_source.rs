@@ -43,7 +43,7 @@ async fn different_sources_share_only_aggregated_carriers() {
             Arc::new(SourceReplySocketFactory::new(reply_sockets)),
         ));
         let stats = Arc::new(StatsManager::new());
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let mut endpoints = Vec::new();
         let mut frames = Vec::new();
         let mut replies = HashMap::new();
@@ -63,7 +63,7 @@ async fn different_sources_share_only_aggregated_carriers() {
                     Duration::from_secs(2),
                     Arc::clone(&alive),
                     Arc::clone(&stats),
-                    honk_outbound::alive::IpVersion::V4,
+                    honk_group::alive::IpVersion::V4,
                     false,
                 )
                 .await
@@ -129,7 +129,7 @@ async fn rewritten_sources_keep_distinct_original_reply_addresses() {
         Arc::new(SourceReplySocketFactory::new(reply_sockets)),
     ));
     let stats = Arc::new(StatsManager::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let mut endpoints = Vec::new();
     let mut frames = Vec::new();
     let mut replies = HashMap::new();
@@ -148,7 +148,7 @@ async fn rewritten_sources_keep_distinct_original_reply_addresses() {
                 Duration::from_secs(2),
                 Arc::clone(&alive),
                 Arc::clone(&stats),
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::IpVersion::V4,
                 false,
             )
             .await
@@ -163,7 +163,7 @@ async fn rewritten_sources_keep_distinct_original_reply_addresses() {
             Arc::new(pool.create_reply_socket(original).unwrap()),
             stats.outbound_tracker("core-source-vless", crate::stats::OutboundKind::Node),
             node.id,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             None,
         ));
         assert!(lease.commit_ready(Arc::clone(&endpoint)));

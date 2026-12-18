@@ -30,12 +30,10 @@ use honk_config::Config;
 use honk_config::group::GroupPolicy;
 use honk_config::node::{Group, Node};
 use honk_config::types::NodeProtocol;
-use honk_outbound::alive::{AliveDialerSet, HealthCheckError, IpVersion, ProbeDomain, ProbeTicket};
-use honk_outbound::group::SelectionNetwork;
-use honk_outbound::group::{GroupManager, SharedGroupManager};
-use honk_outbound::urltest::{
-    urltest_group_with_feedback, urltest_node_in_generation_with_feedback,
-};
+use honk_group::alive::{AliveDialerSet, HealthCheckError, IpVersion, ProbeDomain, ProbeTicket};
+use honk_group::group::SelectionNetwork;
+use honk_group::group::{GroupManager, SharedGroupManager};
+use honk_group::urltest::{urltest_group_with_feedback, urltest_node_in_generation_with_feedback};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -928,7 +926,7 @@ async fn proxy_delay(
     s: Arc<ClashState>,
     name: String,
     query: DelayQuery,
-    cancel: honk_outbound::alive::ProbeCancellation,
+    cancel: honk_group::alive::ProbeCancellation,
 ) -> Response {
     let config = s.config.read().await;
 
@@ -1009,7 +1007,7 @@ async fn group_delay(
     config: tokio::sync::RwLockReadGuard<'_, Arc<Config>>,
     name: &str,
     query: &DelayQuery,
-    cancel: honk_outbound::alive::ProbeCancellation,
+    cancel: honk_group::alive::ProbeCancellation,
     view: GroupDelayView,
 ) -> Response {
     if !config.groups().any(|group| group.name == name) {
@@ -1117,7 +1115,7 @@ async fn get_outbound_stats(State(s): State<Arc<ClashState>>) -> Json<serde_json
         .score_reason_snapshot()
         .into_iter()
         .map(|group| {
-            let counters = |counters: honk_outbound::group::ScoreReasonCounters| {
+            let counters = |counters: honk_group::group::ScoreReasonCounters| {
                 serde_json::json!({
                     "coldExplore": counters.cold_explore,
                     "periodicExplore": counters.periodic_explore,

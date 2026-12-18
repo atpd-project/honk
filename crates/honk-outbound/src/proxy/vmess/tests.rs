@@ -556,7 +556,7 @@ async fn rejected_response_header_surfaces_as_stream_error() {
     .expect("the stream must settle once the relay fails")
     .expect_err("a rejected response header must not read as EOF");
     assert!(out.is_empty());
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
@@ -636,9 +636,9 @@ async fn response_header_eof_and_transport_failures_keep_scope_and_cause() {
         .expect("header transport failure must settle the returned stream")
         .expect_err("an absent or partial response header must not read as clean EOF");
         assert_eq!(error.kind(), kind);
-        let outcome = crate::group::ScoreOutcome::from_io_error(&error);
+        let outcome = crate::ScoreOutcome::from_io_error(&error);
         if prefix_len == 0 && clean_eof {
-            assert_eq!(outcome, crate::group::ScoreOutcome::Io(kind));
+            assert_eq!(outcome, crate::ScoreOutcome::Io(kind));
         } else {
             assert!(outcome.is_node_failure(), "{outcome:?}");
         }
@@ -653,7 +653,7 @@ async fn response_header_eof_and_transport_failures_keep_scope_and_cause() {
 
 #[tokio::test]
 async fn response_chunk_length_preserves_typed_carrier_failures_after_payload() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     use crate::proxy::error::IntermediateTargetFailure;
     use crate::proxy::{NodeFailure, PacketRejection, TargetFailure};
 
@@ -976,10 +976,10 @@ async fn accept_socks_for_vmess(listener: &tokio::net::TcpListener) -> TcpStream
 
 #[tokio::test]
 async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
-    use crate::group::{OwnedTarget, RoutedTarget, ScoreOutcome};
-    use crate::proxy::{DialFailureScope, ProxyRegistry, dial_failure_scope};
+    use crate::ScoreOutcome;
+    use crate::proxy::{DialFailureScope, DialRef, ProxyRegistry, dial_failure_scope};
     use crate::runtime::OutboundRuntimeRegistry;
-    use crate::test_support::{assert_score_failure_scope, chain, socks5};
+    use crate::test_support::{chain, socks5};
     use honk_config::group_graph::{Composed, compose};
     use std::time::Duration;
     use tokio::net::TcpListener;
@@ -988,37 +988,25 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
     let front = socks5("front", "127.0.0.1", listener.local_addr().unwrap().port());
     let vmess = chain_vmess_node();
     let configured = chain(&[&front, &vmess]);
+    let configured_id = configured.id;
     let Composed::Routed(route) = compose(configured.id, &[front.id, vmess.id], [vmess.id]) else {
         panic!("expected a route with the same physical hops as the chain");
     };
-    let standalone = OwnedTarget::node(configured.clone());
-    let mut routed = OwnedTarget::node(configured.clone());
-    routed.route = Some(Box::new(RoutedTarget {
-        route,
-        hop_names: [front.name.clone(), vmess.name.clone()].into(),
-    }));
     let generation = Arc::new(OutboundRuntimeRegistry::build(&[configured, front, vmess]).unwrap());
     let registry = ProxyRegistry::default_resolver().unwrap();
 
-    for (owned, expected, projected, hard_failures) in [
+    for (dial_ref, expected) in [
+        (DialRef::Node(configured_id), ScoreOutcome::NodeFailure),
         (
-            &standalone,
-            ScoreOutcome::NodeFailure,
-            ScoreOutcome::NodeFailure,
-            1,
-        ),
-        (
-            &routed,
+            DialRef::Route(&route),
             ScoreOutcome::Io(io::ErrorKind::ConnectionReset),
-            ScoreOutcome::RouteFailure,
-            0,
         ),
     ] {
         let client = async {
             let mut stream = registry
                 .dial_ref(
                     Arc::clone(&generation),
-                    owned.dial_ref(),
+                    dial_ref,
                     "127.0.0.1:8080".parse().unwrap(),
                     None,
                     Duration::from_secs(2),
@@ -1046,9 +1034,6 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
         assert_eq!(dial_failure_scope(&error), DialFailureScope::Unattributed);
         let outcome = ScoreOutcome::from_io_error(&error);
         assert_eq!(outcome, expected);
-        let score = owned.score_failure(outcome, &error);
-        assert_eq!(score, projected);
-        assert_score_failure_scope(&owned.node, &[score], true, hard_failures, hard_failures);
         let error = anyhow::Error::new(error);
         let cause = error.root_cause().downcast_ref::<io::Error>().unwrap();
         assert_eq!(cause.raw_os_error(), Some(libc::ECONNRESET));
@@ -1058,8 +1043,8 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
 
 #[tokio::test]
 async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset() {
-    use crate::group::{OwnedTarget, RoutedTarget, ScoreOutcome};
-    use crate::proxy::{DialFailureScope, ProxyRegistry, dial_failure_scope, failed_hop};
+    use crate::ScoreOutcome;
+    use crate::proxy::{DialFailureScope, DialRef, ProxyRegistry, dial_failure_scope, failed_hop};
     use crate::runtime::OutboundRuntimeRegistry;
     use crate::test_support::{TCP_TARGET, socks5};
     use honk_config::group_graph::{Composed, compose};
@@ -1074,11 +1059,6 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
         let Composed::Routed(route) = compose(front.id, &[front.id], [mid.id, exit.id]) else {
             panic!("expected three hops");
         };
-        let mut owned = OwnedTarget::node(front.clone());
-        owned.route = Some(Box::new(RoutedTarget {
-            route,
-            hop_names: [front.name.clone(), mid.name.clone(), exit.name.clone()].into(),
-        }));
         let middle_id = mid.id;
         let generation = Arc::new(OutboundRuntimeRegistry::build(&[front, mid, exit]).unwrap());
         let registry = ProxyRegistry::default_resolver().unwrap();
@@ -1109,7 +1089,7 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
         };
         let dial = registry.dial_ref(
             Arc::clone(&generation),
-            owned.dial_ref(),
+            DialRef::Route(&route),
             TCP_TARGET.parse().unwrap(),
             None,
             Duration::from_secs(2),
@@ -1123,14 +1103,12 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
             assert_eq!(dial_failure_scope(error.as_ref()), DialFailureScope::Hop(1));
             let located = failed_hop(&error).unwrap();
             assert_eq!((located.hop, located.node), (1, middle_id));
-            assert_eq!(owned.failure_owner(&error), Some(middle_id));
             assert!(ScoreOutcome::from_error(&error).is_node_failure());
         } else {
             assert_eq!(
                 dial_failure_scope(error.as_ref()),
                 DialFailureScope::Unattributed
             );
-            assert_eq!(owned.failure_owner(&error), None);
             let cause = error.root_cause().downcast_ref::<io::Error>().unwrap();
             assert_eq!(cause.raw_os_error(), Some(libc::ECONNRESET));
             assert!(!ScoreOutcome::from_error(&error).is_node_failure());

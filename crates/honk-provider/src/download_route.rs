@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use honk_config::Config;
 use honk_config::types::NodeProtocol;
-use honk_outbound::alive::{IpVersion, ProbeDomain, RouteHealthRevision, RouteHealthStamp};
-use honk_outbound::group::{
+use honk_group::alive::{IpVersion, ProbeDomain, RouteHealthRevision, RouteHealthStamp};
+use honk_group::group::{
     GroupManager, OwnedTarget, ScoreAttempt, ScoreBusinessGuard, ScoreContinuation, ScoreOutcome,
     ScoreSelectionContext, ScoreTarget, SelectionNetwork, SharedGroupManager, Target,
 };
@@ -436,7 +436,7 @@ impl DownloadProxy {
                 let entry = registry
                     .find(protocol)
                     .ok_or(honk_outbound::proxy::MissingProtocolHandler(protocol))?;
-                let (runtime, guard) = honk_outbound::urltest::try_probe_runtime(
+                let (runtime, guard) = honk_group::urltest::try_probe_runtime(
                     &self.generation,
                     node,
                     honk_outbound::proxy::WarmRequirement::Session,

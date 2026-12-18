@@ -6,14 +6,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use honk_config::{Config, node::Node};
-use honk_outbound::{
+use honk_group::{
     alive::{
         GroupProbeContext, HealthMeasurement, HealthObservation, HealthPurpose, HealthState,
         HealthTransport, HealthWarmth, IpVersion, ProbeDomain, ProbeMeasurement, ProbeTicket,
     },
     group::{GroupManager, GroupMember, SelectionNetwork},
-    runtime::OutboundRuntimeRegistry,
 };
+use honk_outbound::runtime::OutboundRuntimeRegistry;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -174,7 +174,7 @@ async fn truncated_upstream_response_is_not_cached_or_projected() {
         Arc::clone(&snapshot),
         crate::dns::projection::ProjectionObservation::Positive {
             domain: "example.com",
-            family: honk_outbound::alive::IpVersion::V4,
+            family: honk_group::alive::IpVersion::V4,
             ips: &[learned_ip],
             expires_at: tokio::time::Instant::now() + Duration::from_secs(30),
         },
@@ -262,8 +262,8 @@ async fn alias_failures_preserve_routing_projection() {
         let runtime = controller.runtime_provider().current();
         let snapshot = Arc::clone(runtime.routing_projection());
         for (family, ip) in [
-            (honk_outbound::alive::IpVersion::V4, v4),
-            (honk_outbound::alive::IpVersion::V6, v6),
+            (honk_group::alive::IpVersion::V4, v4),
+            (honk_group::alive::IpVersion::V6, v6),
         ] {
             controller.routing_projection.submit(
                 Arc::clone(&snapshot),
@@ -344,7 +344,7 @@ async fn projection_follows_query_family_until_nxdomain() {
         Arc::clone(&snapshot),
         crate::dns::projection::ProjectionObservation::Positive {
             domain: "example.com",
-            family: honk_outbound::alive::IpVersion::V6,
+            family: honk_group::alive::IpVersion::V6,
             ips: &[v6],
             expires_at: tokio::time::Instant::now() + Duration::from_secs(30),
         },

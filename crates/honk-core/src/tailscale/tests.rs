@@ -189,7 +189,7 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     let config = Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone())));
     let cfg_nodes = cfg.nodes_vec();
     let group_manager =
-        honk_outbound::group::GroupManager::new(&cfg.groups_vec(), &cfg_nodes).into_shared();
+        honk_group::group::GroupManager::new(&cfg.groups_vec(), &cfg_nodes).into_shared();
     let proxy_registry = Arc::new(ProxyRegistry::default_resolver().unwrap());
     let (runtime_registry, _) =
         honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
@@ -235,7 +235,7 @@ fn outbounds_for(cfg: &honk_config::Config) -> crate::download_route::SharedOutb
             crate::routing::Router::from_config(&cfg.routing).unwrap(),
         )),
         config: Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone()))),
-        group_manager: honk_outbound::group::GroupManager::new(&cfg.groups_vec(), &cfg_nodes)
+        group_manager: honk_group::group::GroupManager::new(&cfg.groups_vec(), &cfg_nodes)
             .into_shared(),
         proxy_registry: Arc::new(ProxyRegistry::default_resolver().unwrap()),
         runtime_registry: runtime_registry.into_shared(),

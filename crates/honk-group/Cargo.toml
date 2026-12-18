@@ -1,0 +1,57 @@
+[package]
+name = "honk-group"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-config.workspace = true
+honk-outbound.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+h2.workspace = true
+http.workspace = true
+libc.workspace = true
+lru.workspace = true
+parking_lot.workspace = true
+quinn.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+honk-outbound = { workspace = true, features = ["test-util"] }
+honk-transport = { workspace = true, features = ["test-util"] }
+base64.workspace = true
+boring.workspace = true
+chrono.workspace = true
+criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
+rcgen.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+stats_alloc = "0.1.10"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+rprx = ["honk-outbound/rprx"]
+flow-observation = ["honk-outbound/flow-observation"]
+owned-tasks = ["honk-outbound/owned-tasks"]
+
+[[bench]]
+name = "group_selection"
+harness = false
+
+[lints]
+workspace = true

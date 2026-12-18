@@ -496,7 +496,7 @@ async fn loopback_recovery(
 }
 
 fn train_score_setup(
-    manager: &honk_outbound::group::GroupManager,
+    manager: &honk_group::group::GroupManager,
     preferred: &Node,
     alternate: &Node,
     target: SocketAddr,

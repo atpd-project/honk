@@ -25,7 +25,7 @@ async fn non_200_download_failure_is_typed_and_retained_for_every_mode() {
                 assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
                 assert!(error.to_string().contains("HTTP 403"));
                 assert!(
-                    !crate::group::ScoreOutcome::from_io_error(&error).is_node_failure(),
+                    !crate::ScoreOutcome::from_io_error(&error).is_node_failure(),
                     "HTTP status is request-scoped"
                 );
                 let causal = anyhow::Error::new(error);
@@ -77,7 +77,7 @@ async fn packet_shutdown_waits_for_upload_status_and_retains_late_failure() {
         response(&mut upload.respond, 503, true);
         let error = shutdown.await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        assert!(!crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+        assert!(!crate::ScoreOutcome::from_io_error(&error).is_node_failure());
         assert!(
             anyhow::Error::new(error)
                 .chain()
@@ -119,7 +119,7 @@ async fn stream_shutdown_completes_at_upload_eof_and_retains_late_failure() {
             for error in errors {
                 assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
                 assert!(error.to_string().contains("HTTP 503"));
-                assert!(!crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+                assert!(!crate::ScoreOutcome::from_io_error(&error).is_node_failure());
                 assert!(
                     anyhow::Error::new(error)
                         .chain()

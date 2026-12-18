@@ -363,7 +363,7 @@ pub(crate) fn tunneled_hops_carry_udp<'hops, 'node, T>(
 
 /// Statically filter synthesized or configured UDP routes in the default build.
 /// A caller-provided registry still checks its actual slots before I/O.
-pub(crate) fn builtin_tunneled_udp_available<'a>(
+pub fn builtin_tunneled_udp_available<'a>(
     hops: &[uuid::Uuid],
     mut lookup: impl FnMut(&uuid::Uuid) -> Option<&'a Node>,
 ) -> bool {
@@ -373,7 +373,7 @@ pub(crate) fn builtin_tunneled_udp_available<'a>(
     })
 }
 
-pub(crate) fn builtin_udp_available(path: UdpPath<'_>) -> bool {
+pub fn builtin_udp_available(path: UdpPath<'_>) -> bool {
     let node = match path {
         UdpPath::Own(node) | UdpPath::Tunneled { exit: node } => node,
     };

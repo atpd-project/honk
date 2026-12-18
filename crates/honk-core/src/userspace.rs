@@ -1,5 +1,5 @@
 //! Unified cross-platform userspace [`InboundRouter`] backed by
-//! `honk_router::Router`, `honk_outbound::group::GroupManager`, and
+//! `honk_router::Router`, `honk_group::group::GroupManager`, and
 //! `honk_outbound::runtime::OutboundRuntimeRegistry`.
 //!
 //! Shared identically by Windows Wintun (`honk-box.exe`) and Linux/Unix
@@ -17,9 +17,9 @@ use honk_config::Config;
 use honk_config::node::Node;
 use honk_config::types::NodeProtocol;
 use honk_endpoint::{Endpoint, EndpointManager};
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{GroupManager, SelectionNetwork, SelectorNetworks};
 use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_outbound::group::{GroupManager, SelectionNetwork, SelectorNetworks};
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry, UdpSocketTransport};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use honk_router::{ConnectionInfo, Router};

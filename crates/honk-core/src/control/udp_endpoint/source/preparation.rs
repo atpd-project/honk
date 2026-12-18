@@ -7,11 +7,11 @@ pub(in crate::control) enum SourcePreparation {
         prepared: PreparedSourceTransport,
         source_permit: OwnedSemaphorePermit,
         runtime: Arc<NodeRuntime>,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         stats: Arc<StatsManager>,
         node_id: uuid::Uuid,
         node_name: String,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         evidence: Option<Arc<UdpTrafficEvidence>>,
     },
 }

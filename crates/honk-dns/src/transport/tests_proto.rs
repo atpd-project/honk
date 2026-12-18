@@ -387,7 +387,7 @@ async fn serve_one_doq_response(connection: &quinn::Connection) -> Vec<u8> {
 async fn quic_dns_queries_distinguish_exit_refusals_from_packet_dials() {
     use honk_config::Config;
     use honk_config::node::Group;
-    use honk_outbound::group::GroupManager;
+    use honk_group::group::GroupManager;
     use honk_outbound::proxy::{PacketRejection, packet_rejection};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
@@ -506,7 +506,8 @@ async fn quic_dns_queries_distinguish_exit_refusals_from_packet_dials() {
 async fn packet_dns_returns_verified_replies_via_selected_sibling_and_native_collapse() {
     use crate::test_support::routed_udp::{PASSWORD, Peer, trojan_quic_peer};
     use honk_config::group::{Group, GroupPolicy};
-    use honk_outbound::{group::GroupManager, runtime::OutboundRuntimeRegistry};
+    use honk_group::group::GroupManager;
+    use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     for (protocol, alpn) in [
         (DnsProtocol::Quic, b"doq".as_slice()),
@@ -654,8 +655,8 @@ async fn packet_dns_returns_verified_replies_via_selected_sibling_and_native_col
 async fn packet_dns_configured_chain_scores_only_attributed_setup_failures_hard() {
     use crate::test_support::routed_udp::{Peer, front};
     use honk_config::group::{Group, GroupPolicy};
-    use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-    use honk_outbound::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+    use honk_group::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
@@ -770,8 +771,8 @@ async fn packet_dns_configured_chain_scores_only_attributed_setup_failures_hard(
 #[tokio::test]
 async fn packet_dns_collapse_scores_exit_refusal_by_selected_member() {
     use honk_config::group::{Group, GroupPolicy};
-    use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-    use honk_outbound::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+    use honk_group::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     let closed = tokio::net::TcpSocket::new_v4().unwrap();

@@ -73,7 +73,9 @@ pub mod tailscale;
 pub mod userspace;
 
 #[cfg(not(unix))]
-pub use honk_outbound::{group, proxy};
+pub use honk_group::group;
+#[cfg(not(unix))]
+pub use honk_outbound::proxy;
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 

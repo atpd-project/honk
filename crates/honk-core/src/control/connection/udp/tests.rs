@@ -301,7 +301,7 @@ async fn one_client_shares_one_chain_association_across_destinations() {
     );
     let registry = production();
     let pool = Arc::new(crate::control::udp_endpoint::UdpEndpointPool::new());
-    let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+    let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
     let stats = Arc::new(crate::stats::StatsManager::new());
     let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
     let path = source_path_in(&registry, &generation, &via, 53).unwrap();
@@ -347,7 +347,7 @@ async fn prepare_plan(
     destination: &str,
 ) -> anyhow::Result<
     Option<(
-        honk_outbound::group::OwnedTarget,
+        honk_group::group::OwnedTarget,
         super::dial::PreparedEndpoint,
     )>,
 > {
@@ -1069,7 +1069,7 @@ impl RouteFixture {
         destination: &str,
     ) -> anyhow::Result<
         Option<(
-            honk_outbound::group::OwnedTarget,
+            honk_group::group::OwnedTarget,
             super::dial::PreparedEndpoint,
         )>,
     > {

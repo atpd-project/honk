@@ -1,5 +1,5 @@
 use honk_config::group::GroupPolicy;
-use honk_outbound::group::GroupManager;
+use honk_group::group::GroupManager;
 
 use super::*;
 
@@ -52,11 +52,7 @@ async fn resolve_dial_route_group_uses_group_manager_selector() {
     let group_manager = GroupManager::new(&[group], &[alpha.clone(), beta.clone()]).into_shared();
     group_manager
         .read()
-        .set_selector_choice(
-            "proxy",
-            "alpha",
-            honk_outbound::group::SelectorNetworks::Both,
-        )
+        .set_selector_choice("proxy", "alpha", honk_group::group::SelectorNetworks::Both)
         .unwrap();
     let upstream = DnsUpstream {
         outbound: Some("proxy".into()),
@@ -82,11 +78,7 @@ async fn resolve_dial_route_group_uses_group_manager_selector() {
         .as_ref()
         .unwrap()
         .read()
-        .set_selector_choice(
-            "proxy",
-            "beta",
-            honk_outbound::group::SelectorNetworks::Both,
-        )
+        .set_selector_choice("proxy", "beta", honk_group::group::SelectorNetworks::Both)
         .unwrap();
     assert_eq!(
         pool.resolve_dial_route(&pool.entries["google"])

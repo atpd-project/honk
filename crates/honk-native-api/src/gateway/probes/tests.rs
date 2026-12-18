@@ -364,7 +364,7 @@ async fn a_large_group_is_probed_by_member_subset_and_a_child_group_by_its_selec
 
 #[tokio::test]
 async fn native_udp_probe_cannot_measure_a_tcp_only_leaf_via_group_exit() {
-    use honk_outbound::group::ScoreSelectionContext;
+    use honk_group::group::ScoreSelectionContext;
 
     let mut leaf = Node::from_share_link("trojan://entry@127.0.0.1:1080#front").unwrap();
     leaf.trojan_mut().unwrap().network = Some("tcp".into());

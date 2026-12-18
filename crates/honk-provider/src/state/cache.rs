@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
-use honk_outbound::group::{SelectionNetwork, SelectorMember};
+use honk_group::group::{SelectionNetwork, SelectorMember};
 use rusqlite::{Connection, params};
 
 use super::{Class, StateDb, StateError};

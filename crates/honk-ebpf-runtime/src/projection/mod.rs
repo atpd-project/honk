@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use honk_ebpf_common::DomainRouting;
-use honk_outbound::alive::IpVersion;
+use honk_group::alive::IpVersion;
 
 use crate::ebpf::EbpfBackend;
 

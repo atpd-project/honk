@@ -10,6 +10,7 @@ members = [
     "crates/honk-nfqueue",
     "crates/honk-transport",
     "crates/honk-outbound",
+    "crates/honk-group",
     "crates/honk-inbound",
     "crates/honk-endpoint",
     "crates/honk-platform",
@@ -49,6 +50,7 @@ honk-dns = { path = "crates/honk-dns" }
 honk-ebpf-common = { path = "crates/honk-ebpf-common" }
 honk-ebpf-runtime = { path = "crates/honk-ebpf-runtime" }
 honk-endpoint = { path = "crates/honk-endpoint" }
+honk-group = { path = "crates/honk-group" }
 honk-inbound = { path = "crates/honk-inbound" }
 honk-mcp = { path = "crates/honk-mcp" }
 honk-netstack = { path = "crates/honk-netstack" }
@@ -211,6 +213,7 @@ boring-sys = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
+honk-group = { opt-level = 2 }
 honk-inbound = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-outbound = { opt-level = 2 }

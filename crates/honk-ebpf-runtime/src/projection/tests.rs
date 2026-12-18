@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
-use honk_outbound::alive::IpVersion;
+use honk_group::alive::IpVersion;
 
 use super::state::{DesiredState, family_of};
 use super::worker;

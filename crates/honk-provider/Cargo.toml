@@ -24,6 +24,7 @@ tailscale = []
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-dns.workspace = true
+honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
 

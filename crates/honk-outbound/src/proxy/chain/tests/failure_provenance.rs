@@ -4,7 +4,6 @@ use crate::proxy::PacketRejection;
 use crate::proxy::shadowsocks::{
     AeadCipher, ShadowsocksHandler, hkdf_sha1_derive, increment_nonce, seal_chunks_into,
 };
-use crate::test_support::assert_score_failure_scope;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -208,8 +207,6 @@ async fn final_io_preserves_a_target_refusal_instead_of_inventing_a_prefix() {
 
 #[tokio::test]
 async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
-    use crate::group::{OwnedTarget, RoutedTarget};
-
     for (corrupt, routed) in [(true, true), (true, false), (false, true)] {
         let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay = socks5_relay(Vec::new(), false).await;
@@ -217,12 +214,6 @@ async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
         let exit = shadowsocks("exit", "127.0.0.1", peer.local_addr().unwrap().port());
         let via = chain(&[&front, &exit]);
         let route = route(&front, &[&front, &exit]);
-        let mut owned = OwnedTarget::node(front.clone());
-        let exit_id = exit.id;
-        owned.route = Some(Box::new(RoutedTarget {
-            route,
-            hop_names: [front.name.clone(), exit.name.clone()].into(),
-        }));
         let generation =
             Arc::new(OutboundRuntimeRegistry::build(&[via.clone(), front, exit]).unwrap());
         let registry = ProxyRegistry::default_resolver().unwrap();
@@ -256,7 +247,7 @@ async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
         };
         let client = async {
             let dial = if routed {
-                owned.dial_ref()
+                DialRef::Route(&route)
             } else {
                 DialRef::Node(via.id)
             };
@@ -285,7 +276,6 @@ async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
                 );
                 if routed {
                     assert_eq!(dial_failure_scope(&error), DialFailureScope::Hop(1));
-                    assert_eq!(owned.failure_owner(&error.into()), Some(exit_id));
                 } else {
                     assert_eq!(dial_failure_scope(&error), DialFailureScope::Unattributed);
                 }
@@ -306,7 +296,6 @@ async fn a_final_shadowsocks_fault_after_payload_identifies_the_exit() {
 #[cfg(feature = "rprx")]
 mod h2mux {
     use super::*;
-    use crate::group::{OwnedTarget, RoutedTarget};
     use bytes::{Bytes, BytesMut};
     use honk_config::group_graph::{Composed, compose};
     use honk_config::node::{
@@ -416,19 +405,14 @@ mod h2mux {
             let via = chain(&nodes.iter().collect::<Vec<_>>());
             let id = via.id;
             let refused = nodes[1].id;
-            let mut owned = OwnedTarget::node(via.clone());
-            if routed {
+            let composed_route = routed.then(|| {
                 let front = &nodes[0];
                 let exits = nodes[1..].iter().map(|node| node.id);
                 let Composed::Routed(route) = compose(front.id, &[front.id], exits) else {
                     panic!("expected a route through multiple proxies");
                 };
-                owned = OwnedTarget::node(front.clone());
-                owned.route = Some(Box::new(RoutedTarget {
-                    route,
-                    hop_names: nodes.iter().map(|node| node.name.clone()).collect(),
-                }));
-            }
+                route
+            });
             nodes.push(via);
             let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
             let registry = ProxyRegistry::default_resolver().unwrap();
@@ -439,9 +423,12 @@ mod h2mux {
                 if phase != FailurePhase::DeliveredStream {
                     release.take().unwrap().send(()).unwrap();
                 }
+                let dial_ref = composed_route
+                    .as_ref()
+                    .map_or(DialRef::Node(id), DialRef::Route);
                 let dial = registry.dial_ref(
                     Arc::clone(&generation),
-                    owned.dial_ref(),
+                    dial_ref,
                     target(),
                     None,
                     Duration::from_secs(3),
@@ -474,7 +461,6 @@ mod h2mux {
                     dial_failure_scope(error.as_ref()),
                     DialFailureScope::Prefix(1)
                 );
-                assert_eq!(owned.failure_owner(&error), (!routed).then_some(id));
                 assert_eq!(
                     ScoreOutcome::from_error(&error),
                     ScoreOutcome::NodeFailure,

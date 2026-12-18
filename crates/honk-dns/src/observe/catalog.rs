@@ -6,7 +6,7 @@ use honk_config::{
     Config,
     group::{Group, GroupPolicy},
 };
-use honk_outbound::group::{GroupManager, GroupMember, SelectionNetwork};
+use honk_group::group::{GroupManager, GroupMember, SelectionNetwork};
 use parking_lot::RwLock;
 use serde_json::{Value, json};
 use uuid::Uuid;

@@ -147,7 +147,7 @@ use honk_config::{
     group::GroupPolicy,
     node::{Group, Node},
 };
-use honk_outbound::alive::{IpVersion, ProbeDomain};
+use honk_group::alive::{IpVersion, ProbeDomain};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};

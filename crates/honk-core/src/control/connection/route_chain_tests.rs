@@ -21,7 +21,7 @@ fn route(leaf: &Node, exit: &Node) -> OwnedTarget {
     };
     OwnedTarget {
         node: leaf.clone(),
-        route: Some(Box::new(honk_outbound::group::RoutedTarget {
+        route: Some(Box::new(honk_group::group::RoutedTarget {
             route,
             hop_names: [leaf.name.clone(), exit.name.clone()].into(),
         })),
@@ -129,7 +129,7 @@ async fn a_first_hop_failure_counts_against_the_leaf_only() {
 
 #[tokio::test]
 async fn a_collapsed_exit_counts_only_its_proxy_socket_refusal() {
-    use honk_outbound::group::ExitCollapse;
+    use honk_group::group::ExitCollapse;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -737,7 +737,7 @@ async fn a_chain_leaf_ending_at_the_exit_reports_its_success() {
     );
     let route = OwnedTarget {
         node: chain.clone(),
-        route: Some(Box::new(honk_outbound::group::RoutedTarget {
+        route: Some(Box::new(honk_group::group::RoutedTarget {
             route,
             hop_names: [front.name.clone(), land.name.clone()].into(),
         })),

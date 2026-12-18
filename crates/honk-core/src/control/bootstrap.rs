@@ -342,7 +342,7 @@ impl ControlPlane {
                     hook
                 };
             alive_set.set_resolver(make_hook(controller.clone()));
-            honk_outbound::urltest::set_urltest_resolver(make_hook(controller));
+            honk_group::urltest::set_urltest_resolver(make_hook(controller));
         }
 
         let control_plane = Self {
@@ -576,10 +576,10 @@ fn install_url_member_resolver(
                 .into_iter()
                 .map(|(member, node)| {
                     let (tag, member_id) = match member {
-                        honk_outbound::group::GroupMember::Node(member) => {
+                        honk_group::group::GroupMember::Node(member) => {
                             (member.name.clone(), Some(member.id))
                         }
-                        honk_outbound::group::GroupMember::Group(member) => (
+                        honk_group::group::GroupMember::Group(member) => (
                             member.name.clone(),
                             identity
                                 .groups
@@ -587,11 +587,11 @@ fn install_url_member_resolver(
                                 .and_then(|id| uuid::Uuid::parse_str(id).ok()),
                         ),
                     };
-                    honk_outbound::alive::UrlProbeMember {
+                    honk_group::alive::UrlProbeMember {
                         tag,
                         leaf: node.id,
                         native: group_id.zip(member_id).map(|(group_id, member_id)| {
-                            honk_outbound::alive::GroupProbeContext {
+                            honk_group::alive::GroupProbeContext {
                                 group_id,
                                 member_id,
                             }
@@ -603,7 +603,7 @@ fn install_url_member_resolver(
         manager
             .delay_test_members(group)
             .into_iter()
-            .map(|(tag, node)| honk_outbound::alive::UrlProbeMember {
+            .map(|(tag, node)| honk_group::alive::UrlProbeMember {
                 tag,
                 leaf: node.id,
                 native: None,

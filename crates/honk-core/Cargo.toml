@@ -14,6 +14,7 @@ honk-adapter.workspace = true
 honk-config.workspace = true
 honk-dns.workspace = true
 honk-ebpf-common.workspace = true
+honk-group.workspace = true
 honk-outbound.workspace = true
 honk-platform.workspace = true
 honk-provider.workspace = true
@@ -95,9 +96,9 @@ ebpf = ["honk-ebpf-runtime/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
 # Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
 clash-api = ["honk-provider/clash-api"]
 # Enable Native API observation hooks (HTTP server & embedded UI live in `crates/honk-native-api`)
-native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-provider/native-api", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
+native-api = ["honk-dns/native-api", "honk-ebpf-runtime/native-api", "honk-provider/native-api", "honk-group/flow-observation", "honk-group/owned-tasks", "honk-outbound/flow-observation", "honk-outbound/owned-tasks", "honk-router/native-api"]
 # VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
-rprx = ["honk-outbound/rprx"]
+rprx = ["honk-group/rprx", "honk-outbound/rprx"]
 # Compile optional client DNS syslog auditing.
 dns-syslog = ["honk-dns/dns-syslog"]
 dns-bench = ["honk-dns/dns-bench", "honk-ebpf-runtime/dns-bench"]

@@ -5,9 +5,9 @@ use honk_config::{
     node::Node,
     types::{DialMode, NodeProtocol},
 };
-use honk_outbound::{
-    alive::IpVersion,
-    runtime::flow_observation::{FlowObserver, GapReason, ResolutionLocation, TransportStatus},
+use honk_group::alive::IpVersion;
+use honk_outbound::runtime::flow_observation::{
+    FlowObserver, GapReason, ResolutionLocation, TransportStatus,
 };
 
 use super::{handoff::HandoffResult, routing::RoutingDecision};
@@ -195,7 +195,7 @@ impl ConnectionObservation {
 
     pub(super) fn selection_observed(
         &mut self,
-        observation: Option<&Arc<honk_outbound::group::observation::SelectionObservation>>,
+        observation: Option<&Arc<honk_group::group::observation::SelectionObservation>>,
         family: IpVersion,
     ) {
         let Some(record) = &mut self.recorded else {
@@ -495,7 +495,7 @@ impl ConnectionObservation {
         configured: DialMode,
         sniff: &crate::sniffing::SniffResult,
         verification: &'static str,
-        candidates: &[honk_outbound::group::OwnedTarget],
+        candidates: &[honk_group::group::OwnedTarget],
         domain: Option<&str>,
     ) {
         let Some(record) = &self.recorded else { return };
@@ -545,7 +545,7 @@ impl ConnectionObservation {
         configured: DialMode,
         domain: Option<&str>,
         verification: &'static str,
-        selected: Option<(&honk_outbound::group::OwnedTarget, Option<&str>)>,
+        selected: Option<(&honk_group::group::OwnedTarget, Option<&str>)>,
     ) {
         let Some(record) = &self.recorded else { return };
         let (generation, target, reason) = match selected {
@@ -681,11 +681,7 @@ impl ConnectionObservation {
         }
     }
 
-    pub(super) fn tcp_connected(
-        &self,
-        chain: &[String],
-        target: &honk_outbound::group::OwnedTarget,
-    ) {
+    pub(super) fn tcp_connected(&self, chain: &[String], target: &honk_group::group::OwnedTarget) {
         self.selected(chain, target);
         if let Some(flow) = self.flow() {
             flow.transition(
@@ -787,7 +783,7 @@ fn tcp_domain_source(sniff: &crate::sniffing::SniffResult) -> Option<DomainSourc
 #[derive(Clone, Copy)]
 pub(super) struct Dialed<'a> {
     node: &'a Node,
-    target: Option<&'a honk_outbound::group::OwnedTarget>,
+    target: Option<&'a honk_group::group::OwnedTarget>,
 }
 
 impl Dialed<'_> {
@@ -812,8 +808,8 @@ impl<'a> From<&'a Node> for Dialed<'a> {
     }
 }
 
-impl<'a> From<&'a honk_outbound::group::OwnedTarget> for Dialed<'a> {
-    fn from(target: &'a honk_outbound::group::OwnedTarget) -> Self {
+impl<'a> From<&'a honk_group::group::OwnedTarget> for Dialed<'a> {
+    fn from(target: &'a honk_group::group::OwnedTarget) -> Self {
         Self {
             node: &target.node,
             target: Some(target),

@@ -610,7 +610,7 @@ fn nested_final_only_leaf_is_health_registered_and_keeps_probe_ownership() {
 
 #[test]
 fn bulk_health_resync_preserves_retained_and_unregistered_direct_history() {
-    use honk_outbound::alive::{GroupProbeContext, HealthMeasurement, HealthObservation};
+    use honk_group::alive::{GroupProbeContext, HealthMeasurement, HealthObservation};
 
     let mut config = nested_final_config();
     let primary = config.nodes().next().unwrap().id;
@@ -794,8 +794,8 @@ fn chain_group_config(exit_carries_udp: bool, final_outbound: Option<&str>) -> C
 
 fn chain_group_udp_plan(config: &Config) -> ResolvedScorePlan {
     let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
-    let context = honk_outbound::group::ScoreSelectionContext::aggregate(
-        honk_outbound::group::SelectionNetwork::Udp,
+    let context = honk_group::group::ScoreSelectionContext::aggregate(
+        honk_group::group::SelectionNetwork::Udp,
         ProbeDomain::DataUdp,
         IpVersion::V4,
     );
@@ -845,8 +845,8 @@ async fn explicit_udp_chain_uses_current_authority_without_a_group() {
     let cp = control_plane(config);
     let config = cp.config.read().await.clone();
     let chain = config.nodes().find(|node| node.name == "via").unwrap().id;
-    let context = honk_outbound::group::ScoreSelectionContext::aggregate(
-        honk_outbound::group::SelectionNetwork::Udp,
+    let context = honk_group::group::ScoreSelectionContext::aggregate(
+        honk_group::group::SelectionNetwork::Udp,
         ProbeDomain::DataUdp,
         IpVersion::V4,
     );
@@ -861,7 +861,7 @@ async fn explicit_udp_chain_uses_current_authority_without_a_group() {
         let [target] = plan.targets.as_slice() else {
             panic!("the explicitly named configured chain must be selectable");
         };
-        assert_eq!(target.key(), honk_outbound::group::DialKey::Node(chain));
+        assert_eq!(target.key(), honk_group::group::DialKey::Node(chain));
         manager
             .capture_udp_route(
                 target,
@@ -1025,8 +1025,8 @@ fn parsed_nested_score_udp_plan_uses_healthy_final_chain() {
     }
     let manager =
         GroupManager::with_alive_set(&config.groups_vec(), &config.nodes_vec(), Some(alive));
-    let context = honk_outbound::group::ScoreSelectionContext::aggregate(
-        honk_outbound::group::SelectionNetwork::Udp,
+    let context = honk_group::group::ScoreSelectionContext::aggregate(
+        honk_group::group::SelectionNetwork::Udp,
         ProbeDomain::DataUdp,
         IpVersion::V4,
     );
@@ -1046,7 +1046,7 @@ fn parsed_nested_score_udp_plan_uses_healthy_final_chain() {
     );
     assert_eq!(
         plan.mode,
-        honk_outbound::group::SelectionPlanMode::Authoritative
+        honk_group::group::SelectionPlanMode::Authoritative
     );
     assert_eq!(
         plan.selection_chains,
@@ -1531,13 +1531,13 @@ async fn first_subscription_publication_invalidates_source_revision() {
     assert_ne!(after.generation, before.generation);
 }
 
-fn score_reload_context() -> honk_outbound::group::ScoreSelectionContext {
-    honk_outbound::group::ScoreSelectionContext {
-        network: honk_outbound::group::SelectionNetwork::Tcp,
+fn score_reload_context() -> honk_group::group::ScoreSelectionContext {
+    honk_group::group::ScoreSelectionContext {
+        network: honk_group::group::SelectionNetwork::Tcp,
         probe_domain: ProbeDomain::Tcp,
         target_family: Some(IpVersion::V4),
         health_family: IpVersion::V4,
-        target: Some(honk_outbound::group::ScoreTarget::domain(
+        target: Some(honk_group::group::ScoreTarget::domain(
             "reload.example",
             443,
         )),
@@ -1552,7 +1552,7 @@ fn assert_stale_score_cannot_publish(
     let snapshot = || {
         (
             current.score_state().root_business_starts(),
-            current.score_budget_counters("score", honk_outbound::group::SelectionNetwork::Tcp),
+            current.score_budget_counters("score", honk_group::group::SelectionNetwork::Tcp),
             current.score_cache_snapshot(),
         )
     };
@@ -1567,7 +1567,7 @@ fn assert_stale_score_cannot_publish(
             reporter.tx(1);
             reporter.first_response();
             reporter.rx(1);
-            reporter.finish(honk_outbound::group::ScoreOutcome::Success);
+            reporter.finish(honk_group::group::ScoreOutcome::Success);
         }
         Err(honk_outbound::proxy::PacketRejection::Cancelled) => {}
         Err(error) => panic!("unexpected stale admission result: {error}"),
@@ -1589,7 +1589,7 @@ async fn reload_persists_selector_choice_before_manager_publication() {
     let nodes = [("a", 9), ("b", 10)]
         .map(|(name, port)| canonical_socks5(name, "127.0.0.1", port, None))
         .to_vec();
-    let member = honk_outbound::group::SelectorMember::Node(nodes[1].id);
+    let member = honk_group::group::SelectorMember::Node(nodes[1].id);
     let node_ids: Vec<_> = nodes.iter().map(|node| node.id).collect();
     config.set_nodes(nodes);
     config.set_groups(vec![Group {
@@ -1602,15 +1602,11 @@ async fn reload_persists_selector_choice_before_manager_publication() {
     let expected = member.clone();
     let _hook_guard = cp.set_pre_dns_publication_hook(move |manager| {
         manager
-            .set_selector_choice(
-                "selector",
-                "b",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("selector", "b", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         for network in [
-            honk_outbound::group::SelectionNetwork::Tcp,
-            honk_outbound::group::SelectionNetwork::Udp,
+            honk_group::group::SelectionNetwork::Tcp,
+            honk_group::group::SelectionNetwork::Udp,
         ] {
             assert_eq!(
                 db_at_hook
@@ -1636,8 +1632,8 @@ async fn reload_persists_selector_choice_before_manager_publication() {
         "b"
     );
     for network in [
-        honk_outbound::group::SelectionNetwork::Tcp,
-        honk_outbound::group::SelectionNetwork::Udp,
+        honk_group::group::SelectionNetwork::Tcp,
+        honk_group::group::SelectionNetwork::Udp,
     ] {
         assert_eq!(
             db.load_network_selector("selector", network)
@@ -1683,7 +1679,7 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
         reporter.setup_succeeded();
         reporter.tx(1);
         reporter.rx(1);
-        reporter.finish(honk_outbound::group::ScoreOutcome::Success);
+        reporter.finish(honk_group::group::ScoreOutcome::Success);
         assert_ne!(
             new_manager
                 .selection_plan_for_target("score", &score_reload_context())
@@ -1765,7 +1761,7 @@ async fn failed_reload_keeps_old_score_authority() {
         .begin()
         .unwrap()
         .start()
-        .setup_failed(honk_outbound::group::ScoreOutcome::Timeout);
+        .setup_failed(honk_group::group::ScoreOutcome::Timeout);
 }
 
 #[tokio::test]
@@ -2353,7 +2349,7 @@ async fn assert_reload_keeps_ready_endpoint(
         Arc::clone(&ready_endpoint),
         queue_rx,
         reply_socket,
-        Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+        Arc::new(honk_group::alive::AliveDialerSet::new()),
         Arc::clone(&stats),
         stats.outbound_tracker(node_name, crate::stats::OutboundKind::Node),
     );
@@ -2614,7 +2610,7 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
 
 #[tokio::test]
 async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choices() {
-    use honk_outbound::group::{SelectionNetwork, SelectorMember, SelectorNetworks};
+    use honk_group::group::{SelectionNetwork, SelectorMember, SelectorNetworks};
     let cp = test_cp().await;
     let mut config = cp.config.read().await.as_ref().clone();
     config.ensure_builtin_nodes();
@@ -2876,21 +2872,13 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
         );
         let manager = cp.group_manager.read().clone();
         manager
-            .set_selector_choice(
-                "beta",
-                "block",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("beta", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         client.write_all(b"kept").await?;
         upstream.read_exact(&mut bytes).await?;
         assert_eq!(&bytes, b"kept");
         manager
-            .set_selector_choice(
-                "alpha",
-                "block",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("alpha", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         assert_eq!(client.read(&mut bytes).await?, 0);
         assert_eq!(upstream.read(&mut bytes).await?, 0);
@@ -3561,7 +3549,7 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
         .set_selector_choice(
             "manual",
             "selector-second",
-            honk_outbound::group::SelectorNetworks::Both,
+            honk_group::group::SelectorNetworks::Both,
         )
         .unwrap();
     let (second_server, _) = tokio::time::timeout(Duration::from_secs(1), second_listener.accept())
@@ -4832,8 +4820,8 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
 /// A tunneled UDP candidate and an explicit block each keep the group slot open.
 #[test]
 fn publication_and_selection_agree_on_udp_capability() {
-    use honk_outbound::alive::{IpVersion, ProbeDomain};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{IpVersion, ProbeDomain};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork};
 
     let leaf = canonical_socks5("leaf", "127.0.0.1", 1080, None);
     let other = canonical_socks5("other", "127.0.0.3", 1080, None);
@@ -5260,7 +5248,7 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
 async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Result<()> {
     use super::udp_endpoint::{DatagramPayload, RawDnsRoute, queue_now};
     use super::udp_ingress::{UdpLoopState, UdpSlowPathWork};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork};
 
     let mut config = Config::default();
     config.extend_groups(["north", "south"].into_iter().map(|name| Group {
@@ -5355,7 +5343,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
 #[test]
 fn udp_capability_has_one_answer_per_target() {
     use honk_config::node::{OutboundConfig, TrojanConfig};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
 
     let leaf = canonical_socks5("leaf", "127.0.0.1", 1080, None);
@@ -5463,7 +5451,7 @@ fn udp_capability_has_one_answer_per_target() {
 
 #[tokio::test]
 async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
-    use honk_outbound::group::{SelectionNetwork, SelectorNetworks};
+    use honk_group::group::{SelectionNetwork, SelectorNetworks};
 
     let a = canonical_socks5("a", "127.0.0.1", 11081, None);
     let b = canonical_socks5("b", "127.0.0.1", 11082, None);
@@ -5516,7 +5504,7 @@ fn reference_leaf_ids(
     path: &mut Vec<String>,
     out: &mut std::collections::BTreeSet<uuid::Uuid>,
 ) {
-    if depth >= honk_outbound::group::MAX_GROUP_DEPTH || path.contains(&group.name) {
+    if depth >= honk_group::group::MAX_GROUP_DEPTH || path.contains(&group.name) {
         return;
     }
     let by_name = |name: &str| config.groups().filter(|g| g.name == name).last();
@@ -5593,7 +5581,7 @@ fn assert_connectivity_matches_reference(config: &Config) {
 
     let node_by_id: std::collections::HashMap<uuid::Uuid, &honk_config::node::Node> =
         config.nodes().map(|node| (node.id, node)).collect();
-    let idle: Vec<honk_outbound::alive::IdleGroupRegistration> = config
+    let idle: Vec<honk_group::alive::IdleGroupRegistration> = config
         .groups()
         .enumerate()
         .map(|(index, group)| {
@@ -5616,7 +5604,7 @@ fn assert_connectivity_matches_reference(config: &Config) {
             let (kind, tcp_recovery_members, udp_recovery_members) =
                 if group.policy == GroupPolicy::Selector {
                     (
-                        honk_outbound::alive::IdleGroupKind::Selector,
+                        honk_group::alive::IdleGroupKind::Selector,
                         Vec::new(),
                         Vec::new(),
                     )
@@ -5640,9 +5628,9 @@ fn assert_connectivity_matches_reference(config: &Config) {
                             })
                         })
                         .collect();
-                    (honk_outbound::alive::IdleGroupKind::Automatic, tcp, udp)
+                    (honk_group::alive::IdleGroupKind::Automatic, tcp, udp)
                 };
-            honk_outbound::alive::IdleGroupRegistration {
+            honk_group::alive::IdleGroupRegistration {
                 name: group.name.clone(),
                 members: members.into_iter().collect(),
                 idle_timeout: group.idle_timeout.map(std::time::Duration::from_secs),

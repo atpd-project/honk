@@ -5,7 +5,7 @@ use crate::control::{
     ControlPlane, drain::DrainTracker, probers::UdpDnsProbeTarget, reload::sync_health_check_nodes,
 };
 use honk_config::{Config, node::Node, types::NodeProtocol};
-use honk_outbound::alive::{
+use honk_group::alive::{
     AliveDialerSet, HttpProbeOutcome, HttpProbeResult, HttpProber, IpVersion, ProbeDomain,
     UdpProber,
 };
@@ -50,7 +50,7 @@ impl HttpProber for PeriodProbe {
         _: SocketAddr,
         _: &str,
         _: Duration,
-        _cancel: honk_outbound::alive::ProbeCancellation,
+        _cancel: honk_group::alive::ProbeCancellation,
     ) -> Pin<Box<dyn Future<Output = HttpProbeOutcome> + Send + 'static>> {
         let _ = self.0.send(tokio::time::Instant::now());
         Box::pin(async { HttpProbeResult::WarmSuccess(Duration::from_millis(1)).into() })
@@ -578,7 +578,7 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
         .probe_udp(
             node.id,
             Duration::from_millis(50),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
     assert!(matches!(outcome.dns, Some(Err(_))), "{outcome:?}");
@@ -1093,11 +1093,7 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
         seeded
             .group_manager()
             .read()
-            .set_selector_choice(
-                "proxy",
-                "sel2",
-                honk_outbound::group::SelectorNetworks::Both,
-            )
+            .set_selector_choice("proxy", "sel2", honk_group::group::SelectorNetworks::Both)
             .unwrap();
         seeded
             .cache_db()
@@ -1172,7 +1168,7 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
 async fn control_plane_selector_isolates_unselected_members_and_registers_recovery_leaves() {
     use honk_config::group::{Group, GroupPolicy};
     use honk_config::node::{Node, OutboundConfig};
-    use honk_outbound::alive::IdleGroupKind;
+    use honk_group::alive::IdleGroupKind;
 
     let sel_a = canonical_socks5("sel_a", "127.0.0.1", 2101, None);
     let sel_b = canonical_socks5("sel_b", "127.0.0.1", 2102, None);
@@ -1305,7 +1301,7 @@ async fn control_plane_selector_isolates_unselected_members_and_registers_recove
         .set_selector_choice(
             "proxy",
             "auto_jp",
-            honk_outbound::group::SelectorNetworks::Both,
+            honk_group::group::SelectorNetworks::Both,
         )
         .unwrap();
     assert_eq!(
@@ -1410,8 +1406,8 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
         .read()
         .publish_override(
             "auto",
-            &honk_outbound::group::SelectorMember::Node(a1.id),
-            honk_outbound::group::SelectorNetworks::Both,
+            &honk_group::group::SelectorMember::Node(a1.id),
+            honk_group::group::SelectorNetworks::Both,
         )
         .unwrap()
         .run_callbacks();
@@ -1420,7 +1416,7 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
         plane
             .group_manager()
             .read()
-            .has_override("auto", honk_outbound::group::SelectionNetwork::Tcp)
+            .has_override("auto", honk_group::group::SelectionNetwork::Tcp)
     );
 
     let callback_fired = Arc::new(AtomicBool::new(false));
@@ -1450,7 +1446,7 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
         !plane
             .group_manager()
             .read()
-            .has_override("auto", honk_outbound::group::SelectionNetwork::Tcp)
+            .has_override("auto", honk_group::group::SelectionNetwork::Tcp)
     );
     assert!(plane.alive_set().is_probe_suspended(a1.id));
     assert!(callback_fired.load(Ordering::Acquire));

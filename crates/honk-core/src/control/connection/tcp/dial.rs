@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::{RouteHealthRevision, RouteHealthStamp};
-use honk_outbound::group::DialKey;
+use honk_group::alive::{RouteHealthRevision, RouteHealthStamp};
+use honk_group::group::DialKey;
 
 #[derive(Clone, Copy)]
 pub(super) struct RouteTraffic {
@@ -41,7 +41,7 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         dial_deadline: tokio::time::Instant,
         runtime_generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
-        group_manager: &honk_outbound::group::GroupManager,
+        group_manager: &honk_group::group::GroupManager,
         ipver: IpVersion,
         route_revision: RouteHealthRevision,
         feedback: &HashMap<DialKey, crate::group::ScoreAttempt>,

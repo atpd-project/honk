@@ -1,8 +1,20 @@
-use crate::alive::route_health::RouteFailureScope;
+use honk_config::node::MAX_CHAIN_HOPS;
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use uuid::Uuid;
+
+/// Opaque deduplication key for a route-health failure scope charged against a
+/// shared carrier fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RouteFailureScopeKey {
+    pub health: u64,
+    pub hops: [Uuid; MAX_CHAIN_HOPS],
+    pub len: u8,
+    pub scope: u8,
+    pub hop: u8,
+}
 
 /// Cloneable failure for shared initialization waiters, preserving typed causes.
 /// An `Arc<anyhow::Error>` alone becomes an opaque message when re-wrapped.
@@ -20,7 +32,7 @@ struct SharedFailure {
     id: u64,
     // At most one entry per route-health scope actually charged by this live cause.
     // Dropping the last delivery reference frees every claim.
-    scopes: Mutex<BTreeSet<RouteFailureScope>>,
+    scopes: Mutex<BTreeSet<RouteFailureScopeKey>>,
 }
 
 impl SharedError {
@@ -38,14 +50,14 @@ impl SharedError {
         })))
     }
 
-    pub(crate) fn episode(&self) -> Option<u64> {
+    pub fn episode(&self) -> Option<u64> {
         match &self.0 {
             SharedCause::Single(_) => None,
             SharedCause::Fanout(cause) => Some(cause.id),
         }
     }
 
-    pub(crate) fn claim_route_failure(&self, scope: RouteFailureScope, recovered: u64) -> bool {
+    pub fn claim_route_failure(&self, scope: RouteFailureScopeKey, recovered: u64) -> bool {
         match &self.0 {
             SharedCause::Single(_) => true,
             SharedCause::Fanout(cause) => cause.id > recovered && cause.scopes.lock().insert(scope),
@@ -61,7 +73,7 @@ impl SharedError {
 }
 
 /// Shared failures, routed admissions and route-health verdicts use this sequence.
-pub(crate) fn next_episode() -> u64 {
+pub fn next_episode() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

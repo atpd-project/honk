@@ -340,7 +340,7 @@ async fn mask_retries_fresh_classical_and_only_authenticated_stream_carries_data
 
 #[tokio::test]
 async fn refused_reality_replacement_counts_as_a_pinned_proxy_connect() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     use crate::proxy::{DialFailureScope, dial_failure_scope};
     use std::io;
 

@@ -542,7 +542,7 @@ async fn suppressed_resolution_cannot_mutate_the_parent_lookup() {
 
 #[tokio::test]
 async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() {
-    use honk_outbound::{
+    use honk_group::{
         alive::{IpVersion, ProbeDomain},
         group::{GroupManager, ScoreSelectionContext, SelectionNetwork},
     };
@@ -595,7 +595,7 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
                 let rows = selection_evaluated(plan.observation.as_deref());
                 assert_eq!(rows[0].group_id, consumed.groups["dns-root"]);
                 let picked = plan.entries.first().unwrap();
-                let dialed = honk_outbound::group::OwnedTarget::node(picked.node.clone());
+                let dialed = honk_group::group::OwnedTarget::node(picked.node.clone());
                 let path =
                     selection_path(&rows, &picked.selection_chain, &dialed, plan.health_family);
                 assert_eq!(
@@ -860,7 +860,7 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
         let catalogs = crate::observe::catalog::Catalog::new(&outbound_config);
         let catalog = catalogs.snapshot();
         let manager = collapsed.then(|| {
-            let manager = Arc::new(honk_outbound::group::GroupManager::new(
+            let manager = Arc::new(honk_group::group::GroupManager::new(
                 &groups,
                 std::slice::from_ref(&node),
             ));
@@ -1189,7 +1189,7 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
 /// address of the target's own.
 #[tokio::test]
 async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
-    use honk_outbound::{
+    use honk_group::{
         alive::{IpVersion, ProbeDomain},
         group::{GroupManager, ScoreSelectionContext, SelectionNetwork, Target},
     };

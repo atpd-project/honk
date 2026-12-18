@@ -457,9 +457,9 @@ impl UdpEndpointPool {
     pub(in crate::control) fn remove_by_routed_hop(
         &self,
         node: uuid::Uuid,
-        domain: honk_outbound::alive::ProbeDomain,
-        family: honk_outbound::alive::IpVersion,
-        role: honk_outbound::alive::UdpHopRole,
+        domain: honk_group::alive::ProbeDomain,
+        family: honk_group::alive::IpVersion,
+        role: honk_group::alive::UdpHopRole,
     ) {
         let matches =
             |evidence: &UdpTrafficEvidence| evidence.depends_on(node, domain, family, role);

@@ -6,9 +6,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use anyhow::Context as _;
 use parking_lot::Mutex as SyncMutex;
-use quinn::{ClientConfig, Endpoint, VarInt};
+use quinn::{Endpoint, VarInt};
 #[cfg(test)]
 use tokio::sync::Mutex;
 
@@ -590,65 +589,6 @@ pub fn packet_transport_endpoint_with_metrics(
         socket,
         drivers,
     })
-}
-
-/// Establish a QUIC connection through a proxied UDP tunnel and time the
-/// handshake.  This is the real QUIC liveness probe: unlike a bare
-/// Version-Negotiation trigger (which many frontends ignore), it proves
-/// TLS-in-QUIC reachability through the node's UDP path.  `config` comes from
-/// [`super::client_config`] — pass a node with `skip_cert_verify` for pure liveness
-/// probing.
-pub async fn quic_handshake_probe(
-    transport: Arc<dyn PacketTransport>,
-    target: SocketAddr,
-    server_name: &str,
-    config: &ClientConfig,
-    timeout: Duration,
-    cancel: crate::alive::ProbeCancellation,
-) -> anyhow::Result<crate::alive::ProbeMeasurement> {
-    if cancel.is_cancelled() {
-        return Err(crate::alive::HealthCheckError::Stopped.into());
-    }
-    let tasks = Arc::new(crate::runtime::TaskOwner::production());
-    let endpoint =
-        match packet_transport_endpoint_with_metrics(transport, target, false, Some(&tasks)) {
-            Ok(endpoint) => endpoint,
-            Err(error) => {
-                tasks.close().await;
-                if tasks.has_failed() {
-                    cancel.report_cleanup_failure();
-                }
-                return Err(error.into());
-            }
-        };
-    let result = async {
-        let start = Instant::now();
-        let connecting = endpoint
-            .endpoint()
-            .connect_with(config.clone(), target, server_name)
-            .context("create QUIC connecting")?;
-        let conn = cancel
-            .run(tokio::time::timeout(timeout, connecting))
-            .await
-            .ok_or(crate::alive::HealthCheckError::Stopped)?
-            .context("QUIC handshake timeout")
-            .and_then(|result| result.map_err(anyhow::Error::from))
-            .map_err(|error| endpoint.terminal_error().map_or(error, anyhow::Error::from))?;
-        let measured = crate::alive::ProbeMeasurement {
-            latency: start.elapsed(),
-            observed_at: std::time::SystemTime::now(),
-        };
-        conn.close(quinn::VarInt::from_u32(0), b"probe");
-        Ok(measured)
-    }
-    .await;
-    let joined = endpoint.close(Duration::from_secs(2)).await;
-    tasks.close().await;
-    if !joined || tasks.has_failed() {
-        cancel.report_cleanup_failure();
-        return result.and_then(|_| Err(crate::alive::HealthCheckError::WorkerFailed.into()));
-    }
-    result
 }
 
 #[cfg(test)]

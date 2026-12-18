@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use honk_config::{group::Group, json_edit::GroupField};
-use honk_outbound::group::GroupMember;
+use honk_group::group::GroupMember;
 use serde_json::{Value, json};
 
 use super::{
@@ -585,7 +585,7 @@ async fn apply_selection(
         })
 }
 
-impl From<NetworkChoice> for honk_outbound::group::SelectorNetworks {
+impl From<NetworkChoice> for honk_group::group::SelectorNetworks {
     fn from(network: NetworkChoice) -> Self {
         match network {
             NetworkChoice::Tcp => Self::Tcp,

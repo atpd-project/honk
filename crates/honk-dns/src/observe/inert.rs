@@ -68,7 +68,7 @@ pub mod flows {
         use std::net::{IpAddr, SocketAddr};
 
         use honk_config::node::Node;
-        use honk_outbound::{alive::IpVersion, group::observation::SelectionObservation};
+        use honk_group::{alive::IpVersion, group::observation::SelectionObservation};
 
         use super::record::OutboundAttempt;
         use crate::{
@@ -156,7 +156,7 @@ pub mod flows {
         pub fn selection_path(
             _selections: &SelectionPath,
             _chain: &[String],
-            _dialed: &honk_outbound::group::OwnedTarget,
+            _dialed: &honk_group::group::OwnedTarget,
             _family: IpVersion,
         ) -> SelectionPath {
             SelectionPath
@@ -167,7 +167,7 @@ pub mod flows {
             _outbound: &str,
             _routing_source: crate::observe::vocab::RoutingSource,
             _evaluation_id: Option<String>,
-            _dialed: Option<&honk_outbound::group::OwnedTarget>,
+            _dialed: Option<&honk_group::group::OwnedTarget>,
             _target: SocketAddr,
             _selection_path: SelectionPath,
         ) -> Option<OutboundAttempt> {

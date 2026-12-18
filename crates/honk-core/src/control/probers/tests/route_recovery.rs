@@ -8,7 +8,7 @@ use crate::control::{
 };
 use futures::FutureExt;
 use honk_config::group::{Group, GroupPolicy};
-use honk_outbound::group::{OwnedTarget, Target};
+use honk_group::group::{OwnedTarget, Target};
 use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -87,7 +87,7 @@ impl ConnectionObservation {
         _configured: DialMode,
         _sniff: &crate::sniffing::SniffResult,
         _verification: &'static str,
-        _candidates: &[honk_outbound::group::OwnedTarget],
+        _candidates: &[honk_group::group::OwnedTarget],
         _domain: Option<&str>,
     ) {
     }
@@ -98,7 +98,7 @@ impl ConnectionObservation {
         _configured: DialMode,
         _domain: Option<&str>,
         _verification: &'static str,
-        _selected: Option<(&honk_outbound::group::OwnedTarget, Option<&str>)>,
+        _selected: Option<(&honk_group::group::OwnedTarget, Option<&str>)>,
     ) {
     }
 

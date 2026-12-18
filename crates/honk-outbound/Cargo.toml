@@ -82,6 +82,7 @@ tailscale = ["dep:honk-tailscale"]
 rprx = ["honk-transport/rprx"]
 flow-observation = ["honk-transport/flow-observation"]
 owned-tasks = ["honk-transport/owned-tasks"]
+test-util = ["honk-transport/test-util"]
 
 [[bench]]
 name = "ss_aead"
@@ -102,10 +103,6 @@ required-features = ["rprx"]
 [[example]]
 name = "vless_transports"
 required-features = ["rprx"]
-
-[[bench]]
-name = "group_selection"
-harness = false
 
 [[bench]]
 name = "vless_vision"

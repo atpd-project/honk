@@ -3,7 +3,7 @@ use crate::control::reload::ResolvedScorePlan;
 use crate::control::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use crate::control::udp_endpoint::{SourcePath, UdpTrafficEvidence};
 use crate::group::SelectionPlanMode;
-use honk_outbound::group::OwnedTarget;
+use honk_group::group::OwnedTarget;
 use honk_outbound::proxy::{DialRef, PacketRejection, dial_failure_scope};
 
 pub(super) struct PreparedEndpoint {

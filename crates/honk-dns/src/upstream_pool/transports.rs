@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use honk_config::types::DnsProtocol;
-use honk_outbound::group::{DialKey, ExitCollapse, OwnedTarget, ScoreBusinessGuard};
+use honk_group::group::{DialKey, ExitCollapse, OwnedTarget, ScoreBusinessGuard};
 
 use super::UpstreamPool;
 use super::entries::UpstreamEntry;

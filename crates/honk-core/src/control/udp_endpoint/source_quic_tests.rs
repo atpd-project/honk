@@ -2,8 +2,8 @@ use super::driver::UdpDriverHandle;
 use super::*;
 use crate::control::tests::support::{QuicStreamHold, QuicUdpMode, QuicUdpPacket, QuicUdpPeer};
 use crate::test_support::run_exact_in_child;
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_outbound::group::{
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{
     GroupManager, ScoreSelectionContext, ScoreVerificationState, SelectionNetwork,
 };
 use honk_outbound::runtime::{NodeRuntime, OutboundRuntimeRegistry};

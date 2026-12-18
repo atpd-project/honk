@@ -497,13 +497,169 @@ impl CloudflaredInboundConfig {
     }
 }
 
-/// Linux kernel eBPF transparent proxy gateway inbound (`ebpf`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The only valid `tproxy_mark`: the eBPF datapath has the mark
+/// compiled in, so userspace cannot honor any other value. honk-core pins
+/// this against `honk_ebpf_common::TPROXY_MARK` with a unit test.
+pub const DEFAULT_TPROXY_MARK: u32 = 0x0800_0000;
+
+fn default_tproxy_port() -> u16 {
+    12345
+}
+
+fn default_tproxy_mark() -> u32 {
+    DEFAULT_TPROXY_MARK
+}
+
+fn default_dial_mode() -> String {
+    "domain".into()
+}
+
+const fn default_nfqueue_enable() -> bool {
+    !cfg!(target_os = "android")
+}
+
+#[cfg(target_os = "android")]
+const _: () = assert!(
+    !default_nfqueue_enable(),
+    "Android NFQUEUE must default to disabled"
+);
+
+fn deser_listable_u16<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Number(n) => {
+            let v = n
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| serde::de::Error::custom("expected u16 port"))?;
+            Ok(vec![v])
+        }
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(|| serde::de::Error::custom("expected u16 port"))
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "expected u16 port or array of ports",
+        )),
+    }
+}
+
+/// External VPN server bypass gate configuration (`vpn_server_bypass`),
+/// aligned with `sing-box` `EBPFVPNServerBypassOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VpnServerBypassConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub network: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub ip_cidr: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_u16"
+    )]
+    pub port: Vec<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub port_range: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deser_listable_strings"
+    )]
+    pub vpn_interface_address: Vec<String>,
+}
+
+impl VpnServerBypassConfig {
+    pub fn is_empty(&self) -> bool {
+        !self.enabled
+            && self.network.is_empty()
+            && self.ip_cidr.is_empty()
+            && self.port.is_empty()
+            && self.port_range.is_empty()
+            && self.vpn_interface_address.is_empty()
+    }
+}
+
+/// Parsed `vpn_server_*` gate settings shared by validation and the datapath.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VpnServerBypass {
+    pub ip: Vec<ipnet::IpNet>,
+    /// Inclusive destination port ranges.
+    pub ports: Vec<(u16, u16)>,
+    /// IP protocol numbers (TCP 6, UDP 17).
+    pub protocols: Vec<u8>,
+    pub interface_address: Vec<ipnet::IpNet>,
+}
+
+/// Mirrors the kernel `VPN_SERVER_PORT` capacity.
+const VPN_SERVER_PORT_CAPACITY: usize = 4096;
+/// Mirrors the kernel `VPN_SERVER_IP` capacity.
+const VPN_SERVER_IP_CAPACITY: usize = 4096;
+
+/// Linux kernel eBPF transparent proxy gateway inbound (`inbounds[type="ebpf"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct EbpfInboundConfig {
     #[serde(default = "default_ebpf_tag", skip_serializing_if = "String::is_empty")]
     pub tag: String,
-    #[serde(flatten)]
-    pub global: crate::config::GlobalConfig,
+    #[serde(default = "default_tproxy_port")]
+    pub tproxy_port: u16,
+    #[serde(default = "default_tproxy_mark")]
+    pub tproxy_mark: u32,
+    #[serde(default)]
+    pub routing_mark: u32,
+    #[serde(default)]
+    pub disable_waiting_network: bool,
+    #[serde(default)]
+    pub lan_interface: Vec<String>,
+    #[serde(default)]
+    pub wan_interface: Vec<String>,
+    #[serde(default)]
+    pub auto_config_kernel_parameter: bool,
+    /// Enable held-first-packet NFQUEUE staging for ambiguous LAN-forwarded UDP.
+    /// This process-scoped setting requires the real eBPF backend and a restart.
+    #[serde(default = "default_nfqueue_enable")]
+    pub nfqueue_enable: bool,
+    #[serde(default = "default_dial_mode")]
+    pub dial_mode: String,
+    #[serde(default, skip_serializing_if = "VpnServerBypassConfig::is_empty")]
+    pub vpn_server_bypass: VpnServerBypassConfig,
+}
+
+impl Default for EbpfInboundConfig {
+    fn default() -> Self {
+        Self {
+            tag: default_ebpf_tag(),
+            tproxy_port: default_tproxy_port(),
+            tproxy_mark: default_tproxy_mark(),
+            routing_mark: 0,
+            disable_waiting_network: false,
+            lan_interface: Vec::new(),
+            wan_interface: Vec::new(),
+            auto_config_kernel_parameter: false,
+            nfqueue_enable: default_nfqueue_enable(),
+            dial_mode: default_dial_mode(),
+            vpn_server_bypass: VpnServerBypassConfig::default(),
+        }
+    }
 }
 
 impl EbpfInboundConfig {
@@ -513,5 +669,145 @@ impl EbpfInboundConfig {
         } else {
             &self.tag
         }
+    }
+
+    /// Process socket mark; zero retains the historical bypass mark.
+    pub fn effective_so_mark(&self) -> u32 {
+        if self.routing_mark == 0 {
+            0x100
+        } else {
+            self.routing_mark
+        }
+    }
+
+    /// `Ok(None)` when the gate is off; errors name the offending field.
+    pub fn vpn_server_bypass(
+        &self,
+    ) -> Result<Option<VpnServerBypass>, (&'static str, &'static str)> {
+        let nets = |field: &'static str, values: &[String]| {
+            values
+                .iter()
+                .map(|value| {
+                    crate::dns::decode_ip_or_cidr(value)
+                        .map(|decoded| decoded.network)
+                        .ok_or((field, "must contain IP addresses or CIDRs"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let cfg = &self.vpn_server_bypass;
+        if !cfg.enabled {
+            return Ok(None);
+        }
+        if self
+            .wan_interface
+            .iter()
+            .all(|iface| iface.trim().is_empty())
+        {
+            return Err((
+                "wan_interface",
+                "is required when vpn_server_bypass.enabled is true",
+            ));
+        }
+        if cfg.ip_cidr.is_empty() {
+            return Err((
+                "vpn_server_bypass.ip_cidr",
+                "is required when vpn_server_bypass.enabled is true",
+            ));
+        }
+        let ip = nets("vpn_server_bypass.ip_cidr", &cfg.ip_cidr)?;
+        if ip.iter().any(|net| net.prefix_len() == 0) {
+            return Err((
+                "vpn_server_bypass.ip_cidr",
+                "cannot be a default route (/0)",
+            ));
+        }
+        if ip.len() > VPN_SERVER_IP_CAPACITY {
+            return Err(("vpn_server_bypass.ip_cidr", "has more than 4096 entries"));
+        }
+        if cfg.port.is_empty() && cfg.port_range.is_empty() {
+            return Err((
+                "vpn_server_bypass.port",
+                "at least one port or port_range is required when vpn_server_bypass.enabled is true",
+            ));
+        }
+        let mut ports = Vec::with_capacity(cfg.port.len() + cfg.port_range.len());
+        for &p in &cfg.port {
+            if p == 0 {
+                return Err(("vpn_server_bypass.port", "must be within 1-65535"));
+            }
+            if p == 53 {
+                return Err((
+                    "vpn_server_bypass.port",
+                    "cannot include port 53 (DNS hijacking takes precedence)",
+                ));
+            }
+            ports.push((p, p));
+        }
+        for value in &cfg.port_range {
+            let value = value.trim();
+            let (start_s, end_s) = value
+                .split_once(':')
+                .or_else(|| value.split_once('-'))
+                .ok_or((
+                    "vpn_server_bypass.port_range",
+                    "must contain start:end or start-end ranges",
+                ))?;
+            let (Ok(start), Ok(end)) = (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>())
+            else {
+                return Err((
+                    "vpn_server_bypass.port_range",
+                    "must contain valid u16 start:end ranges",
+                ));
+            };
+            if start == 0 || start > end {
+                return Err((
+                    "vpn_server_bypass.port_range",
+                    "must be within 1-65535 with start <= end",
+                ));
+            }
+            if (start..=end).contains(&53) {
+                return Err((
+                    "vpn_server_bypass.port_range",
+                    "cannot include port 53 (DNS hijacking takes precedence)",
+                ));
+            }
+            ports.push((start, end));
+        }
+        let mut protocols = Vec::new();
+        for value in &cfg.network {
+            let protocol = match value.trim().to_ascii_lowercase().as_str() {
+                "tcp" => 6,
+                "udp" => 17,
+                _ => {
+                    return Err(("vpn_server_bypass.network", "only accepts tcp and udp"));
+                }
+            };
+            if !protocols.contains(&protocol) {
+                protocols.push(protocol);
+            }
+        }
+        if protocols.is_empty() {
+            protocols = vec![6, 17];
+        }
+        let distinct_ports = ports
+            .iter()
+            .flat_map(|&(start, end)| start..=end)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if distinct_ports * protocols.len() > VPN_SERVER_PORT_CAPACITY {
+            return Err((
+                "vpn_server_bypass.port",
+                "expands to more than 4096 port/protocol entries",
+            ));
+        }
+        Ok(Some(VpnServerBypass {
+            ip,
+            ports,
+            protocols,
+            interface_address: nets(
+                "vpn_server_bypass.vpn_interface_address",
+                &cfg.vpn_interface_address,
+            )?,
+        }))
     }
 }

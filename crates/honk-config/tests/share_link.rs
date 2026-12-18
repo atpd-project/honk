@@ -734,7 +734,7 @@ fn test_from_file_json_fallback_and_dae_rejection() {
     let path = dir.path().join("config");
     std::fs::write(&path, json).unwrap();
     let loaded = Config::from_file(path.to_str().unwrap()).unwrap();
-    assert_eq!(loaded.global().tproxy_port, 12346);
+    assert_eq!(loaded.ebpf_inbound().tproxy_port, 12346);
 
     let dae_path = dir.path().join("legacy.dae");
     std::fs::write(&dae_path, "global {\n    tproxy_port: 12346\n}\n").unwrap();

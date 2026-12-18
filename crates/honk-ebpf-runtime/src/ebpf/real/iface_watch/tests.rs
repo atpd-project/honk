@@ -181,8 +181,8 @@ fn fixture(lan: &[&str], wan: &[&str]) -> Fixture {
     let backend = crate::ebpf::mock::MockEbpfBackend::new();
     let commits = backend.binding_commits.clone();
     let mut config = honk_config::Config::default();
-    config.global_mut().lan_interface = lan.iter().map(|name| name.to_string()).collect();
-    config.global_mut().wan_interface = wan.iter().map(|name| name.to_string()).collect();
+    config.ebpf_inbound_mut().lan_interface = lan.iter().map(|name| name.to_string()).collect();
+    config.ebpf_inbound_mut().wan_interface = wan.iter().map(|name| name.to_string()).collect();
     Fixture {
         ebpf: Arc::new(RwLock::new(Box::new(backend))),
         config: Arc::new(RwLock::new(Arc::new(config))),
@@ -236,9 +236,9 @@ impl Fixture {
 
     async fn set_interfaces(&self, lan: &[&str], wan: &[&str]) {
         let mut config = self.config.write().await;
-        let global = Arc::make_mut(&mut config).global_mut();
-        global.lan_interface = lan.iter().map(|name| name.to_string()).collect();
-        global.wan_interface = wan.iter().map(|name| name.to_string()).collect();
+        let ebpf = Arc::make_mut(&mut config).ebpf_inbound_mut();
+        ebpf.lan_interface = lan.iter().map(|name| name.to_string()).collect();
+        ebpf.wan_interface = wan.iter().map(|name| name.to_string()).collect();
     }
 }
 

@@ -50,7 +50,7 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
         admitted
             .recapture_dependencies(
                 &active,
-                Path::new(&active.global().data_dir),
+                Path::new(&active.runtime().data_dir),
                 SourceLimits::default(),
                 &[],
             )
@@ -68,7 +68,7 @@ fn ech_is_bounded_and_inline_material_wins_without_opening_a_file() {
         admitted
             .recapture_dependencies(
                 &active,
-                Path::new(&active.global().data_dir),
+                Path::new(&active.runtime().data_dir),
                 SourceLimits::default(),
                 &[],
             )
@@ -121,7 +121,7 @@ fn quic_node_with_tls_false_enforces_ech_path_authorization_and_recapture() {
         admitted
             .recapture_dependencies(
                 &active,
-                Path::new(&active.global().data_dir),
+                Path::new(&active.runtime().data_dir),
                 SourceLimits::default(),
                 &[],
             )
@@ -167,7 +167,7 @@ fn reality_nodes_skip_unused_ech_path_capture_regardless_of_tls_flag() {
             admitted
                 .recapture_dependencies(
                     &active,
-                    Path::new(&active.global().data_dir),
+                    Path::new(&active.runtime().data_dir),
                     SourceLimits::default(),
                     &[],
                 )

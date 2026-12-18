@@ -346,8 +346,14 @@ fn run_child(case: &str) -> anyhow::Result<()> {
             .await?;
             let config = {
                 let mut config = lab_config(&peer.node);
-                config.global_mut().lan_interface.clone_from(&scenario.lan);
-                config.global_mut().wan_interface.clone_from(&scenario.wan);
+                config
+                    .ebpf_inbound_mut()
+                    .lan_interface
+                    .clone_from(&scenario.lan);
+                config
+                    .ebpf_inbound_mut()
+                    .wan_interface
+                    .clone_from(&scenario.wan);
                 if kind == Kind::Bridge {
                     // Only requests match direct. A reply misclassified as a fresh LAN flow
                     // hits the proxy default, so absence of LAN reverse learning breaks data.
@@ -373,7 +379,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
             let (mut backend, handoff) = start_interfaces(
                 object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
                 Path::new(ROOT),
-                config.global().tproxy_port,
+                config.ebpf_inbound().tproxy_port,
                 &setup,
                 &scenario.lan,
                 &scenario.wan,
@@ -382,7 +388,10 @@ fn run_child(case: &str) -> anyhow::Result<()> {
             )
             .await?;
             backend.attach_dae0_programs()?;
-            daens::setup_daens_namespace(config.global().tproxy_mark, config.global().tproxy_port)?;
+            daens::setup_daens_namespace(
+                config.ebpf_inbound().tproxy_mark,
+                config.ebpf_inbound().tproxy_port,
+            )?;
             backend.attach_sk_lookup()?;
             backend.attach_dae0peer_ingress()?;
             let ready =

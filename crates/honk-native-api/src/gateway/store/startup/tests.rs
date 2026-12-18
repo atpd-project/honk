@@ -12,10 +12,14 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
             "include": ["auth.json"],
             "inbounds": [{
                 "type": "ebpf",
-                "tag": "ebpf-in",
-                "data_dir": data_dir.display().to_string()
+                "tag": "ebpf-in"
             }],
-            "route": { "final": "direct" }
+            "route": { "final": "direct" },
+            "experimental": {
+                "runtime": {
+                    "data_dir": data_dir.display().to_string()
+                }
+            }
         }))
         .unwrap(),
     )

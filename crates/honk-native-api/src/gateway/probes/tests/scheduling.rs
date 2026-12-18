@@ -102,7 +102,7 @@ async fn deadline_drains_started_socket_and_keeps_unstarted_rows_neutral() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut config = Config::default();
-    config.global_mut().tcp_check_url = vec![format!("http://{address}/check")];
+    config.runtime_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     let state = state(config).await;
     let input = request(
@@ -154,7 +154,7 @@ async fn four_active_jobs_bound_wire_work_and_fifth_request_is_answered_as_queue
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut config = Config::default();
-    config.global_mut().tcp_check_url = vec![format!("http://{address}/check")];
+    config.runtime_mut().tcp_check_url = vec![format!("http://{address}/check")];
 
     for index in 0..5 {
         config.push_group(serde_json::from_value(json!({"tag":format!("group-{index}"),"nodes":[honk_config::config::DIRECT_NODE_ID]})).unwrap());
@@ -286,7 +286,7 @@ async fn group_plan(members: &[Node]) -> (Arc<NativeState>, PreparedPlan) {
     config.extend_nodes(members.iter().cloned());
     let ids: Vec<_> = members.iter().map(|node| node.id).collect();
     config.push_group(serde_json::from_value(json!({"tag":"members","nodes":ids})).unwrap());
-    config.global_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
+    config.runtime_mut().tcp_check_url = vec!["http://authority.example:8443/check".into()];
     let state = state(config).await;
     let identity = state.observation.core.catalog.snapshot();
     let input = request(

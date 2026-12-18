@@ -44,7 +44,7 @@ async fn tcp_urltest_retries_the_same_leaf_through_the_remaining_exit() -> anyho
         groups,
     );
     config.ensure_builtin_nodes();
-    config.global_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let handle = ControlPlane::new(
         config,
@@ -145,7 +145,7 @@ async fn cold_urltest_refunds_unscheduled_score_work_before_relay_closes() -> an
         });
         let selections: Vec<_> = nodes.iter().step_by(2).map(|node| node.id).collect();
         let mut config = udp_test_config("cold", nodes, groups);
-        config.global_mut().dial_mode = "ip".into();
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let handle = udp_test_handle(
@@ -381,8 +381,8 @@ async fn loopback_recovery(
         ]);
         config.routing.default_outbound = "outer".into();
     }
-    config.global_mut().dial_mode = "ip".into();
-    config.global_mut().max_concurrent_dials = 1;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.runtime_mut().max_concurrent_dials = 1;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let handle = ControlPlane::new(
         config,
@@ -614,9 +614,9 @@ fn held_score_handle(
         config.routing.default_outbound = "outer".into();
     }
     config.ensure_builtin_nodes();
-    config.global_mut().dial_mode = "ip".into();
-    config.global_mut().connect_timeout_ms = 4000;
-    config.global_mut().max_concurrent_dials = 1;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.runtime_mut().connect_timeout_ms = 4000;
+    config.runtime_mut().max_concurrent_dials = 1;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let (attempts, receiver) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());

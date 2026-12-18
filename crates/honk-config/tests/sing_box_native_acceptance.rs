@@ -97,30 +97,36 @@ fn sing_box_ebpf_inbound_local_vpn_server_bypass_and_shared_interface() {
         .validate()
         .expect("ebpf inbound with local.vpn_server_bypass must validate");
 
-    assert!(config.global().vpn_server_bypass.enabled);
+    assert!(config.ebpf_inbound().vpn_server_bypass.enabled);
     assert_eq!(
-        config.global().vpn_server_bypass.ip_cidr,
+        config.ebpf_inbound().vpn_server_bypass.ip_cidr,
         vec!["203.0.113.0/24"]
     );
-    assert_eq!(config.global().vpn_server_bypass.port, vec![500, 4500]);
     assert_eq!(
-        config.global().vpn_server_bypass.port_range,
+        config.ebpf_inbound().vpn_server_bypass.port,
+        vec![500, 4500]
+    );
+    assert_eq!(
+        config.ebpf_inbound().vpn_server_bypass.port_range,
         vec!["51820:51825"]
     );
     assert_eq!(
-        config.global().vpn_server_bypass.vpn_interface_address,
+        config
+            .ebpf_inbound()
+            .vpn_server_bypass
+            .vpn_interface_address,
         vec!["10.8.0.0/16"]
     );
     let parsed_gate = config
-        .global()
+        .ebpf_inbound()
         .vpn_server_bypass()
         .expect("vpn_server_bypass gate must validate")
         .expect("vpn_server_bypass gate must be enabled");
     assert_eq!(parsed_gate.ip.len(), 1);
     assert_eq!(parsed_gate.ports.len(), 3);
     assert_eq!(parsed_gate.protocols, vec![6, 17]);
-    assert_eq!(config.global().lan_interface, vec!["br-lan"]);
-    assert_eq!(config.global().wan_interface, vec!["auto"]);
+    assert_eq!(config.ebpf_inbound().lan_interface, vec!["br-lan"]);
+    assert_eq!(config.ebpf_inbound().wan_interface, vec!["auto"]);
 }
 
 #[test]
@@ -401,12 +407,12 @@ fn sing_box_native_serialize_omits_dae_sections_and_strict_check_rejects_them() 
     let reparsed = Config::check_sing_box_strict(&serialized.to_string())
         .expect("serialized native sing-box config must pass strict round-trip");
     assert_eq!(
-        reparsed.global().vpn_server_bypass,
-        parsed.global().vpn_server_bypass
+        reparsed.ebpf_inbound().vpn_server_bypass,
+        parsed.ebpf_inbound().vpn_server_bypass
     );
     assert_eq!(
-        reparsed.global().lan_interface,
-        parsed.global().lan_interface
+        reparsed.ebpf_inbound().lan_interface,
+        parsed.ebpf_inbound().lan_interface
     );
     assert_eq!(reparsed.subscriptions.len(), 1);
 
@@ -437,7 +443,8 @@ fn log_and_route_hints_alone_do_not_emit_ebpf_inbound() {
     );
     let reparsed = Config::check_sing_box_strict(&serialized.to_string())
         .expect("serialized client config must pass strict round-trip");
-    assert_eq!(reparsed.global(), parsed.global());
+    assert_eq!(reparsed.ebpf_inbound(), parsed.ebpf_inbound());
+    assert_eq!(reparsed.runtime(), parsed.runtime());
     assert_eq!(reparsed.log, parsed.log);
 }
 

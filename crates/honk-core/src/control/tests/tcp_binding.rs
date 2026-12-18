@@ -361,7 +361,7 @@ impl Lab {
         let mut backend = RealEbpfBackend::load(
             object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
             Path::new(ROOT),
-            config.global().tproxy_port,
+            config.ebpf_inbound().tproxy_port,
             dae0,
             local_ip,
             &crate::ebpf::interface::TcProgram::ALL,
@@ -369,17 +369,20 @@ impl Lab {
         .await?;
         backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);
         backend.attach_dae0_programs()?;
-        daens::setup_daens_namespace(config.global().tproxy_mark, config.global().tproxy_port)?;
+        daens::setup_daens_namespace(
+            config.ebpf_inbound().tproxy_mark,
+            config.ebpf_inbound().tproxy_port,
+        )?;
         backend.attach_sk_lookup()?;
         backend.attach_dae0peer_ingress()?;
         let tcp4 = crate::control::sockets::bind_tproxy_tcp(
-            SocketAddr::new("0.0.0.0".parse()?, config.global().tproxy_port),
-            config.global().tproxy_mark,
+            SocketAddr::new("0.0.0.0".parse()?, config.ebpf_inbound().tproxy_port),
+            config.ebpf_inbound().tproxy_mark,
         )?;
         // Only an actual missing IPv6 family may omit the listener; a v6 scenario needs it.
         let tcp6 = match crate::control::sockets::bind_tproxy_tcp(
-            SocketAddr::new("::".parse()?, config.global().tproxy_port),
-            config.global().tproxy_mark,
+            SocketAddr::new("::".parse()?, config.ebpf_inbound().tproxy_port),
+            config.ebpf_inbound().tproxy_mark,
         ) {
             Ok(listener) => Some(listener),
             Err(error)

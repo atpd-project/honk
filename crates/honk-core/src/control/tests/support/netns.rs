@@ -175,16 +175,16 @@ pub(in crate::control::tests) fn lab_config(node: &honk_config::node::Node) -> h
     };
     let mut config = udp_test_config("fullcone", vec![node.clone()], vec![group]);
     config.ensure_builtin_nodes();
-    config.global_mut().lan_interface = vec!["honk-lan0".into()];
-    config.global_mut().wan_interface = vec!["honk-wan0".into()];
-    config.global_mut().dial_mode = "ip".into();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().preconnect_node_count = 0;
-    config.global_mut().udp_warm_node_count = 0;
-    config.global_mut().store_subscribe = false;
+    config.ebpf_inbound_mut().lan_interface = vec!["honk-lan0".into()];
+    config.ebpf_inbound_mut().wan_interface = vec!["honk-wan0".into()];
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().preconnect_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
+    config.runtime_mut().store_subscribe = false;
     config.experimental.cache_file.enabled = Some(false);
-    config.global_mut().tcp_check_url.clear();
-    config.global_mut().udp_check_dns = Some(Vec::new());
+    config.runtime_mut().tcp_check_url.clear();
+    config.runtime_mut().udp_check_dns = Some(Vec::new());
     config.dns.bind.clear();
     config
 }

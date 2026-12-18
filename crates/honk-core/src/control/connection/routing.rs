@@ -96,7 +96,7 @@ impl ControlPlaneHandle {
         source: std::net::SocketAddr,
     ) -> RealityOutcome {
         let dns_timeout = std::time::Duration::from_millis(
-            self.config.read().await.global().dns_resolve_timeout_ms,
+            self.config.read().await.runtime().dns_resolve_timeout_ms,
         );
         let resolution = self.dns_resolver.resolve_for_source(domain, source);
         crate::observe::scope_pin!(resolution);

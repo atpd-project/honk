@@ -160,7 +160,8 @@ async fn listener_settings_data_dir_and_secrets_stay_read_only() {
         .content;
     assert!(!stored_auth.contains(SECRET));
     let mut moved_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    moved_val["inbounds"][0]["data_dir"] = json!(fixture.path("moved").display().to_string());
+    moved_val["experimental"]["runtime"]["data_dir"] =
+        json!(fixture.path("moved").display().to_string());
     let moved = serde_json::to_string_pretty(&moved_val).unwrap();
     assert_ne!(moved, fixture.originals["main.json"]);
     let mut auth_record_logs: Value = serde_json::from_str(&stored_auth).unwrap();

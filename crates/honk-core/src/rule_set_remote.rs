@@ -553,8 +553,8 @@ fn sanitize_tag_filename(tag: &str) -> String {
 }
 
 fn resolve_data_dir(config: &Config) -> PathBuf {
-    if !config.global().data_dir.trim().is_empty() {
-        PathBuf::from(config.global().data_dir.trim())
+    if !config.runtime().data_dir.trim().is_empty() {
+        PathBuf::from(config.runtime().data_dir.trim())
     } else {
         honk_config::paths::data_dir().to_path_buf()
     }
@@ -650,7 +650,7 @@ mod tests {
         std::fs::write(&seed_srs, &srs_bytes).expect("write seed");
 
         let mut cfg = Config::default();
-        cfg.global_mut().data_dir = dir.path().join("data").to_string_lossy().into_owned();
+        cfg.runtime_mut().data_dir = dir.path().join("data").to_string_lossy().into_owned();
         cfg.routing.rule_set.push(RuleSetConfig {
             tag: "seed-cn".into(),
             kind: "remote".into(),

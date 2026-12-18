@@ -423,19 +423,19 @@ async fn with_datapath(scenario: Scenario, dae0: &daens::Dae0Setup) -> anyhow::R
         .map(std::fs::read)
         .transpose()?;
     let mut config = lab_config(&udp_test_node());
-    config.global_mut().lan_interface = std::iter::once("honk-lan0")
+    config.ebpf_inbound_mut().lan_interface = std::iter::once("honk-lan0")
         .chain(scenario.lan_extra.iter().copied())
         .map(str::to_owned)
         .collect();
-    config.global_mut().wan_interface = vec![scenario.wan.to_owned()];
+    config.ebpf_inbound_mut().wan_interface = vec![scenario.wan.to_owned()];
     let degradations = crate::degradations::Degradations::default();
     let (mut backend, _handoff) = start_interfaces(
         object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
         Path::new(ROOT),
-        config.global().tproxy_port,
+        config.ebpf_inbound().tproxy_port,
         dae0,
-        &config.global().lan_interface,
-        &config.global().wan_interface,
+        &config.ebpf_inbound().lan_interface,
+        &config.ebpf_inbound().wan_interface,
         &degradations,
         crate::ebpf::interface::read_topology,
     )
@@ -446,7 +446,10 @@ async fn with_datapath(scenario: Scenario, dae0: &daens::Dae0Setup) -> anyhow::R
         degradations.snapshot()
     );
     backend.attach_dae0_programs()?;
-    daens::setup_daens_namespace(config.global().tproxy_mark, config.global().tproxy_port)?;
+    daens::setup_daens_namespace(
+        config.ebpf_inbound().tproxy_mark,
+        config.ebpf_inbound().tproxy_port,
+    )?;
     backend.attach_sk_lookup()?;
     backend.attach_dae0peer_ingress()?;
     let ready = Array::<_, u32>::try_from(pinned_map(Path::new(ROOT), "DATAPATH_STATE_MAP")?)?;

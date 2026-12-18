@@ -206,7 +206,7 @@ async fn check_routed_tcp_health() {
         via("via", vec![first_id]),
     ]);
     config.ensure_builtin_nodes();
-    config.global_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),
@@ -520,9 +520,9 @@ async fn check_routed_udp_health() {
     config.extend_nodes([first, second, middle, land, chain]);
     config.extend_groups(groups);
     config.ensure_builtin_nodes();
-    config.global_mut().dial_mode = "ip".into();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec![dns_addr.to_string()]);
     config.routing.default_outbound = "block".into();
     config.routing.rules = [
         ("gated", vec!["53".into(), "443".into()]),

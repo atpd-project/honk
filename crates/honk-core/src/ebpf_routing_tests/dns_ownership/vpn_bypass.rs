@@ -18,16 +18,16 @@ fn vpn_bypass_gate_wan_egress_semantics() {
         let (mut backend, _, _listeners) = publish(&rules);
 
         let mut config = honk_config::Config::default();
-        config.global_mut().vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
+        config.ebpf_inbound_mut().vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
             enabled: true,
             ip_cidr: vec!["198.51.100.0/24".to_string()],
             port: vec![4500],
             network: vec!["tcp".to_string(), "udp".to_string()],
             ..Default::default()
         };
-        config.global_mut().wan_interface = vec!["eth0".to_string()];
+        config.ebpf_inbound_mut().wan_interface = vec!["eth0".to_string()];
         backend
-            .populate_vpn_gate(&config.global().vpn_server_bypass().unwrap().unwrap())
+            .populate_vpn_gate(&config.ebpf_inbound().vpn_server_bypass().unwrap().unwrap())
             .unwrap();
 
         let local_ip: IpAddr = "10.0.0.2".parse().unwrap();
@@ -130,15 +130,15 @@ fn vpn_bypass_udp_flow_re_decision_after_retirement() {
         let (mut backend, _, _listeners) = publish(&rules);
 
         let mut config = honk_config::Config::default();
-        config.global_mut().vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
+        config.ebpf_inbound_mut().vpn_server_bypass = honk_config::config::VpnServerBypassConfig {
             enabled: true,
             ip_cidr: vec!["198.51.100.0/24".to_string()],
             port: vec![4500],
             network: vec!["udp".to_string()],
             ..Default::default()
         };
-        config.global_mut().wan_interface = vec!["eth0".to_string()];
-        let gate = config.global().vpn_server_bypass().unwrap().unwrap();
+        config.ebpf_inbound_mut().wan_interface = vec!["eth0".to_string()];
+        let gate = config.ebpf_inbound().vpn_server_bypass().unwrap().unwrap();
         backend.populate_vpn_gate(&gate).unwrap();
 
         let local_ip: IpAddr = "10.0.0.2".parse().unwrap();

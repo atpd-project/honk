@@ -169,7 +169,7 @@ impl ControlPlaneHandle {
         } else {
             let config = self.config.read().await;
             config
-                .global()
+                .ebpf_inbound()
                 .dial_mode
                 .parse::<DialMode>()
                 .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?
@@ -560,7 +560,7 @@ impl ControlPlaneHandle {
                 kind,
                 gm,
                 self.runtime_registry.read().clone(),
-                Duration::from_millis(config.global().connect_timeout_ms),
+                Duration::from_millis(config.runtime().connect_timeout_ms),
             )
         };
         let outbound_tracker = self.stats.outbound_tracker(&outbound_name, outbound_kind);

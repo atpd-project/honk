@@ -466,9 +466,14 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 let mut shared_interfaces: Vec<String> = Vec::new();
                 let mut tag = String::new();
                 if let Some(obj) = item.as_object_mut() {
-                    if let Some(t) = obj.get("tag").and_then(|v| v.as_str()) {
+                    if let Some(t) = obj.remove("tag").and_then(|v| match v {
+                        serde_json::Value::String(s) => Some(s),
+                        _ => None,
+                    }) {
                         tag = t.trim().to_owned();
                     }
+                    obj.remove("type");
+                    obj.retain(|k, _| !k.starts_with('_'));
                     for removed in [
                         "vpn_server_ip",
                         "vpn_server_port",
@@ -483,7 +488,7 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                     }
                     // Extract `sing-box` `local.vpn_server_bypass` (`EBPFLocalOptions.VPNServerBypass`).
                     let has_top_level_bypass = obj.contains_key("vpn_server_bypass");
-                    if let Some(local_val) = obj.get_mut("local")
+                    if let Some(mut local_val) = obj.remove("local")
                         && let Some(local_obj) = local_val.as_object_mut()
                     {
                         if let Some(bypass_val) = local_obj.remove("vpn_server_bypass") {
@@ -512,7 +517,7 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                         }
                     }
                     // Extract `sing-box` `shared.interface` into `lan_interface` when unset.
-                    if let Some(shared_val) = obj.get_mut("shared")
+                    if let Some(mut shared_val) = obj.remove("shared")
                         && let Some(shared_obj) = shared_val.as_object_mut()
                     {
                         if let Some(iface_val) = shared_obj.remove("interface") {
@@ -554,26 +559,26 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                         "include_package",
                         "exclude_package",
                     ] {
-                        if obj.contains_key(key) {
+                        if obj.remove(key).is_some() {
                             self.diagnostics.push(DetailedDiagnostic::warning(
                                 "ignored-ebpf-inbound-field",
                                 self.source.clone(),
                                 SettingPath::new("inbounds").index(index).field(key),
                                 crate::diagnostic::SafeValue::Redacted,
-                                "sing-box ebpf inbound setting is not supported by honk-box; the ebpf entry only carries global settings and this key is ignored",
+                                "sing-box ebpf inbound setting is not supported by honk-box; this key is ignored",
                             ));
                         }
                     }
                 }
-                let mut global = crate::config::GlobalConfig::deserialize(item)
+                let mut ebpf = crate::inbound::EbpfInboundConfig::deserialize(item)
                     .map_err(|e| A::Error::custom(format!("invalid ebpf inbound: {e}")))?;
                 if let Some(bypass) = local_vpn_bypass {
-                    global.vpn_server_bypass = bypass;
+                    ebpf.vpn_server_bypass = bypass;
                 }
-                if global.lan_interface.is_empty() && !shared_interfaces.is_empty() {
-                    global.lan_interface = shared_interfaces;
+                if ebpf.lan_interface.is_empty() && !shared_interfaces.is_empty() {
+                    ebpf.lan_interface = shared_interfaces;
                 }
-                let inbound = crate::inbound::InboundConfig::from_ebpf(tag, global);
+                let inbound = crate::inbound::InboundConfig::from_ebpf(tag, ebpf);
                 if let Some(pos) = ebpf_pos {
                     self.diagnostics.push(DetailedDiagnostic::warning(
                         "ignored-ebpf-inbound",

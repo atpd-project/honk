@@ -247,12 +247,8 @@ def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable
                 "lan_interface": ["p_lan0"],
                 "wan_interface": ["p_wan0"],
                 "dial_mode": "domain",
-                "allow_insecure": True,
                 "auto_config_kernel_parameter": False,
                 "nfqueue_enable": nfqueue_enable,
-                "data_dir": str(data_dir),
-                "udp_warm_node_count": 0,
-                "preconnect_node_count": 0,
             }
         ],
         "outbounds": outbounds,
@@ -261,6 +257,11 @@ def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable
             "final": "direct",
         },
         "experimental": {
+            "runtime": {
+                "data_dir": str(data_dir),
+                "udp_warm_node_count": 0,
+                "preconnect_node_count": 0,
+            },
             "clash_api": {
                 "external_controller": "127.0.0.1:9090",
                 "secret": "",

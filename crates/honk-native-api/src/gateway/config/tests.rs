@@ -146,12 +146,16 @@ impl Fixture {
                 "type": "ebpf",
                 "tag": "ebpf-in",
                 "nfqueue_enable": false,
-                "store_subscribe": false,
-                "dial_mode": "ip",
-                "data_dir": directory.path().join("state").display().to_string()
+                "dial_mode": "ip"
             }],
             "route": {
                 "final": "direct"
+            },
+            "experimental": {
+                "runtime": {
+                    "store_subscribe": false,
+                    "data_dir": directory.path().join("state").display().to_string()
+                }
             }
         }))
         .unwrap();

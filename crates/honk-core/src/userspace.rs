@@ -108,9 +108,9 @@ impl UserspaceState {
         ));
         groups.publish_selected_probe_nodes();
 
-        let check_interval = Duration::from_secs(cfg.global().check_interval_secs.max(10));
+        let check_interval = Duration::from_secs(cfg.runtime().check_interval_secs.max(10));
         let check_timeout =
-            Duration::from_millis(cfg.global().connect_timeout_ms.clamp(1000, 10000));
+            Duration::from_millis(cfg.runtime().connect_timeout_ms.clamp(1000, 10000));
         {
             let gm = Arc::clone(&groups);
             alive.set_score_feedback_factory(move |node_id, context| {
@@ -193,7 +193,7 @@ impl UserspaceState {
             needs_process_lookup,
             runtimes,
             dns_resolver,
-            connect_timeout: Duration::from_millis(cfg.global().connect_timeout_ms.max(1000)),
+            connect_timeout: Duration::from_millis(cfg.runtime().connect_timeout_ms.max(1000)),
             check_interval,
             check_timeout,
         })
@@ -226,7 +226,7 @@ impl UserspaceRouter {
         let endpoints = Arc::new(EndpointManager::from_configs(&cfg.endpoints)?);
         let alive = Arc::new(AliveDialerSet::new());
         let registry = Arc::new(ProxyRegistry::default_resolver()?);
-        let state_db = (!cfg.global().data_dir.trim().is_empty()).then_some(cfg.global().data_dir.as_str()).and_then(|dir| {
+        let state_db = (!cfg.runtime().data_dir.trim().is_empty()).then_some(cfg.runtime().data_dir.as_str()).and_then(|dir| {
             match StateDb::open(std::path::Path::new(dir)) {
                 Ok(db) => Some(Arc::new(db)),
                 Err(err) => {

@@ -945,7 +945,7 @@ impl OutboundRuntimeRegistry {
     pub fn build(nodes: &[Node]) -> Result<Self, RuntimeRegistryError> {
         Self::build_reusing(
             nodes,
-            honk_config::config::GlobalConfig::default().max_concurrent_dials,
+            honk_config::experimental::ExperimentalRuntimeConfig::default().max_concurrent_dials,
             None,
         )
         .map(|(registry, _)| registry)

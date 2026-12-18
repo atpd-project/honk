@@ -54,8 +54,8 @@ async fn native_log_records_bound_udp_success_and_header_only_refusal() {
 #[tokio::test]
 async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log() {
     let mut config = honk_config::Config::default();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().store_subscribe = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().store_subscribe = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.experimental.native_api.record_dns_log = false;

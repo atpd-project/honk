@@ -241,13 +241,13 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             ..Default::default()
         });
         config.extend_nodes(nodes);
-        config.global_mut().tcp_check_url.clear();
-        config.global_mut().tcp_check_http_method = "GET".into();
+        config.runtime_mut().tcp_check_url.clear();
+        config.runtime_mut().tcp_check_http_method = "GET".into();
         let plane = matches!(response, Reply::SoleTraffic).then(|| {
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "root".into();
-            config.global_mut().dial_mode = "ip".into();
-            config.global_mut().nfqueue_enable = false;
+            config.ebpf_inbound_mut().dial_mode = "ip".into();
+            config.ebpf_inbound_mut().nfqueue_enable = false;
             let router = Router::from_config(&config.routing).unwrap();
             ControlPlane::new(
                 config.clone(),

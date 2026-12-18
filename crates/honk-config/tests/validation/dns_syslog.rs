@@ -19,7 +19,8 @@ fn defaults_and_both_address_families_survive_serialization() {
         let value = serde_json::to_value(&config).unwrap();
         let restored: Config = serde_json::from_value(value).unwrap();
         assert_eq!(restored.log, config.log);
-        assert_eq!(restored.global(), config.global());
+        assert_eq!(restored.ebpf_inbound(), config.ebpf_inbound());
+        assert_eq!(restored.runtime(), config.runtime());
     }
 }
 
@@ -151,14 +152,15 @@ fn removed_dns_syslog_format_settings_are_rejected_by_presence() {
             serde_json::json!(false),
             serde_json::Value::Null,
         ] {
-            let mut global = serde_json::json!({});
-            global[key] = value;
-            let error = serde_json::from_value::<honk_config::config::GlobalConfig>(global.clone())
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("fixed JSON schema"), "{key}: {error}");
+            let mut ebpf = serde_json::json!({});
+            ebpf[key] = value;
+            let error =
+                serde_json::from_value::<honk_config::inbound::EbpfInboundConfig>(ebpf.clone())
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains("unknown field"), "{key}: {error}");
             assert!(!error.contains("private-template-value"));
-            let mut inbound = global;
+            let mut inbound = ebpf;
             inbound["type"] = serde_json::json!("ebpf");
             inbound["tag"] = serde_json::json!("ebpf-in");
             let input = serde_json::json!({"inbounds": [inbound]});

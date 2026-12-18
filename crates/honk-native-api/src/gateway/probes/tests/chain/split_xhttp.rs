@@ -312,8 +312,8 @@ fn split_config(
     let (front_id, via_id) = (front.id, via.id);
     let mut config = Config::default();
     config.extend_nodes([front, land, via]);
-    config.global_mut().tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
-    config.global_mut().tcp_check_http_method = "GET".into();
+    config.runtime_mut().tcp_check_url = vec![format!("http://{CHECK}:{APP_PORT}/probe")];
+    config.runtime_mut().tcp_check_http_method = "GET".into();
     (config, front_id, via_id)
 }
 
@@ -502,8 +502,8 @@ async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
             Some(honk_config::routing::DomainResolverConfig::Server(
                 admitted.local_addr().unwrap().to_string(),
             ));
-        config.global_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
-        config.global_mut().udp_warm_node_count = 0;
+        config.runtime_mut().tcp_check_url = vec![format!("http://127.0.0.1:{APP_PORT}/probe")];
+        config.runtime_mut().udp_warm_node_count = 0;
         config.dns.routing.request.fallback = honk_config::dns::DnsRequestAction::AsIs;
         let (state, control) = state_with_control(config).await;
         let new_resolver = successor.local_addr().unwrap().to_string();
@@ -668,12 +668,12 @@ async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_che
         DOWNLOAD,
         download.local_addr().unwrap().port(),
     );
-    config.global_mut().tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
+    config.runtime_mut().tcp_check_url = vec![format!("http://{DOWNLOAD}:{APP_PORT}/probe")];
     config.routing.default_domain_resolver =
         Some(honk_config::routing::DomainResolverConfig::Server(
             bootstrap.local_addr().unwrap().to_string(),
         ));
-    config.global_mut().udp_warm_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let dns = Config::from_json_str(
         &serde_json::json!({
@@ -800,7 +800,7 @@ async fn check_url_alias_request_rejection_has_no_bootstrap_or_dial() {
         Some(honk_config::routing::DomainResolverConfig::Server(
             bootstrap.local_addr().unwrap().to_string(),
         ));
-    config.global_mut().udp_warm_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
     let (mut state, control) = state_with_control(config).await;
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request.fallback = honk_config::dns::DnsRequestAction::Reject;

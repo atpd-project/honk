@@ -253,7 +253,7 @@ impl DnsAuditWorker {
         let (audit, worker) = Self::with_connector(
             TcpConnector {
                 target,
-                mark: config.global().effective_so_mark(),
+                mark: config.ebpf_inbound().effective_so_mark(),
             },
             Identity::from_config(&config.log),
             config.log.syslog_cee_enabled,

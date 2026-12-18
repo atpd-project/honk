@@ -32,7 +32,7 @@ const TOP_LEVEL: &[&str] = &[
 const LEGACY_SECTIONS: &[(&str, &str)] = &[
     (
         "global",
-        "top-level 'global' is legacy dae format; move eBPF settings into inbounds[type=\"ebpf\"]",
+        "top-level 'global' is legacy dae format; move eBPF settings into inbounds[type=\"ebpf\"] and runtime settings into experimental.runtime",
     ),
     (
         "subscriptions",

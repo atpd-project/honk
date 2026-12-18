@@ -100,7 +100,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 let mut backend = RealEbpfBackend::load(
                     crate::DEFAULT_BPF_OBJECT,
                     pin_root,
-                    config.global().tproxy_port,
+                    config.ebpf_inbound().tproxy_port,
                     &dae0_setup,
                     local_ip,
                     &crate::ebpf::interface::TcProgram::ALL,
@@ -109,8 +109,8 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);
                 backend.attach_dae0_programs()?;
                 daens::setup_daens_namespace(
-                    config.global().tproxy_mark,
-                    config.global().tproxy_port,
+                    config.ebpf_inbound().tproxy_mark,
+                    config.ebpf_inbound().tproxy_port,
                 )?;
                 backend.attach_sk_lookup()?;
                 backend.attach_dae0peer_ingress()?;

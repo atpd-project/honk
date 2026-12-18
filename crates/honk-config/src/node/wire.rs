@@ -18,60 +18,6 @@ use crate::diagnostic::{
 use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::{NodeProtocol, parse_duration_secs};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum RawVlessMode {
-    #[default]
-    Missing,
-    Null,
-    Legacy,
-    Incompatible,
-}
-
-impl<'de> Deserialize<'de> for RawVlessMode {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl<'value> serde::de::Visitor<'value> for Visitor {
-            type Value = RawVlessMode;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a legacy VLESS mode string or null")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                match value {
-                    "legacy" => Ok(RawVlessMode::Legacy),
-                    "auto" | "native" | "uot-v2" | "h2mux" | "h2mux-padded" | "xudp"
-                    | "mux-cool" => Ok(RawVlessMode::Incompatible),
-                    _ => Err(E::unknown_variant(
-                        value,
-                        &[
-                            "legacy",
-                            "auto",
-                            "native",
-                            "uot-v2",
-                            "h2mux",
-                            "h2mux-padded",
-                            "xudp",
-                            "mux-cool",
-                        ],
-                    )),
-                }
-            }
-
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawVlessMode::Null)
-            }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawVlessMode::Null)
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct WireEch {
@@ -1056,8 +1002,6 @@ outbound_de_struct! {
         #[serde(default)]
         flow: Option<String>,
         #[serde(default)]
-        vless_mode: RawVlessMode,
-        #[serde(default)]
         network: Option<String>,
         #[serde(default)]
         udp_over_tcp: Option<serde_json::Value>,
@@ -1441,15 +1385,6 @@ impl OutboundWireDe {
                 (meta, host, port, outbound)
             }
             Self::Vless(mut c) => {
-                if c.vless_mode != RawVlessMode::Missing {
-                    return Err(crate::error::DetailedConfigError::new(
-                        crate::error::ErrorCategory::Validation,
-                        "removed-vless-mode",
-                        source.clone(),
-                        setting.clone().field("vless_mode"),
-                        "VLESS vless_mode was removed; use packet_encoding and multiplex",
-                    ));
-                }
                 let meta = c.take_meta();
                 let (host, port) = extract_host_port(&meta);
                 let network = normalize_network(c.network, source, setting)?;

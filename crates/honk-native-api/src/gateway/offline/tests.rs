@@ -7,12 +7,16 @@ pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfi
         "inbounds": [{
             "type": "ebpf",
             "tag": "ebpf-in",
-            "data_dir": directory.join("state").display().to_string(),
             "nfqueue_enable": false,
             "dial_mode": "ip"
         }],
         "route": {
             "final": "direct"
+        },
+        "experimental": {
+            "runtime": {
+                "data_dir": directory.join("state").display().to_string()
+            }
         }
     });
     merge_json_patch(&mut root, extra);
@@ -52,7 +56,7 @@ fn admit_with_limits(
     validate_with_data_dir(
         loaded,
         active,
-        Path::new(&active.global().data_dir),
+        Path::new(&active.runtime().data_dir),
         limits,
         &mut Vec::new(),
     )
@@ -67,7 +71,7 @@ fn effective_root_overrides_requested_data_directory() {
         serde_json::json!({"dns": {"use_host": "hosts.rules"}}),
     );
     let active = loaded.config.clone();
-    let requested = Path::new(&active.global().data_dir);
+    let requested = Path::new(&active.runtime().data_dir);
     fs::create_dir(requested).unwrap();
     fs::write(
         requested.join("hosts.rules"),
@@ -119,7 +123,7 @@ fn offline_admission_does_not_create_runtime_state_or_connect() {
     let admitted = validate_with_data_dir(
         loaded,
         &active,
-        Path::new(&active.global().data_dir),
+        Path::new(&active.runtime().data_dir),
         SourceLimits::default(),
         &mut notices,
     )
@@ -174,7 +178,7 @@ fn hosts_admission_charges_each_materialized_reference() {
     assert_eq!(
         admitted.dependencies,
         admitted
-            .recapture_dependencies(&active, Path::new(&active.global().data_dir), exact, &[],)
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[],)
             .unwrap()
     );
     let short = SourceLimits {
@@ -245,7 +249,7 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
             loaded.clone(),
             loaded.sources[0].path.parent(),
             &active,
-            Path::new(&active.global().data_dir),
+            Path::new(&active.runtime().data_dir),
             limits,
             &mut Vec::new(),
             &[],
@@ -256,7 +260,7 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
     assert_eq!(
         admitted.dependencies,
         admitted
-            .recapture_dependencies(&active, Path::new(&active.global().data_dir), exact, &[])
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[])
             .unwrap()
     );
     for (limits, code) in [
@@ -302,7 +306,7 @@ fn revalidation_binds_ordered_host_aliases_to_their_targets() {
         }),
     );
     let active = loaded.config.clone();
-    let data_dir = Path::new(&active.global().data_dir);
+    let data_dir = Path::new(&active.runtime().data_dir);
     let admitted = admit(loaded, &active).unwrap();
     assert_eq!(
         admitted.dependencies,
@@ -364,7 +368,7 @@ fn repeated_aliases_cannot_retain_bodies_beyond_byte_or_source_limits() {
             &loaded.sources,
             loaded.sources[0].path.parent(),
             &loaded.config,
-            Path::new(&loaded.config.global().data_dir),
+            Path::new(&loaded.config.runtime().data_dir),
             limits,
             &[],
         )
@@ -439,7 +443,7 @@ fn cached_subscriptions_remain_inside_source_budgets() {
     };
     let body = "socks5://127.0.0.1:1080#cached";
     cache_body(
-        Path::new(&loaded.config.global().data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         &subscription,
         body,
     );
@@ -455,7 +459,7 @@ fn cached_subscriptions_remain_inside_source_budgets() {
         admitted
             .recapture_dependencies(
                 &loaded.config,
-                Path::new(&loaded.config.global().data_dir),
+                Path::new(&loaded.config.runtime().data_dir),
                 exact,
                 &[],
             )
@@ -522,7 +526,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
         .find(|subscription| subscription.name == "included")
         .unwrap();
     cache_body(
-        Path::new(&loaded.config.global().data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         included,
         "socks5://127.0.0.1:1080#first\nsocks5://127.0.0.1:1080#duplicate\n",
     );
@@ -535,7 +539,7 @@ fn subscription_notices_name_the_file_that_declares_the_subscription() {
     validate_with_data_dir(
         loaded.clone(),
         &loaded.config,
-        Path::new(&loaded.config.global().data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         SourceLimits::default(),
         &mut notices,
     )
@@ -607,7 +611,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     }
     loaded.config.subscriptions[0].id = uuid::Uuid::new_v4();
     let cache = cache_body(
-        Path::new(&active.global().data_dir),
+        Path::new(&active.runtime().data_dir),
         &subscription,
         "socks5://127.0.0.1:1080#cached",
     );
@@ -631,7 +635,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
     assert!(!admitted.config.nodes().any(|node| node.name == "cached"));
     assert_eq!(
         admitted.dependencies[0].path,
-        Path::new(&active.global().data_dir).join(format!(
+        Path::new(&active.runtime().data_dir).join(format!(
             "state/honk.db#subscription/{}",
             honk_core::subscription::SubscriptionStore::key(&subscription)
         ))
@@ -640,7 +644,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
         admitted
             .recapture_dependencies(
                 &active,
-                Path::new(&active.global().data_dir),
+                Path::new(&active.runtime().data_dir),
                 SourceLimits::default(),
                 &[],
             )
@@ -684,7 +688,7 @@ fn offline_chain_admission_binds_the_effective_provider_snapshot() {
 
     const CACHED: &str = "socks5://127.0.0.1:1081#land";
     const LIVE: &str = "socks5://127.0.0.1:1082#land";
-    let _cache = cache_body(Path::new(&active.global().data_dir), &sub, CACHED);
+    let _cache = cache_body(Path::new(&active.runtime().data_dir), &sub, CACHED);
     let cached = admit(loaded.clone(), &active).unwrap().config;
     active.extend_nodes(
         parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap(),
@@ -708,7 +712,7 @@ fn revalidation_detects_a_new_higher_priority_dependency() {
     let working = std::env::current_dir().unwrap();
     let temp = tempfile::tempdir_in(&working).unwrap();
     let mut loaded = fixture(temp.path(), serde_json::json!({}));
-    let data_dir = PathBuf::from(&loaded.config.global().data_dir);
+    let data_dir = PathBuf::from(&loaded.config.runtime().data_dir);
     fs::create_dir(&data_dir).unwrap();
     let lower = temp.path().join("hosts.rules");
     fs::write(&lower, "full:old.test 192.0.2.1\n").unwrap();
@@ -738,7 +742,7 @@ fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
         &loaded.sources,
         loaded.sources[0].path.parent(),
         &loaded.config,
-        Path::new(&loaded.config.global().data_dir),
+        Path::new(&loaded.config.runtime().data_dir),
         SourceLimits::default(),
         &[],
     )

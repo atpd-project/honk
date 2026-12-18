@@ -408,7 +408,7 @@ async fn ui_without_available_assets_rejects_startup() {
         "embedded-lite",
     ] {
         let mut config = Config::default();
-        config.global_mut().nfqueue_enable = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.secret = SECRET.into();
         config.experimental.native_api.ui = path.into();

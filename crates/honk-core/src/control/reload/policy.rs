@@ -29,7 +29,7 @@ impl StartupDowngrades {
 
     pub fn apply(&self, config: &mut Config) {
         if self.nfqueue_unavailable() {
-            config.global_mut().nfqueue_enable = false;
+            config.ebpf_inbound_mut().nfqueue_enable = false;
         }
     }
 }
@@ -64,7 +64,7 @@ pub fn restart_required_fields(
         candidate,
         log_files,
         downgrades,
-        current.global().effective_udp_check_dns(),
+        current.runtime().effective_udp_check_dns(),
     )
 }
 
@@ -107,37 +107,31 @@ pub fn restart_required_changes(
     if dns_bind_changed {
         changed.push(field!("dns.bind"));
     }
-    let old_global = current.global();
-    let new_global = candidate.global();
-    if old_global.check_interval_secs != new_global.check_interval_secs {
+    let old_ebpf = current.ebpf_inbound();
+    let new_ebpf = candidate.ebpf_inbound();
+    let old_runtime = current.runtime();
+    let new_runtime = candidate.runtime();
+    if old_runtime.check_interval_secs != new_runtime.check_interval_secs {
         changed.push(field!("global.check_interval"));
     }
-    let old_http = http_probe_inputs(old_global);
-    let new_http = http_probe_inputs(new_global);
+    let old_http = http_probe_inputs(old_runtime);
+    let new_http = http_probe_inputs(new_runtime);
     if old_http.map(|input| input.0) != new_http.map(|input| input.0) {
         changed.push(field!("global.tcp_check_url"));
     }
     if old_http.map(|input| input.1) != new_http.map(|input| input.1) {
         changed.push(field!("global.tcp_check_http_method"));
     }
-    if udp_probe_input_changed(current_udp_check_dns, new_global.effective_udp_check_dns()) {
+    if udp_probe_input_changed(current_udp_check_dns, new_runtime.effective_udp_check_dns()) {
         changed.push(field!("global.udp_check_dns"));
     }
-    if old_global.tls_implementation.eq_ignore_ascii_case("utls")
-        != new_global.tls_implementation.eq_ignore_ascii_case("utls")
-    {
-        changed.push(field!("global.tls_implementation"));
-    }
-    if old_global.tproxy_port != new_global.tproxy_port {
+    if old_ebpf.tproxy_port != new_ebpf.tproxy_port {
         changed.push(field!("global.tproxy_port"));
     }
-    if old_global.tproxy_mark != new_global.tproxy_mark {
+    if old_ebpf.tproxy_mark != new_ebpf.tproxy_mark {
         changed.push(field!("global.tproxy_mark"));
     }
-    if old_global.pprof_port != new_global.pprof_port {
-        changed.push(field!("global.pprof_port"));
-    }
-    if old_global.routing_mark != new_global.routing_mark {
+    if old_ebpf.routing_mark != new_ebpf.routing_mark {
         changed.push(field!("global.routing_mark"));
     }
     if current.log.syslog_addr != candidate.log.syslog_addr {
@@ -161,25 +155,25 @@ pub fn restart_required_changes(
     if current_log_file != candidate_log_file {
         changed.push(field!("global.log_file"));
     }
-    if old_global.lan_interface != new_global.lan_interface {
+    if old_ebpf.lan_interface != new_ebpf.lan_interface {
         changed.push(field!("global.lan_interface"));
     }
-    if old_global.wan_interface != new_global.wan_interface {
+    if old_ebpf.wan_interface != new_ebpf.wan_interface {
         changed.push(field!("global.wan_interface"));
     }
-    if old_global.auto_config_kernel_parameter != new_global.auto_config_kernel_parameter {
+    if old_ebpf.auto_config_kernel_parameter != new_ebpf.auto_config_kernel_parameter {
         changed.push(field!("global.auto_config_kernel_parameter"));
     }
-    if old_global.data_dir != new_global.data_dir {
+    if old_runtime.data_dir != new_runtime.data_dir {
         changed.push(field!("global.data_dir"));
     }
-    if old_global.store_subscribe != new_global.store_subscribe {
+    if old_runtime.store_subscribe != new_runtime.store_subscribe {
         changed.push(field!("global.store_subscribe"));
     }
-    if old_global.nfqueue_enable != new_global.nfqueue_enable {
+    if old_ebpf.nfqueue_enable != new_ebpf.nfqueue_enable {
         changed.push(field!("global.nfqueue_enable"));
     }
-    if old_global.vpn_server_bypass != new_global.vpn_server_bypass {
+    if old_ebpf.vpn_server_bypass != new_ebpf.vpn_server_bypass {
         changed.push(field!("global.vpn_server_bypass"));
     }
     if current.mcp() != candidate.mcp() {
@@ -224,12 +218,17 @@ pub fn restart_required_changes(
     changed
 }
 
-fn http_probe_inputs(global: &honk_config::config::GlobalConfig) -> Option<(&str, &str)> {
-    let url = global.tcp_check_url.first().filter(|url| !url.is_empty())?;
-    let method = if global.tcp_check_http_method.is_empty() {
+fn http_probe_inputs(
+    runtime: &honk_config::experimental::ExperimentalRuntimeConfig,
+) -> Option<(&str, &str)> {
+    let url = runtime
+        .tcp_check_url
+        .first()
+        .filter(|url| !url.is_empty())?;
+    let method = if runtime.tcp_check_http_method.is_empty() {
         "HEAD"
     } else {
-        &global.tcp_check_http_method
+        &runtime.tcp_check_http_method
     };
     Some((url, method))
 }
@@ -276,7 +275,7 @@ mod syslog_tests {
             &candidate,
             None,
             None,
-            current.global().effective_udp_check_dns(),
+            current.runtime().effective_udp_check_dns(),
         );
         let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
         assert_eq!(
@@ -301,7 +300,7 @@ mod syslog_tests {
             &candidate,
             None,
             None,
-            current.global().effective_udp_check_dns(),
+            current.runtime().effective_udp_check_dns(),
         );
         let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
         assert_eq!(paths, ["global.syslog_cee_enabled"]);
@@ -333,7 +332,7 @@ mod syslog_tests {
             &routing_only,
             None,
             None,
-            current.global().effective_udp_check_dns(),
+            current.runtime().effective_udp_check_dns(),
         );
         assert!(
             unchanged.is_empty(),
@@ -347,7 +346,7 @@ mod syslog_tests {
             &changed_ts,
             None,
             None,
-            current.global().effective_udp_check_dns(),
+            current.runtime().effective_udp_check_dns(),
         );
         let paths: Vec<_> = changed.iter().map(|field| field.path).collect();
         assert_eq!(paths, ["tailscale"]);

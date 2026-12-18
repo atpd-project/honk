@@ -134,7 +134,7 @@ pub(in crate::control) fn subscription_nodes_unchanged(
 
 pub(in crate::control) fn routing_state_reusable(current: &Config, candidate: &Config) -> bool {
     current.routing == candidate.routing
-        && current.global().dial_mode == candidate.global().dial_mode
+        && current.ebpf_inbound().dial_mode == candidate.ebpf_inbound().dial_mode
         && current
             .groups()
             .map(|group| &group.name)
@@ -149,7 +149,7 @@ mod tests {
     fn unrelated_fields_reuse_routing_state() {
         let first = Config::default();
         let mut second = first.clone();
-        second.global_mut().check_interval_secs += 1;
+        second.runtime_mut().check_interval_secs += 1;
         assert!(routing_state_reusable(&first, &second));
 
         second

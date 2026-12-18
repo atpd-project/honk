@@ -123,9 +123,9 @@ impl HealthUpdates {
 impl ControlPlane {
     async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
         let config = self.config.read().await;
-        let tproxy_port = config.global().tproxy_port;
-        let tproxy_mark = config.global().tproxy_mark;
-        let udp_nfqueue_enabled = config.global().nfqueue_enable
+        let tproxy_port = config.ebpf_inbound().tproxy_port;
+        let tproxy_mark = config.ebpf_inbound().tproxy_mark;
+        let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
             && self.ebpf.read().await.observe_datapath().kind == crate::ebpf::DatapathKind::Real;
         let dns_bind_endpoint = config
             .dns
@@ -233,18 +233,16 @@ impl ControlPlane {
         let alive_set = self.alive_set.clone();
         let interval_secs = {
             let c = self.config.read().await;
-            c.global().check_interval_secs
+            c.runtime().check_interval_secs
         };
         let check_timeout = std::time::Duration::from_secs(5);
 
         {
             let c = self.config.read().await;
-            honk_outbound::tls::set_tls_mode(&c.global().tls_implementation);
-            honk_outbound::tls::set_utls_imitate(&c.global().utls_imitate);
             honk_outbound::tls::set_tls_fragment(
-                c.global().tls_fragment,
-                &c.global().tls_fragment_length,
-                &c.global().tls_fragment_interval,
+                c.runtime().tls_fragment,
+                &c.runtime().tls_fragment_length,
+                &c.runtime().tls_fragment_interval,
             );
         }
 
@@ -252,15 +250,15 @@ impl ControlPlane {
         {
             let c = self.config.read().await;
             let check_url = c
-                .global()
+                .runtime()
                 .tcp_check_url
                 .first()
                 .cloned()
                 .unwrap_or_default();
-            let check_method = if c.global().tcp_check_http_method.is_empty() {
+            let check_method = if c.runtime().tcp_check_http_method.is_empty() {
                 "HEAD".to_string()
             } else {
-                c.global().tcp_check_http_method.clone()
+                c.runtime().tcp_check_http_method.clone()
             };
             let service = self.dns_controller.dns_service();
             let recovery_resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
@@ -305,7 +303,7 @@ impl ControlPlane {
         {
             let dns_raw = {
                 let c = self.config.read().await;
-                c.global().effective_udp_check_dns().to_vec()
+                c.runtime().effective_udp_check_dns().to_vec()
             };
             let quic_url = super::probers::quic_probe_url(&*self.config.read().await);
             let resolver: crate::outbound::ResolveHook = {
@@ -576,7 +574,7 @@ impl ControlPlane {
             .is_some_and(|queue| queue.sequence_ready);
         #[cfg(not(feature = "ebpf"))]
         let queue_ready = false;
-        let vpn_gate = self.config.read().await.global().vpn_server_bypass();
+        let vpn_gate = self.config.read().await.ebpf_inbound().vpn_server_bypass();
         let parsed_gate =
             vpn_gate.map_err(|(field, message)| anyhow::anyhow!("{field} {message}"))?;
         if let Some(gate) = &parsed_gate {
@@ -1039,7 +1037,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
             ..Default::default()
         },
     ]);
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     let cp = control_plane(config);
     for family in [IpVersion::V4, IpVersion::V6] {
@@ -1263,8 +1261,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         },
     ]);
     config.extend_nodes([front, land, chain]);
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().udp_check_dns = Some(vec![dns.to_string()]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();

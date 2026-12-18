@@ -57,10 +57,14 @@ async fn a_successor_without_the_instance_lock_leaves_the_state_alone() {
             serde_json::json!({
                 "inbounds": [{
                     "type": "ebpf",
-                    "tag": "ebpf-in",
-                    "data_dir": data_dir.display().to_string(),
-                    "store_subscribe": true
+                    "tag": "ebpf-in"
                 }],
+                "experimental": {
+                    "runtime": {
+                        "data_dir": data_dir.display().to_string(),
+                        "store_subscribe": true
+                    }
+                },
                 "providers": [{ "type": "remote", "tag": "sub", "url": sub.url }]
             })
             .to_string(),
@@ -101,7 +105,7 @@ fn a_reset_state_db_backs_the_subscription_store() {
     std::fs::write(&file, vec![0x5a; 8192]).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut config = honk_config::Config::default();
-    config.global_mut().store_subscribe = true;
+    config.runtime_mut().store_subscribe = true;
 
     let degradations = crate::degradations::Degradations::default();
     let (db, reset) =
@@ -150,10 +154,12 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
         serde_json::json!({
             "inbounds": [{
                 "type": "ebpf",
-                "tag": "ebpf-in",
-                "data_dir": data_dir.display().to_string()
+                "tag": "ebpf-in"
             }],
             "experimental": {
+                "runtime": {
+                    "data_dir": data_dir.display().to_string()
+                },
                 "native_api": {
                     "enabled": true,
                     "listen": occupied.local_addr().unwrap().to_string(),

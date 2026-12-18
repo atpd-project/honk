@@ -29,8 +29,9 @@ pub use tls::{
     InboundTlsConfig,
 };
 pub use transparent::{
-    CloudflaredInboundConfig, CloudflaredToken, DirectInboundConfig, EbpfInboundConfig,
-    RedirectInboundConfig, TProxyInboundConfig, TunInboundConfig, parse_cloudflared_token,
+    CloudflaredInboundConfig, CloudflaredToken, DEFAULT_TPROXY_MARK, DirectInboundConfig,
+    EbpfInboundConfig, RedirectInboundConfig, TProxyInboundConfig, TunInboundConfig,
+    VpnServerBypass, VpnServerBypassConfig, parse_cloudflared_token,
 };
 
 use tls::validate_opt_tls;
@@ -250,14 +251,14 @@ pub enum InboundConfig {
 }
 
 impl InboundConfig {
-    /// Construct a native `ebpf` inbound carrying gateway [`crate::config::GlobalConfig`].
-    pub fn from_ebpf(tag: String, global: crate::config::GlobalConfig) -> Self {
-        let tag = if tag.trim().is_empty() {
+    /// Construct a native `ebpf` inbound carrying [`EbpfInboundConfig`].
+    pub fn from_ebpf(tag: String, mut ebpf: EbpfInboundConfig) -> Self {
+        ebpf.tag = if tag.trim().is_empty() {
             "ebpf-in".to_owned()
         } else {
             tag
         };
-        Self::Ebpf(Box::new(EbpfInboundConfig { tag, global }))
+        Self::Ebpf(Box::new(ebpf))
     }
 
     pub fn tag(&self) -> &str {
@@ -355,16 +356,16 @@ impl InboundConfig {
         }
     }
 
-    pub fn as_ebpf(&self) -> Option<&crate::config::GlobalConfig> {
+    pub fn as_ebpf(&self) -> Option<&EbpfInboundConfig> {
         match self {
-            Self::Ebpf(c) => Some(&c.global),
+            Self::Ebpf(c) => Some(c),
             _ => None,
         }
     }
 
-    pub fn as_ebpf_mut(&mut self) -> Option<&mut crate::config::GlobalConfig> {
+    pub fn as_ebpf_mut(&mut self) -> Option<&mut EbpfInboundConfig> {
         match self {
-            Self::Ebpf(c) => Some(&mut c.global),
+            Self::Ebpf(c) => Some(c),
             _ => None,
         }
     }

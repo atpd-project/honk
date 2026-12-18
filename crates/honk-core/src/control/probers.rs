@@ -180,7 +180,7 @@ pub(super) fn needs_quic_probe(config: &Config) -> bool {
 /// feed Score groups only and follow the first `tcp_check_url`.
 pub(super) fn quic_probe_url(config: &Config) -> Option<String> {
     config
-        .global()
+        .runtime()
         .tcp_check_url
         .first()
         .filter(|url| !url.is_empty() && needs_quic_probe(config))
@@ -357,8 +357,8 @@ impl honk_outbound::alive::UdpProber for ProxyUdpProber {
                     return skipped();
                 };
                 (
-                    Duration::from_millis(config.global().connect_timeout_ms),
-                    Duration::from_secs(config.global().check_interval_secs),
+                    Duration::from_millis(config.runtime().connect_timeout_ms),
+                    Duration::from_secs(config.runtime().check_interval_secs),
                 )
             };
             let (runtime, ephemeral) = match honk_outbound::urltest::try_probe_runtime(

@@ -189,8 +189,8 @@ fn udp_original_dst_does_not_rewrite_non_exact_dns_payloads() {
 #[tokio::test]
 async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
     let mut config = honk_config::Config::default();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().store_subscribe = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().store_subscribe = false;
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.experimental.native_api.record_dns_log = false;

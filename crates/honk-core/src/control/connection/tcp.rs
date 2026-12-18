@@ -244,10 +244,11 @@ impl ControlPlaneHandle {
                                 .then(|| self.diagnostics.read().generation)
                         });
                     }
-                    let connect_timeout = Duration::from_millis(config.global().connect_timeout_ms);
+                    let connect_timeout =
+                        Duration::from_millis(config.runtime().connect_timeout_ms);
                     (
                         config
-                            .global()
+                            .ebpf_inbound()
                             .dial_mode
                             .parse::<DialMode>()
                             .map_err(|_| anyhow::anyhow!("invalid global.dial_mode"))?,

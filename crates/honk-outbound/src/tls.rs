@@ -914,14 +914,14 @@ fn version_uses_new_alps(imitate: &str, prefix: &str) -> bool {
         .is_ok_and(|major| major >= 133)
 }
 
-/// Called from ControlPlane startup with GlobalConfig.tls_implementation.
+/// Set the process-wide default TLS mode (`"tls"` or `"utls"`).
 pub fn set_tls_mode(implementation: &str) {
     let chrome = implementation.eq_ignore_ascii_case("utls");
     USE_CHROME_TLS.store(chrome, Ordering::Release);
     tracing::info!("TLS mode: {} (uTLS fingerprint={})", implementation, chrome);
 }
 
-/// Called from ControlPlane startup with GlobalConfig.utls_imitate.
+/// Set the process-wide default uTLS fingerprint profile.
 pub fn set_utls_imitate(imitate: &str) {
     let requested = imitate.trim();
     match UtlsProfile::parse(requested) {

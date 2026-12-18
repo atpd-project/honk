@@ -741,8 +741,8 @@ pub(in crate::control) struct NativeFlowApi {
 impl NativeFlowApi {
     pub(in crate::control) async fn new() -> Self {
         let mut config = Config::default();
-        config.global_mut().nfqueue_enable = false;
-        config.global_mut().store_subscribe = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
         config.ensure_builtin_nodes();
         let obs = crate::observe::Observation::for_test(&config);

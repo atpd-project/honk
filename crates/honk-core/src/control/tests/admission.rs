@@ -32,7 +32,7 @@ fn config_with_provider_node(
     groups: Vec<Group>,
 ) -> Config {
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.set_nodes(vec![node]);
     config.subscriptions = subscription.into_iter().collect();
     config.set_groups(groups);
@@ -242,7 +242,7 @@ async fn c20_authorized_refresh_admits_reserved_provider_name() {
         ..Default::default()
     };
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     config.subscriptions.push(subscription.clone());
     let cp = control_plane(config);
@@ -356,7 +356,7 @@ async fn c20_startup_post_prepare_admits_reserved_provider_name() {
     });
     let subscription_id = subscription.id;
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     config.subscriptions.push(subscription);
     let _supervisor = SubscriptionSupervisor::prepare(&mut config, None, Vec::new())

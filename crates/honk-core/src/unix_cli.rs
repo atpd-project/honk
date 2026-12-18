@@ -250,7 +250,7 @@ pub async fn handle_clash_command_with_native(
         ClashCommand::Delay { node, url } => {
             let config = read_config()?;
             config.validate()?;
-            honk_outbound::util::init_bypass_mark(config.global().effective_so_mark())?;
+            honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
             honk_outbound::bootstrap::set_global(
                 honk_outbound::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),

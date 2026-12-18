@@ -20,8 +20,11 @@ fn test_config_json_parses() {
     let config = load("config.json");
     config.validate().expect("config.json invalid");
 
-    assert_eq!(config.global().lan_interface, vec!["podman0".to_string()]);
-    assert!(config.global().auto_config_kernel_parameter);
+    assert_eq!(
+        config.ebpf_inbound().lan_interface,
+        vec!["podman0".to_string()]
+    );
+    assert!(config.ebpf_inbound().auto_config_kernel_parameter);
 
     // One socks5 node plus at least one group. (config.json is a live example:
     // assert shape, not exact rule counts.)
@@ -52,7 +55,10 @@ fn test_config_min_json_parses() {
     let config = load("config.min.json");
     config.validate().expect("config.min.json invalid");
 
-    assert_eq!(config.global().lan_interface, vec!["veth0".to_string()]);
+    assert_eq!(
+        config.ebpf_inbound().lan_interface,
+        vec!["veth0".to_string()]
+    );
     assert_eq!(config.node_count(), 1);
     assert_eq!(config.nodes().next().unwrap().name, "iris-1");
     assert_eq!(config.group_count(), 1);
@@ -120,10 +126,13 @@ fn test_pure_sing_box_schema_a_without_global_or_subscriptions() {
         }
     }"#;
     let config = Config::from_json_str(json).expect("parse pure sing-box Schema A config");
-    assert_eq!(config.global().wan_interface, vec!["eth0".to_string()]);
-    assert_eq!(config.global().lan_interface, vec!["br0".to_string()]);
-    assert!(config.global().auto_config_kernel_parameter);
-    assert!(config.global().nfqueue_enable);
+    assert_eq!(
+        config.ebpf_inbound().wan_interface,
+        vec!["eth0".to_string()]
+    );
+    assert_eq!(config.ebpf_inbound().lan_interface, vec!["br0".to_string()]);
+    assert!(config.ebpf_inbound().auto_config_kernel_parameter);
+    assert!(config.ebpf_inbound().nfqueue_enable);
     assert_eq!(config.log.output, "honk-box.log");
     assert_eq!(config.log.effective_syslog_app_name(), "honk-box");
     assert_eq!(config.subscriptions.len(), 1);

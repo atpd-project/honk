@@ -94,8 +94,8 @@ impl Fixture {
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        config.global_mut().nfqueue_enable = false;
-        config.global_mut().store_subscribe = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.secret = "provider-admin-token".into();
         config.experimental.native_api.listen = address.to_string();

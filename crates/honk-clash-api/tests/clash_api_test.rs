@@ -131,7 +131,7 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
     config.experimental.cache_file.enabled = Some(true);
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     let (log_layer, log_handle) = clash_api::logs::layer();
     let log_dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log_layer));
     let dns_cache = Arc::new(tokio::sync::Mutex::new(DnsCache::new(16)));
@@ -638,8 +638,7 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             "wan_interface": ["lo"],
             "lan_interface": ["lo"],
             "auto_config_kernel_parameter": false,
-            "nfqueue_enable": false,
-            "data_dir": data_dir.path().to_str().unwrap()
+            "nfqueue_enable": false
         }],
         "outbounds": [
             {
@@ -673,6 +672,9 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             "final": "direct"
         },
         "experimental": {
+            "runtime": {
+                "data_dir": data_dir.path().to_str().unwrap()
+            },
             "clash_api": {
                 "external_controller": "127.0.0.1:19090",
                 "secret": "score-review-secret"
@@ -686,11 +688,11 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
         "127.0.0.1:19090"
     );
     assert_eq!(config.experimental.clash_api.secret, "score-review-secret");
-    assert_eq!(config.global().lan_interface, ["lo"]);
-    assert_eq!(config.global().wan_interface, ["lo"]);
+    assert_eq!(config.ebpf_inbound().lan_interface, ["lo"]);
+    assert_eq!(config.ebpf_inbound().wan_interface, ["lo"]);
     assert_eq!(config.log.effective_level(), "info");
-    assert!(!config.global().auto_config_kernel_parameter);
-    assert!(!config.global().nfqueue_enable);
+    assert!(!config.ebpf_inbound().auto_config_kernel_parameter);
+    assert!(!config.ebpf_inbound().nfqueue_enable);
     assert_eq!(config.routing.default_outbound, "direct");
     assert_eq!(
         config

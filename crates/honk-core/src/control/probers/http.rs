@@ -118,14 +118,14 @@ impl honk_outbound::alive::HttpProber for ProxyHttpProber {
             };
             let (connect_timeout, default_probe_url, probe_interval) = match config.try_read() {
                 Ok(config) => (
-                    Duration::from_millis(config.global().connect_timeout_ms),
+                    Duration::from_millis(config.runtime().connect_timeout_ms),
                     config
-                        .global()
+                        .runtime()
                         .tcp_check_url
                         .first()
                         .cloned()
                         .unwrap_or_default(),
-                    Duration::from_secs(config.global().check_interval_secs),
+                    Duration::from_secs(config.runtime().check_interval_secs),
                 ),
                 Err(_) => {
                     return honk_outbound::alive::HttpProbeResult::SetupFailure(
@@ -314,11 +314,11 @@ impl RouteHttpProber for ProxyHttpProber {
         };
         let Ok(request) = honk_outbound::urltest::health_http_probe_request(
             ticket.url(),
-            &config.global().tcp_check_http_method,
+            &config.runtime().tcp_check_http_method,
         ) else {
             return Ok(None);
         };
-        let connect_timeout = Duration::from_millis(config.global().connect_timeout_ms);
+        let connect_timeout = Duration::from_millis(config.runtime().connect_timeout_ms);
         if Deadline::now() >= deadline || !self.route_probe_is_current(ticket, &generation) {
             return Ok(None);
         }
@@ -390,7 +390,7 @@ impl RouteHttpProber for ProxyHttpProber {
             }
             (
                 Arc::clone(&generation),
-                Duration::from_millis(config.global().connect_timeout_ms),
+                Duration::from_millis(config.runtime().connect_timeout_ms),
             )
         };
         let current = || {

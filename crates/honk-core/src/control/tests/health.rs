@@ -61,7 +61,8 @@ impl HttpProber for PeriodProbe {
 async fn raw_health_only_skips_virtual_chains() {
     let mut config = Config::from_json_str(
         r#"{
-            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "tcp_check_url": [] }],
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in" }],
+            "experimental": { "runtime": { "tcp_check_url": [] } },
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
                 { "tag": "land", "type": "socks", "server": "::1", "server_port": 1080 }
@@ -127,10 +128,10 @@ async fn raw_health_only_skips_virtual_chains() {
 
 fn health_config(url: String) -> Config {
     let mut config = score_reload_config(50);
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().check_interval_secs = 30;
-    config.global_mut().tcp_check_url = vec![url];
-    config.global_mut().tcp_check_http_method = "HEAD".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().check_interval_secs = 30;
+    config.runtime_mut().tcp_check_url = vec![url];
+    config.runtime_mut().tcp_check_http_method = "HEAD".into();
     config
 }
 
@@ -143,7 +144,7 @@ async fn c28_health_reload_retains_old_period_after_rejection() {
     alive
         .set_http_probe(
             Arc::new(PeriodProbe(calls)),
-            old.global().tcp_check_url[0].clone(),
+            old.runtime().tcp_check_url[0].clone(),
             "HEAD".into(),
         )
         .await;
@@ -155,7 +156,7 @@ async fn c28_health_reload_retains_old_period_after_rejection() {
     // Both registered leaves are probed in each cycle.
     observations.recv().await.unwrap();
     let mut candidate = old.clone();
-    candidate.global_mut().check_interval_secs = 60;
+    candidate.runtime_mut().check_interval_secs = 60;
     assert!(
         !cp.reload_runtime_config(candidate, Default::default())
             .await
@@ -221,7 +222,11 @@ async fn http_fixture() -> (
         cp.group_manager(),
     ));
     cp.alive_set()
-        .set_http_probe(prober, old.global().tcp_check_url[0].clone(), "HEAD".into())
+        .set_http_probe(
+            prober,
+            old.runtime().tcp_check_url[0].clone(),
+            "HEAD".into(),
+        )
         .await;
     (cp, requests, task)
 }
@@ -253,35 +258,26 @@ async fn reject_http_change(change: fn(&mut Config)) {
 #[tokio::test]
 async fn c28_first_http_url_rejection_retains_installed_request() {
     reject_http_change(|config| {
-        config.global_mut().tcp_check_url[0] = "http://127.0.0.1:1/new-path?new=1".into()
+        config.runtime_mut().tcp_check_url[0] = "http://127.0.0.1:1/new-path?new=1".into()
     })
     .await;
 }
 
 #[tokio::test]
 async fn c28_http_method_rejection_retains_installed_request() {
-    reject_http_change(|config| config.global_mut().tcp_check_http_method = "GET".into()).await;
-}
-
-#[tokio::test]
-async fn c28_tls_rejection_retains_consumer_mode() {
-    honk_outbound::tls::set_tls_mode("tls");
-    reject_http_change(|config| config.global_mut().tls_implementation = "utls".into()).await;
-    assert!(!honk_outbound::tls::chrome_mode());
+    reject_http_change(|config| config.runtime_mut().tcp_check_http_method = "GET".into()).await;
 }
 
 #[tokio::test]
 async fn c28_effectively_equal_health_inputs_remain_admissible() {
     for change in [
-        |config: &mut Config| config.global_mut().tcp_check_http_method.clear(),
+        |config: &mut Config| config.runtime_mut().tcp_check_http_method.clear(),
         |config: &mut Config| {
             config
-                .global_mut()
+                .runtime_mut()
                 .tcp_check_url
                 .push("http://127.0.0.1:1/later".into())
         },
-        |config: &mut Config| config.global_mut().tls_implementation = "TLS".into(),
-        |config: &mut Config| config.global_mut().utls_imitate = "firefox".into(),
     ] {
         let old = health_config("http://127.0.0.1:18080/".into());
         let cp = control_plane(old.clone());
@@ -295,8 +291,8 @@ async fn c28_effectively_equal_health_inputs_remain_admissible() {
     }
     let mut old = health_config(String::new());
     let cp = control_plane(old.clone());
-    old.global_mut().tcp_check_url.clear();
-    old.global_mut().tcp_check_http_method = "POST".into();
+    old.runtime_mut().tcp_check_url.clear();
+    old.runtime_mut().tcp_check_http_method = "POST".into();
     assert!(cp.reload_runtime_config(old, Default::default()).await);
 }
 
@@ -342,11 +338,11 @@ async fn c28_udp_reload_preserves_the_configured_probe_target() {
         });
         let node = canonical_socks5("c28-udp", "127.0.0.1", 9, None);
         let mut config = Config::default();
-        config.global_mut().nfqueue_enable = false;
-        config.global_mut().udp_check_dns = Some(vec![old_raw.into()]);
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().udp_check_dns = Some(vec![old_raw.into()]);
         config.set_nodes(vec![node.clone()]);
         let dns_probe = UdpDnsProbeTarget::new(
-            config.global().effective_udp_check_dns().to_vec(),
+            config.runtime().effective_udp_check_dns().to_vec(),
             Some(resolver.clone()),
         );
         dns_probe.resolve().await.unwrap();
@@ -373,7 +369,7 @@ async fn c28_udp_reload_preserves_the_configured_probe_target() {
         );
         let generation = cp.runtime_registry().read().generation();
         let mut candidate = config.clone();
-        candidate.global_mut().udp_check_dns =
+        candidate.runtime_mut().udp_check_dns =
             Some(new_raw.into_iter().map(str::to_owned).collect());
         let accepted = cp
             .apply_runtime_config(candidate.clone(), Default::default(), &DrainTracker::new())
@@ -423,8 +419,8 @@ fn udp_dns_prober(
 async fn udp_dns_target_recovers_after_capacity_refusal_and_pins_success() {
     let node = canonical_socks5("udp-resolver-recovery", "127.0.0.1", 9, None);
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().udp_check_dns = Some(vec!["resolver.example:5301".into()]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec!["resolver.example:5301".into()]);
     config.set_nodes(vec![node.clone()]);
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
     let held = capacity.clone().acquire_owned().await.unwrap();
@@ -445,7 +441,7 @@ async fn udp_dns_target_recovers_after_capacity_refusal_and_pins_success() {
         })
     };
     let dns_probe = UdpDnsProbeTarget::new(
-        config.global().effective_udp_check_dns().to_vec(),
+        config.runtime().effective_udp_check_dns().to_vec(),
         Some(resolver),
     );
     let startup_error = dns_probe.resolve().await.unwrap_err();
@@ -496,7 +492,7 @@ async fn udp_dns_target_recovers_after_capacity_refusal_and_pins_success() {
 async fn udp_dns_initialization_timeout_is_neutral_and_retryable() {
     let node = canonical_socks5("udp-resolver-timeout", "127.0.0.1", 9, None);
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.set_nodes(vec![node.clone()]);
     let calls = Arc::new(AtomicUsize::new(0));
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
@@ -558,7 +554,7 @@ async fn udp_dns_initialization_timeout_is_neutral_and_retryable() {
 async fn udp_dns_resolution_and_transport_share_one_deadline() {
     let node = canonical_socks5("udp-shared-deadline", "127.0.0.1", 9, None);
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.set_nodes(vec![node.clone()]);
     let resolver: crate::outbound::ResolveHook = Arc::new(|_, port| {
         Box::pin(async move {
@@ -601,9 +597,13 @@ fn dae_urltest_config(tolerance_ms: u64) -> Config {
         "inbounds": [{
             "type": "ebpf",
             "tag": "ebpf-in",
-            "nfqueue_enable": false,
-            "check_tolerance_ms": tolerance_ms
+            "nfqueue_enable": false
         }],
+        "experimental": {
+            "runtime": {
+                "check_tolerance_ms": tolerance_ms
+            }
+        },
         "outbounds": [
             { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
             { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 1081 },
@@ -745,8 +745,8 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
         .into(),
     );
     config.ensure_builtin_nodes();
-    config.global_mut().nfqueue_enable = false;
-    config.global_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.rules = [
         (5101, "sibling"),
         (5102, "bare-exit"),
@@ -1053,7 +1053,7 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
 
     let build_config = |sel_nodes: &[&Node], auto_nodes: &[&Node], idle_timeout: Option<u64>| {
         let mut config = Config::default();
-        config.global_mut().nfqueue_enable = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
         config.ensure_builtin_nodes();
         for node in sel_nodes.iter().chain(auto_nodes.iter()) {
             if !config.nodes().any(|existing| existing.id == node.id) {
@@ -1189,7 +1189,7 @@ async fn control_plane_selector_isolates_unselected_members_and_registers_recove
     let p_direct = canonical_socks5("p_direct", "127.0.0.1", 2106, None);
 
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     config.extend_nodes([
         sel_a.clone(),
@@ -1330,7 +1330,7 @@ async fn control_plane_custom_url_selection_under_group_manager_read_does_not_de
     let n1 = canonical_socks5("n1", "127.0.0.1", 2201, None);
     let n2 = canonical_socks5("n2", "127.0.0.1", 2202, None);
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     config.extend_nodes([n1.clone(), n2.clone()]);
     config.set_groups(vec![
@@ -1385,7 +1385,7 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
     let a1 = canonical_socks5("a1", "127.0.0.1", 2301, None);
     let a2 = canonical_socks5("a2", "127.0.0.1", 2302, None);
     let mut config = Config::default();
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     config.extend_nodes([a1.clone(), a2.clone()]);
     config.set_groups(vec![Group {

@@ -61,10 +61,10 @@ impl Fixture {
             destination.port(),
             None,
         ));
-        config.global_mut().dial_mode = dial_mode.into();
-        config.global_mut().nfqueue_enable = false;
-        config.global_mut().store_subscribe = false;
-        config.global_mut().connect_timeout_ms = 5_000;
+        config.ebpf_inbound_mut().dial_mode = dial_mode.into();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.runtime_mut().connect_timeout_ms = 5_000;
         config.routing.default_outbound = "outer".into();
         let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
         config.set_groups(vec![

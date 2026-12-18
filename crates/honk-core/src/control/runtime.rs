@@ -140,7 +140,7 @@ pub(super) async fn run_tcp_admission_scaler(
 
 #[cfg(feature = "ebpf")]
 pub(super) fn disable_nfqueue_for_startup(config: &mut Config, enabled: &mut bool) {
-    config.global_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     *enabled = false;
 }
 
@@ -313,8 +313,8 @@ impl ControlPlane {
         let planned_config = Arc::clone(&config);
         let (interfaces, default_interface) = match tokio::task::spawn_blocking(move || {
             crate::ebpf::interface::read_and_plan(
-                &planned_config.global().lan_interface,
-                &planned_config.global().wan_interface,
+                &planned_config.ebpf_inbound().lan_interface,
+                &planned_config.ebpf_inbound().wan_interface,
             )
             .map(|(topology, plan)| (plan.lan_roots, topology.default_route))
         })

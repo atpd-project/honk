@@ -107,7 +107,7 @@ async fn configured_http_measurements_update_score_quality_baseline() {
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     });
-    config.global_mut().tcp_check_url = vec![url.into()];
+    config.runtime_mut().tcp_check_url = vec![url.into()];
     let manager = Arc::new(GroupManager::new(&config.groups_vec(), &nodes));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(

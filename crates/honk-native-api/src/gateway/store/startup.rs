@@ -255,9 +255,9 @@ fn update(sources: Vec<SourceSnapshot>) -> SourceUpdate {
 
 fn same_data_dir(config: &Config, data_dir: &Path) -> anyhow::Result<()> {
     ensure!(
-        Path::new(&config.global().data_dir) == data_dir,
+        Path::new(&config.runtime().data_dir) == data_dir,
         "global.data_dir {} differs from --data-dir {}",
-        config.global().data_dir,
+        config.runtime().data_dir,
         data_dir.display()
     );
     Ok(())

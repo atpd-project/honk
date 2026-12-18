@@ -250,7 +250,7 @@ impl ControlPlane {
             slot.take();
         }
         if fatal.is_none() && self.is_datapath_healthy() && epoch.is_some() {
-            let wait_for_connections = self.config.read().await.global().shutdown_wait_connections;
+            let wait_for_connections = self.config.read().await.runtime().shutdown_wait_connections;
             if wait_for_connections {
                 retain_error(&mut fatal, self.drain_tracker.drain().await.map(|_| ()));
             }
@@ -280,7 +280,7 @@ mod tests {
             (true, 1, false, true, &b""[..], 0),
         ] {
             let mut config = Config::default();
-            config.global_mut().shutdown_wait_connections = wait;
+            config.runtime_mut().shutdown_wait_connections = wait;
             let mut plane = control_plane(config);
             plane.datapath_healthy.store(!unhealthy, Ordering::Release);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

@@ -20,7 +20,7 @@ async fn password_app() -> PasswordApp {
     let data = tempfile::tempdir().expect("temp data directory");
     let path = data.path().to_string_lossy().into_owned();
     let app = TestApp::new(|config| {
-        config.global_mut().data_dir = path;
+        config.runtime_mut().data_dir = path;
         config.experimental.native_api.secret = String::new();
         config.experimental.native_api.password_auth = true;
     })

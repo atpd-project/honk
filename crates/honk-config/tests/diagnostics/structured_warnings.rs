@@ -188,7 +188,7 @@ fn ebpf_entry_and_api_service_shadowed_by_explicit_sections_warn() {
     let mut diagnostics = Vec::new();
     let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
         .expect("shadowed entries still parse");
-    assert_eq!(config.global().wan_interface, ["eth1"]);
+    assert_eq!(config.ebpf_inbound().wan_interface, ["eth1"]);
     assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9080");
     let codes = diagnostics.iter().map(|d| d.code).collect::<Vec<_>>();
     assert!(codes.contains(&"ignored-ebpf-inbound"), "{codes:?}");

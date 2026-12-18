@@ -117,7 +117,7 @@ fn unpack_params(packed: u64) -> (Option<(usize, usize)>, (u64, u64)) {
     (len, interval)
 }
 
-/// Update global TLS ClientHello fragmentation policy from `GlobalConfig`.
+/// Update global TLS ClientHello fragmentation policy from `ExperimentalRuntimeConfig`.
 pub fn set_tls_fragment(enabled: bool, length: &str, interval: &str) {
     let parsed_len = honk_config::node::parse_tls_fragment_length(length)
         .ok()

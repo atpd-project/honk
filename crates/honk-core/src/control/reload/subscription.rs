@@ -318,7 +318,7 @@ mod tests {
                     ..Default::default()
                 });
                 config.ensure_builtin_nodes();
-                config.global_mut().nfqueue_enable = false;
+                config.ebpf_inbound_mut().nfqueue_enable = false;
                 let cp = crate::control::tests::support::control_plane(config);
                 let before_generation = cp
                     .dns_controller

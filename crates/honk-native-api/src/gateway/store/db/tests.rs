@@ -188,7 +188,7 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
     assert_eq!(head(&connection), Ok(Some(56)));
     drop(connection);
     let loaded = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
-    assert_eq!(loaded.config.global().tproxy_port, 20054);
+    assert_eq!(loaded.config.ebpf_inbound().tproxy_port, 20054);
 }
 
 #[test]

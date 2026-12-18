@@ -260,7 +260,7 @@ async fn attempt_wire(
         } else {
             bounded(deadline, cancel.clone(), async {
                 let connect_timeout =
-                    Duration::from_millis(plan.config.global().connect_timeout_ms)
+                    Duration::from_millis(plan.config.runtime().connect_timeout_ms)
                         .min(deadline.saturating_duration_since(Instant::now()));
                 match candidate.transport {
                     Transport::Tcp => {

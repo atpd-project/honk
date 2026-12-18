@@ -67,7 +67,7 @@ mod check_targets {
             (serde_json::json!({}), None),
             (
                 serde_json::json!({
-                    "inbounds": [{"type": "ebpf", "tag": "ebpf-in", "udp_check_dns": defaults}]
+                    "experimental": {"runtime": {"udp_check_dns": defaults}}
                 }),
                 Some(serde_json::json!(defaults)),
             ),
@@ -77,33 +77,27 @@ mod check_targets {
             let config = Config::from_json_str(&structured).unwrap();
             let saved = serde_json::to_value(&config).unwrap();
             assert!(saved.get("global").is_none());
-            let ebpf_inbound = saved
-                .get("inbounds")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find(|item| item["type"] == "ebpf"));
             assert_eq!(
-                ebpf_inbound.and_then(|item| item.get("udp_check_dns")),
+                saved
+                    .get("experimental")
+                    .and_then(|v| v.get("runtime"))
+                    .and_then(|v| v.get("udp_check_dns")),
                 expected.as_ref()
             );
-            assert_eq!(
-                Config::from_json_str(&saved.to_string()).unwrap().global(),
-                config.global()
-            );
+            let reparsed = Config::from_json_str(&saved.to_string()).unwrap();
+            assert_eq!(reparsed.ebpf_inbound(), config.ebpf_inbound());
+            assert_eq!(reparsed.runtime(), config.runtime());
         }
-        let empty = Config::from_json_str(
-            r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","udp_check_dns":[]}]}"#,
-        )
-        .unwrap();
+        let empty =
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":[]}}}"#).unwrap();
         let saved_empty = serde_json::to_value(empty).unwrap();
         assert_eq!(
-            saved_empty["inbounds"][0]["udp_check_dns"],
+            saved_empty["experimental"]["runtime"]["udp_check_dns"],
             serde_json::json!([])
         );
         assert!(
-            Config::from_json_str(
-                r#"{"inbounds":[{"type":"ebpf","tag":"ebpf-in","udp_check_dns":null}]}"#
-            )
-            .is_err()
+            Config::from_json_str(r#"{"experimental":{"runtime":{"udp_check_dns":null}}}"#)
+                .is_err()
         );
     }
 
@@ -119,7 +113,7 @@ mod check_targets {
             "resolver.test:",
         ] {
             let mut config = Config::default();
-            config.global_mut().udp_check_dns = Some(vec![value.into()]);
+            config.runtime_mut().udp_check_dns = Some(vec![value.into()]);
             assert!(config.validate().is_err(), "{value}");
             let error = config.validate_detailed().unwrap_err();
             assert_eq!(error.diagnostic.code, "invalid-dns-check-target");
@@ -710,7 +704,7 @@ mod routing_marks {
             ] {
                 let value = |owner: &str| if setting == owner { reserved } else { 0 };
                 config.routing.rules[0].mark = value("routing.rules[1].mark");
-                config.global_mut().routing_mark = value("global.routing_mark");
+                config.ebpf_inbound_mut().routing_mark = value("global.routing_mark");
                 config.routing.default_mark = value("routing.fallback");
                 let body = serde_json::to_string(&config).unwrap();
                 let path = dir.path().join("config.json");
@@ -733,8 +727,8 @@ mod routing_marks {
                 &mut Vec::new(),
             )
             .unwrap();
-            assert_eq!(config.global().routing_mark, raw);
-            assert_eq!(config.global().effective_so_mark(), effective);
+            assert_eq!(config.ebpf_inbound().routing_mark, raw);
+            assert_eq!(config.ebpf_inbound().effective_so_mark(), effective);
         }
     }
 }

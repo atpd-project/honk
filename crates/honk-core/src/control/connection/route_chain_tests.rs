@@ -562,7 +562,7 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
             });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "scored".into();
-            config.global_mut().dial_mode = "ip".into();
+            config.ebpf_inbound_mut().dial_mode = "ip".into();
             let router = Router::from_config(&config.routing)?;
             let plane = ControlPlane::new(
                 config,
@@ -929,8 +929,8 @@ async fn a_route_relay_replenishes_no_pool() -> anyhow::Result<()> {
             });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "proxy".into();
-            config.global_mut().dial_mode = "ip".into();
-            config.global_mut().max_concurrent_dials = 1;
+            config.ebpf_inbound_mut().dial_mode = "ip".into();
+            config.runtime_mut().max_concurrent_dials = 1;
             let router = Router::from_config(&config.routing)?;
             let control = ControlPlane::new(
                 config,

@@ -12,7 +12,7 @@ impl ControlPlane {
     ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let udp_recovery = config
-            .global()
+            .runtime()
             .udp_check_dns
             .as_ref()
             .is_some_and(|targets| !targets.is_empty());
@@ -74,21 +74,21 @@ impl Fixture {
         }]);
         config.push_node(node);
         config.routing.default_outbound = "target".into();
-        config.global_mut().tproxy_port = free_port();
-        config.global_mut().nfqueue_enable = false;
-        config.global_mut().store_subscribe = false;
+        config.ebpf_inbound_mut().tproxy_port = free_port();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.cache_file.enabled = Some(false);
-        config.global_mut().dial_mode = "ip".into();
-        config.global_mut().connect_timeout_ms = 30_000;
-        config.global_mut().preconnect_node_count = 0;
-        config.global_mut().udp_warm_node_count = 0;
-        config.global_mut().check_interval_secs = 3600;
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
+        config.runtime_mut().connect_timeout_ms = 30_000;
+        config.runtime_mut().preconnect_node_count = 0;
+        config.runtime_mut().udp_warm_node_count = 0;
+        config.runtime_mut().check_interval_secs = 3600;
         config.routing.default_domain_resolver = Some(
             honk_config::routing::DomainResolverConfig::Server("127.0.0.1:9".into()),
         );
-        config.global_mut().tcp_check_url.clear();
-        config.global_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
-        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global().tproxy_port));
+        config.runtime_mut().tcp_check_url.clear();
+        config.runtime_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
+        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.ebpf_inbound().tproxy_port));
         let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
         config.dns.bind = format!("tcp://{dns}");
         let mut upstreams = config.dns.upstreams();
@@ -139,7 +139,7 @@ impl Fixture {
             .experimental
             .cache_file
             .stores_selections()
-            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.global().data_dir)))
+            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.runtime().data_dir)))
             .transpose()?
             .map(Arc::new);
         let mut plane = ControlPlane::new_with_upstream_pool(
@@ -288,7 +288,7 @@ async fn complete_socks(stream: &mut TcpStream) {
 #[ignore = "requires transparent-listener permissions; run in the isolated lifecycle gate"]
 async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> anyhow::Result<()> {
     let mut fixture = Fixture::start_with(|config, _| {
-        config.global_mut().shutdown_wait_connections = true;
+        config.runtime_mut().shutdown_wait_connections = true;
     })
     .await?;
     let mut client = fixture.connect_tcp().await?;

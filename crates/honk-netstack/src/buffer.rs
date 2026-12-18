@@ -8,7 +8,7 @@ use crate::compat::sync::lock;
 use crate::seq::Seq;
 
 pub(crate) const CHUNK: usize = 32 * 1024;
-pub const POOL_LIMIT: usize = 512;
+pub const POOL_LIMIT: usize = 128;
 pub const POOL_LIMIT_MIN: usize = 8;
 
 /// Fixed-size chunks recycled between connections, so a busy stack does not allocate per

@@ -303,9 +303,7 @@ impl TunDevice {
         }
         #[cfg(windows)]
         {
-            builder = builder
-                .wintun_file(wintun_path(options)?)
-                .ring_capacity(0x80_0000);
+            builder = builder.wintun_file(wintun_path(options)?);
             if options.auto_route {
                 builder = builder.metric(0);
             }

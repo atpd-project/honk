@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use honk_adapter::PacketTransport;
 use honk_config::inbound::DirectInboundConfig;
-use honk_outbound::proxy::PacketTransport;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
@@ -178,7 +178,7 @@ pub(crate) async fn spawn(
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use honk_outbound::proxy::{AsyncReadWrite, UdpSocketTransport};
+    use honk_adapter::{AsyncReadWrite, UdpSocketTransport};
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};

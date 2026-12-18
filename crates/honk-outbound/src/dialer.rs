@@ -13,15 +13,7 @@ use crate::util::{
     connect_with_options, marked_udp_socket_with_options,
 };
 
-/// Abstract dialer interface for TCP/UDP outbound connection establishment.
-#[async_trait]
-pub trait Dialer: Send + Sync {
-    async fn dial_tcp(&self, addr: &str) -> io::Result<TcpStream>;
-    async fn dial_tcp_addr(&self, addr: SocketAddr) -> io::Result<TcpStream>;
-    async fn dial_tcp_addrs(&self, addrs: &[SocketAddr]) -> io::Result<TcpStream>;
-    fn bind_udp_std(&self, ipv6: bool) -> io::Result<std::net::UdpSocket>;
-    fn bind_udp(&self, bind_addr: SocketAddr) -> io::Result<UdpSocket>;
-}
+pub use honk_adapter::Dialer;
 
 /// Concrete dialer carrying per-node socket options (`bind_interface`,
 /// `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`,

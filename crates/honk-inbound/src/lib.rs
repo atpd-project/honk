@@ -45,9 +45,9 @@ mod vmess;
 use std::io;
 use std::sync::Arc;
 
+use honk_adapter::AsyncReadWrite;
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::InboundConfig;
-use honk_outbound::proxy::AsyncReadWrite;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -417,7 +417,7 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
 async fn relay_on_runtime(
     runtime: tokio::runtime::Handle,
     a: tokio::net::TcpStream,
-    mut b: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    mut b: Box<dyn honk_adapter::AsyncReadWrite>,
     reply_prefix: &[u8],
     label: &str,
 ) {

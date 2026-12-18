@@ -80,7 +80,7 @@ fn encode_route(encoder: &mut Encoder<'_>, route: &CompiledRoute) {
 fn encode_action(encoder: &mut Encoder<'_>, action: &RouteAction) {
     encoder.string(&action.outbound);
     encoder.bool(action.must);
-    encoder.u32(action.mark.map_or(0, honk_outbound::proxy::DirectMark::get));
+    encoder.u32(action.mark.map_or(0, honk_adapter::DirectMark::get));
 }
 
 fn encode_condition(encoder: &mut Encoder<'_>, condition: &CompiledCondition) {
@@ -308,7 +308,7 @@ mod tests {
         let mut changed = base.clone();
         changed.rule_payload = "tcp".into();
         changed.action.must = true;
-        changed.action.mark = honk_outbound::proxy::DirectMark::new(7);
+        changed.action.mark = honk_adapter::DirectMark::new(7);
         assert_ne!(
             digest(std::slice::from_ref(&base), &[]),
             digest(&[changed], &[])
@@ -325,7 +325,7 @@ mod tests {
                 ..plain.clone()
             },
             RouteAction {
-                mark: honk_outbound::proxy::DirectMark::new(7),
+                mark: honk_adapter::DirectMark::new(7),
                 ..plain.clone()
             },
         ] {

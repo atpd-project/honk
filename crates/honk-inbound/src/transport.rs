@@ -10,8 +10,8 @@ use std::task::{Context, Poll};
 use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{Sink, Stream};
+use honk_adapter::AsyncReadWrite;
 use honk_config::node::StreamTransportOptions;
-use honk_outbound::proxy::AsyncReadWrite;
 use honk_outbound::transport::{
     H2_MAX_WRITE, H2_PREFACE, WS_MAGIC, grpc_service_path, normalize_transport_path,
 };

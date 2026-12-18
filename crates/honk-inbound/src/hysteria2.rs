@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
+use honk_adapter::PacketTransport;
 use honk_config::inbound::{Hysteria2InboundConfig, Hysteria2MasqueradeConfig};
-use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::hysteria2::codec::{
     BrutalConfig, Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame,
     plan_udp_message, qpack_decode_field_section, qpack_encode_response_fields, random_padding,

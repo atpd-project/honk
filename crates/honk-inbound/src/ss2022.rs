@@ -482,7 +482,7 @@ async fn run_udp_loop(
     router: Arc<dyn InboundRouter>,
 ) {
     struct UdpSession {
-        transport: Arc<dyn honk_outbound::proxy::PacketTransport>,
+        transport: Arc<dyn honk_adapter::PacketTransport>,
         last_active: Arc<Mutex<Instant>>,
         reply_task: JoinHandle<()>,
     }

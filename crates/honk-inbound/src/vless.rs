@@ -5,8 +5,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
+use honk_adapter::PacketTransport;
 use honk_config::inbound::VlessInboundConfig;
-use honk_outbound::proxy::PacketTransport;
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::Mutex;
@@ -114,7 +114,7 @@ pub async fn spawn(
                     return;
                 }
 
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -354,7 +354,7 @@ where
     });
     let mut sessions: std::collections::HashMap<
         TargetAddr,
-        Arc<dyn honk_outbound::proxy::PacketTransport>,
+        Arc<dyn honk_adapter::PacketTransport>,
     > = std::collections::HashMap::new();
     let mut reply_tasks = Vec::new();
     let mut len_buf = [0u8; 2];
@@ -1564,7 +1564,7 @@ where
 
     match handoff {
         Ok(VisionHandoff::Bidi) => {
-            use honk_outbound::proxy::AsyncReadWrite;
+            use honk_adapter::AsyncReadWrite;
             use std::any::{Any, TypeId};
 
             let is_fast_tls = as_fast_tls_mut(&mut client).is_some_and(|tls| tls.can_direct_tcp());

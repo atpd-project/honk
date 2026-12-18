@@ -18,8 +18,8 @@ mod platform {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use honk_adapter::PacketTransport;
     use honk_config::inbound::TProxyInboundConfig;
-    use honk_outbound::proxy::PacketTransport;
     use parking_lot::Mutex;
     use socket2::{Domain, Protocol, Socket, Type};
     use tokio::io::Interest;

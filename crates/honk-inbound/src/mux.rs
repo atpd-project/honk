@@ -531,7 +531,7 @@ where
             }
         });
 
-        let mut sessions: HashMap<TargetAddr, Arc<dyn honk_outbound::proxy::PacketTransport>> =
+        let mut sessions: HashMap<TargetAddr, Arc<dyn honk_adapter::PacketTransport>> =
             HashMap::new();
         let mut reply_tasks = Vec::new();
         let mut pkt_buf = Vec::new();
@@ -583,7 +583,7 @@ pub(crate) fn _check_addr_slice(buf: &[u8]) -> io::Result<(TargetAddr, usize)> {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
+    use honk_adapter::{AsyncReadWrite, PacketTransport};
     use tokio::io::duplex;
     use tokio::net::{TcpListener, TcpStream};
 

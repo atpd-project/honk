@@ -135,11 +135,7 @@ impl HopIoFailure {
     }
 }
 
-/// A protocol or transport whose handshake cannot run over a stream tunneled
-/// through an earlier hop.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-#[error("{0} cannot run over a tunneled stream")]
-pub struct TunnelUnsupported(pub &'static str);
+pub use honk_adapter::{FrameInterrupted, PacketRejection, TunnelUnsupported};
 
 /// Local capability failure. Other candidates can still be tried.
 #[derive(Debug, thiserror::Error)]
@@ -373,21 +369,6 @@ pub(crate) fn quic_carrier_io_error(error: std::io::Error) -> std::io::Error {
         std::io::Error::new(error.kind(), NodeFailure(error.into()))
     } else {
         error
-    }
-}
-
-pub use honk_adapter::PacketRejection;
-
-/// A frame write on a stream shared by every destination of a source was
-/// cancelled or failed partway, so the stream holds a partial frame and no
-/// further frame may follow it.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-#[error("shared stream frame write was interrupted")]
-pub struct FrameInterrupted;
-
-impl From<FrameInterrupted> for std::io::Error {
-    fn from(interrupted: FrameInterrupted) -> Self {
-        Self::new(std::io::ErrorKind::BrokenPipe, interrupted)
     }
 }
 

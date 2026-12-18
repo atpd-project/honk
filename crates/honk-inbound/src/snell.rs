@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use honk_adapter::PacketTransport;
 use honk_config::inbound::{InboundUser, SnellInboundConfig};
-use honk_outbound::proxy::PacketTransport;
 use honk_outbound::proxy::snell::protocol::{
     COMMAND_CONNECT, COMMAND_CONNECT_V2, COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION,
     RESPONSE_ERROR, RESPONSE_PONG, RESPONSE_TUNNEL, is_zero_chunk,
@@ -610,7 +610,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ZeroChunkEof<S> {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use honk_outbound::proxy::AsyncReadWrite;
+    use honk_adapter::AsyncReadWrite;
     use honk_outbound::proxy::snell::protocol::{Snell, write_udp_header_with_user};
     use honk_outbound::proxy::snell::quic_proxy::encode_quic_proxy_init;
     use std::sync::Mutex as StdMutex;

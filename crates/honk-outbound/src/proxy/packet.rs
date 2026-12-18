@@ -1,118 +1,12 @@
-use async_trait::async_trait;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use super::AsyncReadWrite;
 
-pub use honk_adapter::{PacketTransport, QuicSendToken};
-
-/// Completes one asynchronous QUIC packet send exactly once.
-#[must_use]
-pub struct QuicSendAttempt<'a> {
-    transport: &'a dyn PacketTransport,
-    token: QuicSendToken,
-    completed: bool,
-}
-
-impl<'a> QuicSendAttempt<'a> {
-    pub fn new(transport: &'a dyn PacketTransport) -> Self {
-        Self {
-            token: transport.record_quic_send_started(),
-            transport,
-            completed: false,
-        }
-    }
-
-    /// Whether this attempt tracks an ACK baseline; non-QUIC transports hand
-    /// out an inactive token that never outlives its send.
-    pub fn is_active(&self) -> bool {
-        self.token.is_active()
-    }
-
-    pub fn success(mut self) {
-        self.completed = true;
-        self.transport.record_quic_send_success(self.token);
-    }
-
-    pub fn timeout(mut self) {
-        self.completed = true;
-        self.transport.record_quic_send_timeout(self.token);
-    }
-
-    pub fn failure(mut self) {
-        self.completed = true;
-        self.transport.record_quic_send_failure(self.token);
-    }
-}
-
-impl Drop for QuicSendAttempt<'_> {
-    fn drop(&mut self) {
-        if !self.completed && self.token.is_active() {
-            self.transport.record_quic_send_failure(self.token);
-        }
-    }
-}
-
-/// One logical UDP association that can address any destination, the unit a
-/// core source scope shares across a client's destinations. Replies must carry
-/// the real peer from [`PacketTransport::recv_packet`], never a captured target.
-///
-/// Implementors give `send_packet` and `send_to` one unboxed inherent helper so
-/// the ordinary path pays no second `async_trait` boxing.
-#[async_trait]
-pub trait MultiTargetTransport: PacketTransport {
-    /// `domain` is the name the flow was dialed by, when any. `confirmed`
-    /// requests the first-datagram admission of [`PacketTransport::send_packet_confirmed`];
-    /// `admitted` is set once the datagram reached the wire path.
-    async fn send_to(
-        &self,
-        target: SocketAddr,
-        domain: Option<&str>,
-        data: &[u8],
-        confirmed: bool,
-        admitted: Option<&std::sync::atomic::AtomicBool>,
-    ) -> std::io::Result<()>;
-    /// Admit the first datagram of a routed view on this shared source.
-    async fn send_to_checked(
-        &self,
-        _target: SocketAddr,
-        _domain: Option<&str>,
-        _data: &[u8],
-        _admitted: Option<&std::sync::atomic::AtomicBool>,
-        _current: &(dyn Fn() -> bool + Send + Sync),
-    ) -> std::io::Result<()> {
-        Err(super::PacketRejection::Policy.into())
-    }
-    /// Whether this transport has an optimized multi-datagram batch send path
-    /// (e.g. Linux `sendmmsg`), so callers only batch when it pays off.
-    fn supports_send_batch(&self) -> bool {
-        false
-    }
-    /// Send up to `datagrams.len()` steady-state datagrams to `(target, domain)`
-    /// in one call, returning how many were sent from the front.
-    async fn send_to_batch(
-        &self,
-        target: SocketAddr,
-        domain: Option<&str>,
-        datagrams: &[&[u8]],
-    ) -> std::io::Result<usize> {
-        for (idx, data) in datagrams.iter().enumerate() {
-            if let Err(err) = self.send_to(target, domain, data, false, None).await {
-                return if idx > 0 { Ok(idx) } else { Err(err) };
-            }
-        }
-        Ok(datagrams.len())
-    }
-    /// Server address reported when a shared association is reused.
-    fn carrier_addr(&self) -> Option<SocketAddr> {
-        None
-    }
-    /// Whether a cancelled frame write has torn this transport's reliable
-    /// stream, so every later send fails with [`super::FrameInterrupted`].
-    fn frame_stream_torn(&self) -> bool {
-        false
-    }
-}
+pub use honk_adapter::{
+    MultiTargetTransport, PacketTransport, QuicSendAttempt, QuicSendToken, UdpSocketTransport,
+    packet_transport_with_owner,
+};
 
 /// A single send owns `admitted`. After the backend takes custody, poll the
 /// same future through its acknowledgement even if the selection changes.
@@ -250,85 +144,6 @@ pub(crate) trait MuxSession: crate::session::ManagedSession + Sized + 'static {
     ) -> impl Future<Output = Result<Arc<Self::Packet>, crate::session::OpenError>> + Send;
 }
 
-struct RuntimeOwnedPacketTransport<T> {
-    inner: Arc<dyn PacketTransport>,
-    _owner: T,
-}
-
-impl<T> std::fmt::Debug for RuntimeOwnedPacketTransport<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeOwnedPacketTransport")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl<T: Send + Sync> PacketTransport for RuntimeOwnedPacketTransport<T> {
-    fn relay_addr(&self) -> SocketAddr {
-        self.inner.relay_addr()
-    }
-    fn allows_full_cone_replies(&self) -> bool {
-        self.inner.allows_full_cone_replies()
-    }
-    fn send_timeout(&self) -> std::time::Duration {
-        self.inner.send_timeout()
-    }
-    fn record_quic_send_started(&self) -> QuicSendToken {
-        self.inner.record_quic_send_started()
-    }
-    fn record_quic_send_success(&self, token: QuicSendToken) {
-        self.inner.record_quic_send_success(token);
-    }
-    fn record_quic_send_timeout(&self, token: QuicSendToken) {
-        self.inner.record_quic_send_timeout(token);
-    }
-    fn record_quic_send_failure(&self, token: QuicSendToken) {
-        self.inner.record_quic_send_failure(token);
-    }
-    fn quic_path_stalled(&self) -> bool {
-        self.inner.quic_path_stalled()
-    }
-    fn send_timeout_is_congestion(&self) -> bool {
-        self.inner.send_timeout_is_congestion()
-    }
-
-    async fn send_packet(&self, data: &[u8]) -> std::io::Result<()> {
-        self.inner.send_packet(data).await
-    }
-
-    async fn send_packet_confirmed(&self, data: &[u8]) -> std::io::Result<()> {
-        self.inner.send_packet_confirmed(data).await
-    }
-
-    async fn send_packet_checked(
-        &self,
-        data: &[u8],
-        current: &(dyn Fn() -> bool + Send + Sync),
-    ) -> std::io::Result<()> {
-        self.inner.send_packet_checked(data, current).await
-    }
-
-    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        self.inner.recv_packet(buf).await
-    }
-}
-
-/// Keeps `owner` alive until after this wrapper drops its inner transport handle.
-///
-/// Independent inner handles or driver tasks must retain their own owner.
-pub fn packet_transport_with_owner<T>(
-    transport: Arc<dyn PacketTransport>,
-    owner: T,
-) -> Arc<dyn PacketTransport>
-where
-    T: Send + Sync + 'static,
-{
-    Arc::new(RuntimeOwnedPacketTransport {
-        inner: transport,
-        _owner: owner,
-    })
-}
-
 /// A prepared UDP transport that is usable only after its final side effects
 /// have been committed. Dropping it without [`Self::commit`] abandons the
 /// preparation; protocol-specific resources then clean themselves up via
@@ -395,37 +210,6 @@ where
             Ok(transport)
         },
     )))
-}
-
-/// Adapter presenting a raw `UdpSocket` (e.g. the direct handler's
-/// bypass-marked socket) as a [`PacketTransport`].
-#[derive(Debug)]
-pub struct UdpSocketTransport {
-    socket: Arc<tokio::net::UdpSocket>,
-    relay_addr: SocketAddr,
-}
-
-impl UdpSocketTransport {
-    pub fn new(socket: Arc<tokio::net::UdpSocket>, relay_addr: SocketAddr) -> Self {
-        Self { socket, relay_addr }
-    }
-}
-
-#[async_trait]
-impl PacketTransport for UdpSocketTransport {
-    fn relay_addr(&self) -> SocketAddr {
-        self.relay_addr
-    }
-    fn send_timeout_is_congestion(&self) -> bool {
-        true
-    }
-    async fn send_packet(&self, data: &[u8]) -> std::io::Result<()> {
-        self.socket.send_to(data, self.relay_addr).await?;
-        Ok(())
-    }
-    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        self.socket.recv_from(buf).await
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

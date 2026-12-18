@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use honk_adapter::InboundRouter;
+use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::EndpointType;
 use honk_config::tailscale::TailscaleConfig;
-use honk_outbound::proxy::{PacketTransport, ProxyStream};
+use honk_outbound::proxy::ProxyStream;
 use honk_tailscale::engine::TailscaleHandle;
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};

@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use honk_adapter::PacketTransport;
 use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_netstack::sharded::wire::{ipv4_header_checksum, l4_checksum};
 use honk_netstack::sharded::{
     InboundTcpConn, InboundUdpPacket, L3PacketSink, NetstackError, NetstackUdpSocket,
     ShardedNetstack,
 };
-use honk_outbound::proxy::PacketTransport;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;

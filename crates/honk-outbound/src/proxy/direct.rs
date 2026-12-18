@@ -12,26 +12,9 @@ use super::{
     UdpSocketTransport,
 };
 
-/// A direct rule's nonzero policy-routing mark; an unmarked direct flow uses the global mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DirectMark(std::num::NonZeroU32);
+pub use honk_adapter::DirectMark;
 
-impl DirectMark {
-    /// `None` for `0`, the configuration's "no mark" value.
-    pub fn new(mark: u32) -> Option<Self> {
-        std::num::NonZeroU32::new(mark).map(Self)
-    }
-
-    /// The configured low-30-bit policy value.
-    pub fn get(self) -> u32 {
-        self.0.get()
-    }
-
-    /// Socket/skb mark: the rule mark plus the datapath's final-classification flag.
-    pub fn socket_mark(self) -> u32 {
-        self.get() | honk_ebpf_common::CLASSIFIED_MARK
-    }
-}
+const _: () = assert!(DirectMark::CLASSIFIED_MARK == honk_ebpf_common::CLASSIFIED_MARK);
 
 #[derive(Default)]
 pub struct DirectHandler;

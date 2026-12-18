@@ -509,10 +509,7 @@ fn reference_matches_independent_goldens() {
                         "proxy" => 2,
                         other => panic!("unexpected outbound {other}"),
                     },
-                    result
-                        .action
-                        .mark
-                        .map_or(0, honk_outbound::proxy::DirectMark::get),
+                    result.action.mark.map_or(0, honk_adapter::DirectMark::get),
                     result.action.must,
                 )
             },

@@ -53,7 +53,7 @@ pub async fn spawn(
             let router = Arc::clone(&router);
             let name = name.clone();
             tokio::spawn(async move {
-                let carrier: Box<dyn honk_outbound::proxy::AsyncReadWrite> = match tls_acceptor {
+                let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
                         Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
@@ -331,7 +331,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 let mut buf = [0u8; 1024];
@@ -351,7 +351,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> io::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
         }
     }

@@ -7,9 +7,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use honk_adapter::InboundRouter;
+use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointConfig, EndpointType};
-use honk_outbound::proxy::{PacketTransport, ProxyStream};
+use honk_outbound::proxy::ProxyStream;
 
 mod bridge;
 pub mod masque;
@@ -166,7 +166,7 @@ mod tests {
             &self,
             _meta: &InboundMeta,
             _target: &TargetAddr,
-        ) -> std::io::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+        ) -> std::io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
             Err(std::io::Error::other("dummy router"))
         }
 

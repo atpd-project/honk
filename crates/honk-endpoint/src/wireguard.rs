@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use honk_adapter::InboundRouter;
+use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, WireGuardEndpointConfig};
 use honk_config::node::{decode_wireguard_key, parse_wireguard_local_ip};
 use honk_netstack::sharded::ShardedNetstack;
-use honk_outbound::proxy::{PacketTransport, ProxyStream};
+use honk_outbound::proxy::ProxyStream;
 use honk_tailscale::wg::timers::{TunnResult, WgPeerTunn};
 use ipnet::IpNet;
 use parking_lot::Mutex;

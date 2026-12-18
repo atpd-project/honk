@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
-use honk_adapter::InboundRouter;
+use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
 use honk_config::node::parse_wireguard_local_ip;
+use honk_outbound::proxy::ProxyStream;
 use honk_outbound::proxy::hysteria2::codec::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
     write_varint,
 };
-use honk_outbound::proxy::{PacketTransport, ProxyStream};
 use honk_outbound::quic::boring::BoringQuicServerConfig;
 use honk_outbound::quic::congestion_factory;
 use parking_lot::Mutex;

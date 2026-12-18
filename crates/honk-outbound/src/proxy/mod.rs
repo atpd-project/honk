@@ -81,7 +81,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Trait object-compatible combination of async I/O traits used for proxy streams.
 ///
@@ -92,11 +91,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// The `as_any`/`into_any` accessors let the relay layer downcast back to a
 /// concrete `TcpStream` so direct (unwrapped) connections can use the
 /// zero-copy `splice(2)` datapath.
-pub use honk_adapter::AsyncReadWrite;
-
-/// Opaque owner guard (e.g. a carrier semaphore permit) that must remain alive
-/// while a spliced raw [`tokio::net::TcpStream`] is in use.
-pub type SpliceGuard = Box<dyn std::any::Any + Send>;
+pub use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo, SpliceGuard};
 
 /// Returns `true` when `stream` is a plain-TCP VLESS wrapper that can unwrap
 /// into a raw [`tokio::net::TcpStream`] once its request/response header
@@ -158,86 +153,6 @@ pub fn try_unwrap_plain_tcp(
     #[cfg(not(feature = "rprx"))]
     {
         Err(stream)
-    }
-}
-
-/// Keeps an owner alive until after the inner I/O is dropped.
-///
-/// Independently retained I/O handles or driver tasks must retain their own owner.
-pub struct RuntimeOwnedIo<S, T> {
-    inner: S,
-    _owner: T,
-}
-
-impl<S, T> RuntimeOwnedIo<S, T> {
-    pub fn new(inner: S, owner: T) -> Self {
-        Self {
-            inner,
-            _owner: owner,
-        }
-    }
-
-    #[cfg(any(feature = "rprx", test))]
-    pub(crate) fn into_parts(self) -> (S, T) {
-        (self.inner, self._owner)
-    }
-}
-
-impl<S, T> std::fmt::Debug for RuntimeOwnedIo<S, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeOwnedIo").finish_non_exhaustive()
-    }
-}
-
-impl<S: AsyncRead + Unpin, T: Unpin> AsyncRead for RuntimeOwnedIo<S, T> {
-    #[inline]
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin, T: Unpin> AsyncWrite for RuntimeOwnedIo<S, T> {
-    #[inline]
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    #[inline]
-    fn poll_write_vectored(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bufs: &[std::io::IoSlice<'_>],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
-    }
-
-    #[inline]
-    fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
-    }
-
-    #[inline]
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    #[inline]
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

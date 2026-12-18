@@ -2393,9 +2393,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
- "honk-outbound",
  "ipnet",
  "libc",
  "parking_lot",

@@ -747,7 +747,14 @@ async fn pname_is_ready_before_first_packet() {
             .get(socket, 0)
             .expect("identity before first packet");
         assert_eq!(entry.pid, std::process::id());
-        assert_eq!(entry.pname, expected);
+        assert_eq!(
+            entry.pname,
+            expected,
+            "mode={mode:?} exe={:?} arg0={:?} arg0_len={:?}",
+            std::env::current_exe().ok(),
+            std::env::args().next(),
+            std::env::args().next().map(|s| s.len()),
+        );
     }
 
     // A duplicate FD owns the same socket even after the creating thread exits

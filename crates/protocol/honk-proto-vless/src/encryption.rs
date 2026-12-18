@@ -645,7 +645,7 @@ enum ReadPhase {
 enum PeerInit {
     ServerRandom,
     Padding(usize),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     Ready,
 }
 
@@ -694,7 +694,7 @@ impl EncryptedStream {
         let (read_phase, read_wire) = match peer_init {
             PeerInit::ServerRandom => (ReadPhase::ServerRandom, vec![0; IV_LEN]),
             PeerInit::Padding(length) => (ReadPhase::Padding, vec![0; length]),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-util"))]
             PeerInit::Ready => (ReadPhase::Header, vec![0; FRAME_HEADER_LEN]),
         };
         Self {

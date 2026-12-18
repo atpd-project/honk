@@ -79,8 +79,6 @@ const CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(in crate::proxy) use honk_proto_hysteria2::h3;
 #[cfg(test)]
-pub(in crate::proxy) use honk_proto_hysteria2::salamander;
-#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 #[path = "udp.rs"]

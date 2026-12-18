@@ -31,7 +31,7 @@ const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
 const MAX_CONCURRENCY_SESSIONS: usize = 16;
 
 #[derive(Debug)]
-struct NaiveSession {
+pub struct NaiveSession {
     send_request: h2::client::SendRequest<Bytes>,
     flush: Arc<H2FlushState>,
     driver: Arc<AbortOnDrop>,
@@ -45,7 +45,7 @@ impl NaiveSession {
 }
 
 #[derive(Debug, Clone)]
-enum NaivePoolEntry {
+pub enum NaivePoolEntry {
     H2(Arc<NaiveSession>),
     H3(Arc<H3Session>),
 }
@@ -156,7 +156,7 @@ impl NaivePool {
         Some(sessions[idx].clone())
     }
 
-    fn insert(&self, session: NaivePoolEntry) {
+    pub fn insert(&self, session: NaivePoolEntry) {
         if self.retired.load(Ordering::Acquire) || !session.is_ready() {
             return;
         }

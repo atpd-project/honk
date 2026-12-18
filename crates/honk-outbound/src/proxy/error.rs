@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-pub use honk_transport::error::{NodeFailure, TargetFailure, send_size_refusal};
+pub use honk_transport::error::{NodeFailure, TargetFailure};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.

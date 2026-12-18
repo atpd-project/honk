@@ -252,7 +252,7 @@ const SW_BLOCK_BIT_LOG: u64 = 6;
 const SW_RING_BLOCKS: u64 = 128;
 const SW_BLOCK_MASK: u64 = SW_RING_BLOCKS - 1;
 const SW_BIT_MASK: u64 = (1 << SW_BLOCK_BIT_LOG) - 1;
-const SW_SIZE: u64 = (SW_RING_BLOCKS - 1) << SW_BLOCK_BIT_LOG;
+pub const SW_SIZE: u64 = (SW_RING_BLOCKS - 1) << SW_BLOCK_BIT_LOG;
 
 impl SlidingWindow {
     pub fn new() -> Self {

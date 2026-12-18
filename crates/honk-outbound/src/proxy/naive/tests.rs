@@ -1,10 +1,13 @@
 use super::*;
+use bytes::Bytes;
 use honk_config::node::{NaiveConfig, OutboundConfig, TlsOptions};
 use honk_config::types::NodeProtocol;
+use honk_proto_http::H2ConnectStream;
+use honk_proto_naive::NaivePoolEntry;
 use honk_proto_naive::padding::{NUM_FIRST_PADDINGS, NaivePaddingStream, PaddingType};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -475,12 +478,12 @@ async fn naive_uot_v2_round_trips_and_fails_closed_when_disabled() {
 
 #[tokio::test]
 async fn naive_quic_h3_connect_and_padding_roundtrip() {
-    use crate::proxy::hysteria2::h3::{
+    use honk_proto_http::H3ConnectStream;
+    use honk_transport::h3_wire::h3::{
         H3_FRAME_SETTINGS, H3_STREAM_CONTROL, h3_headers_frame, qpack_decode_field_section,
         qpack_encode_request_fields,
     };
-    use crate::proxy::hysteria2::wire::{read_varint_stream, write_varint};
-    use honk_proto_http::H3ConnectStream;
+    use honk_transport::h3_wire::varint::{read_varint_stream, write_varint};
 
     let (endpoint, addr) = crate::quic::testutil::server_endpoint(&[b"h3"], false).unwrap();
     let server = tokio::spawn(async move {

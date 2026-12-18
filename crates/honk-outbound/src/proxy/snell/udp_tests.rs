@@ -8,6 +8,7 @@ use crate::proxy::snell::v4::V4Conn;
 use crate::proxy::snell::v6::{SnellV6Mode, V6Codec, V6Conn};
 use crate::proxy::{AsyncReadWrite, MultiTargetTransport, PacketOutbound, PacketTransport};
 use honk_config::node::{Node, OutboundConfig, SnellConfig};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -576,7 +576,7 @@ use honk_config::dns::{
 };
 use tracing::debug;
 
-use self::compiler::{CompiledRequestRule, CompiledResponseRule, compile, requirements};
+use self::compiler::{CompiledRequestRule, CompiledResponseRule, compile};
 use self::config::{request_upstream, response_upstream};
 use self::matcher::{Evaluation, ResponseContext, eval_conditions};
 use honk_router::SharedMatchers;

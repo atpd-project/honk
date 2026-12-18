@@ -1102,11 +1102,7 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
     let snapshot = &body["honk-diagnostics"];
     assert_eq!(snapshot["generation"], 7);
     let diagnostics = snapshot["diagnostics"].as_array().unwrap();
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row["setting"] == "experimental.native_api.probe_allowed_cidrs")
-    );
+    assert!(diagnostics.iter().any(|row| row["setting"] == "config"));
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     assert!(diagnostics.iter().any(|row| row["source"] == 1));

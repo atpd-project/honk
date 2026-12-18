@@ -5,6 +5,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 source "${CARGO_TARGET_DIR:?}/kernel-test-bins.env"
 test -x "$HONK_CORE_TEST_BIN"
 test -x "$HONK_DATAPATH_TEST_BIN"
+test -x "$HONK_EBPF_RUNTIME_TEST_BIN"
 test -x "$HONK_NFQUEUE_TEST_BIN"
 test -x "$HONK_OUTBOUND_TEST_BIN"
 
@@ -46,8 +47,8 @@ if test "$HONK_CI_VM_LANE" = android66-full; then
 fi
 if test "$HONK_CI_VM_LANE" = android61-full; then
   android61_map_test=ebpf::real::android61_map_tests::typed_routing_descriptor_preserves_committed_root_on_rejection
-  test "$("$HONK_CORE_TEST_BIN" "$android61_map_test" --exact --ignored --list --format terse)" = "$android61_map_test: test"
-  "$HONK_CORE_TEST_BIN" "$android61_map_test" --exact --ignored --test-threads=1 \
+  test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$android61_map_test" --exact --ignored --list --format terse)" = "$android61_map_test: test"
+  "$HONK_EBPF_RUNTIME_TEST_BIN" "$android61_map_test" --exact --ignored --test-threads=1 \
     2>&1 | tee "$log_dir/honk-core-android61-map.log"
   for real_suite in \
     ebpf::real::tests::bare_load_holds_no_tracing_links \
@@ -59,7 +60,7 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
     ebpf::real::tests::android_sockets \
     ebpf::real::tests::socket_identity \
     ebpf::real::tests::receive_trace; do
-    "$HONK_CORE_TEST_BIN" "$real_suite" --ignored --test-threads=1 \
+    "$HONK_EBPF_RUNTIME_TEST_BIN" "$real_suite" --ignored --test-threads=1 \
       2>&1 | tee -a "$log_dir/honk-core-real.log"
   done
   required_real_tests=(
@@ -78,7 +79,7 @@ if test "$HONK_CI_VM_LANE" = android61-full; then
     ebpf::real::receive_trace::tests::receive_trace_ignores_other_processes
   )
 else
-  "$HONK_CORE_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
+  "$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::tests --ignored --test-threads=1 \
     2>&1 | tee "$log_dir/honk-core-real.log"
   required_real_tests=(
     ebpf::real::tests::bare_load_holds_no_tracing_links
@@ -115,7 +116,7 @@ else
   )
 fi
 for real_test in "${required_real_tests[@]}"; do
-  test "$("$HONK_CORE_TEST_BIN" "$real_test" --exact --ignored --list --format terse)" = "$real_test: test"
+  test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$real_test" --exact --ignored --list --format terse)" = "$real_test: test"
 done
 registration_test=ebpf::real::socket_registration::tests::userspace_registration_preserves_socket_lifetime_and_first_owner
 if test "$HONK_CI_VM_LANE" = android66-full; then
@@ -123,20 +124,20 @@ if test "$HONK_CI_VM_LANE" = android66-full; then
     "${HONK_CI_SOCKET_PROBE_ABLATION_BIN:?missing old-address probe executable}" \
     "$registration_test" "$log_dir/honk-core-socket-probe-ablation.log"
 fi
-test "$("$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --list --format terse)" = "$registration_test: test"
-"$HONK_CORE_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1 \
+test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$registration_test" --exact --ignored --list --format terse)" = "$registration_test: test"
+"$HONK_EBPF_RUNTIME_TEST_BIN" "$registration_test" --exact --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-socket-registration.log"
-"$HONK_CORE_TEST_BIN" ebpf::real::receive_trace::tests --ignored --test-threads=1 \
+"$HONK_EBPF_RUNTIME_TEST_BIN" ebpf::real::receive_trace::tests --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-receive-trace.log"
-route_health_test=ebpf::real::routing::tests::dns_ownership::health::accepted_prefix_failure_updates_real_tc_admission
+route_health_test=ebpf_routing_tests::dns_ownership::health::accepted_prefix_failure_updates_real_tc_admission
 test "$("$HONK_CORE_TEST_BIN" "$route_health_test" --exact --ignored --list --format terse)" = "$route_health_test: test"
 "$HONK_CORE_TEST_BIN" "$route_health_test" --exact --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-route-health.log"
-udp_route_health_test=ebpf::real::routing::tests::dns_ownership::health::accepted_udp_prefix_failure_updates_real_tc_admission
+udp_route_health_test=ebpf_routing_tests::dns_ownership::health::accepted_udp_prefix_failure_updates_real_tc_admission
 test "$("$HONK_CORE_TEST_BIN" "$udp_route_health_test" --exact --ignored --list --format terse)" = "$udp_route_health_test: test"
 "$HONK_CORE_TEST_BIN" "$udp_route_health_test" --exact --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-udp-route-health.log"
-"$HONK_CORE_TEST_BIN" ebpf::real::routing::tests --skip "$route_health_test" \
+"$HONK_CORE_TEST_BIN" ebpf_routing_tests --skip "$route_health_test" \
   --skip "$udp_route_health_test" --ignored --test-threads=1 2>&1 | tee "$log_dir/honk-core-routing.log"
 "$HONK_DATAPATH_TEST_BIN" --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/ebpf-datapath.log"

@@ -12,8 +12,8 @@ import unittest
 
 
 PREPARE = Path(__file__).with_name("prepare-kernel-test-bins.sh")
-TARGETS = ("honk_core", "ebpf_datapath_test", "honk_nfqueue", "honk_outbound")
-PACKAGES = ("honk-core", "honk-nfqueue", "honk-outbound")
+TARGETS = ("honk_core", "ebpf_datapath_test", "honk_ebpf_runtime", "honk_nfqueue", "honk_outbound")
+PACKAGES = ("honk-core", "honk-ebpf-runtime", "honk-nfqueue", "honk-outbound")
 CARGO_STUB = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -24,6 +24,7 @@ with open(os.environ['TEST_CALLS'], 'a') as log:
 if package == os.environ.get('TEST_FAIL'):
     sys.exit(23)
 targets = {'honk-core': ['honk_core', 'ebpf_datapath_test'],
+           'honk-ebpf-runtime': ['honk_ebpf_runtime'],
            'honk-nfqueue': ['honk_nfqueue'], 'honk-outbound': ['honk_outbound']}
 for name in targets[package]:
     mode = os.environ.get('TEST_MODE', '')
@@ -65,8 +66,9 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = (self.root / "target/kernel-test-bins.env").read_text().splitlines()
         expected_keys = ("HONK_CORE_TEST_BIN", "HONK_DATAPATH_TEST_BIN",
+                         "HONK_EBPF_RUNTIME_TEST_BIN",
                          "HONK_NFQUEUE_TEST_BIN", "HONK_OUTBOUND_TEST_BIN")
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 5)
         for line, key, target in zip(lines, expected_keys, TARGETS):
             name, value = line.split("=", 1)
             self.assertEqual(name, key)
@@ -75,6 +77,8 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(calls, [
             ["test", "-p", "honk-core", "--features", "ebpf,native-api", "--lib",
              "--test", "ebpf_datapath_test", "--no-run", "--message-format=json"],
+            ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native-api", "--lib",
+             "--no-run", "--message-format=json"],
             ["test", "-p", "honk-nfqueue", "--lib", "--no-run", "--message-format=json"],
             ["test", "-p", "honk-outbound", "--lib", "--no-run", "--message-format=json"],
         ])

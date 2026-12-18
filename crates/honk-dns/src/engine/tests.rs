@@ -122,7 +122,6 @@ fn router(
             rules: response_rules,
             fallback: DnsResponseAction::Accept,
         },
-        ..Default::default()
     };
     let fixed = fixed_ttl
         .map(|ttl| HashMap::from([("example.com".to_owned(), ttl)]))

@@ -35,6 +35,7 @@ impl Pin {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn recheck(&self) -> Result<(), WriteError> {
         match self {
             Self::File(file) => file.recheck(),

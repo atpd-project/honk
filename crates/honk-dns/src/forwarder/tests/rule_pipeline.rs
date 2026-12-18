@@ -45,7 +45,6 @@ async fn test_response_requery_stops_at_depth_limit() {
                 rules: response_rules,
                 fallback: DnsResponseAction::Accept,
             },
-            ..Default::default()
         })
         .unwrap(),
     );
@@ -244,7 +243,6 @@ async fn test_response_requery_switches_upstream() {
                 }],
                 fallback: DnsResponseAction::Accept,
             },
-            ..Default::default()
         })
         .unwrap(),
     );

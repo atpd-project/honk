@@ -519,7 +519,7 @@ mod tests {
             honk_config::diagnostic::SafeValue::Empty,
             "sample warning message",
         );
-        let lines = format_check_diagnostics(&[warning.clone()]);
+        let lines = format_check_diagnostics(std::slice::from_ref(&warning));
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("warning [sample-warning] "));
         assert!(lines[0].contains("experimental.runtime"));

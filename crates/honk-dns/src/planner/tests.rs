@@ -24,7 +24,6 @@ fn planner() -> Planner {
             ],
             fallback: DnsResponseAction::Accept,
         },
-        ..DnsRouting::default()
     };
     let router = DnsRouter::new(&routing).expect("valid router");
     let upstreams = BTreeSet::from([

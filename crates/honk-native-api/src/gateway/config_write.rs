@@ -52,6 +52,7 @@ impl SourceFile {
         Self::open_inner(path, max_bytes, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_binary(path: &Path, max_bytes: usize) -> Result<Self, WriteError> {
         Self::open_inner(path, max_bytes, false)
     }
@@ -107,6 +108,7 @@ impl SourceFile {
         self.hash.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn same_target(&self, other: &Self) -> bool {
         same_inode(&self.metadata, &other.metadata)
     }
@@ -128,6 +130,7 @@ impl SourceFile {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn stage(
         self,
         expected_hash: &str,
@@ -138,6 +141,7 @@ impl SourceFile {
 
     /// Stages `content` as a new file at `target`, leaving this file in place
     /// and pinned until the rename, which never replaces anything at `target`.
+    #[cfg(test)]
     pub(crate) fn stage_beside(
         self,
         expected_hash: &str,
@@ -304,23 +308,28 @@ pub(crate) fn create_new(
 }
 
 pub(crate) struct InstalledFile {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) file: SourceFile,
     pub(crate) durability_confirmed: bool,
 }
 
 impl StagedFile {
+    #[cfg(test)]
     pub(crate) fn sha256(&self) -> &str {
         &self.hash
     }
 
+    #[cfg(test)]
     pub(crate) fn same_target(&self, other: &SourceFile) -> bool {
         self.source.same_target(other)
     }
 
+    #[cfg(test)]
     pub(crate) fn recheck(&self) -> Result<(), WriteError> {
         self.source.recheck()
     }
 
+    #[cfg(test)]
     pub(crate) fn modified_at(&self) -> Option<std::time::SystemTime> {
         self.temporary.file.metadata().ok()?.modified().ok()
     }

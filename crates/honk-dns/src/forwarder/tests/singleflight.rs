@@ -583,7 +583,6 @@ async fn concurrent_response_requery_is_one_logical_flight() {
                 }],
                 fallback: DnsResponseAction::Accept,
             },
-            ..Default::default()
         })
         .expect("router"),
     );
@@ -688,7 +687,6 @@ async fn response_requery_failure_is_shared_then_a_new_query_can_retry() {
                 }],
                 fallback: DnsResponseAction::Accept,
             },
-            ..Default::default()
         })
         .expect("router"),
     );

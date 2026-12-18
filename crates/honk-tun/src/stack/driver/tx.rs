@@ -52,7 +52,7 @@ impl<D: Device> Egress for PoolEgress<'_, D> {
             Some(len) => {
                 slot.len = len;
                 slot.segment = segment;
-                self.pool.push_filled(slot);
+                self.pool.push_filled_quiet(slot);
                 self.direct = false;
             }
             None => self.pool.release(slot),

@@ -176,6 +176,12 @@ impl TxPool {
         self.driver.wake();
     }
 
+    /// Queues `slot` without waking the driver, for callers already inside the driver's poll
+    /// pass that flushes the pool before returning.
+    pub fn push_filled_quiet(&self, slot: Slot) {
+        self.lock().filled.push_back(slot);
+    }
+
     pub fn has_filled(&self) -> bool {
         !self.lock().filled.is_empty()
     }
@@ -438,5 +444,18 @@ mod tests {
             pool.poll_take_free(Some(&waker)),
             Poll::Ready(None)
         ));
+    }
+
+    #[test]
+    fn push_filled_quiet_queues_without_waking_driver() {
+        let pool = TxPool::new(1, 8, Default::default());
+        let (count, waker) = task();
+        pool.register_driver(&waker);
+        let mut slot = pool.take_free().unwrap();
+        slot.len = 1;
+        slot.buf[0] = 7;
+        pool.push_filled_quiet(slot);
+        assert_eq!(count.get(), 0);
+        assert_eq!(pool.pop_filled().unwrap().packet(), &[7]);
     }
 }

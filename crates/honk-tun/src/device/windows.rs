@@ -5,7 +5,7 @@ use super::*;
 /// `poll_recv`, `poll_send`). The driver ends a busy pass on that budget, so each call draws one
 /// unit, as Tokio's own I/O does.
 impl Device for TunDevice {
-    const BATCH: usize = 32;
+    const BATCH: usize = 64;
 
     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let budget = ready!(tokio::task::coop::poll_proceed(cx));

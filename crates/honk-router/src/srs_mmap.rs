@@ -81,7 +81,12 @@ fn read_u128_le(slice: &[u8], offset: usize, ctx: &str) -> Result<u128> {
     Ok(u128::from_le_bytes(arr))
 }
 
-fn checked_section(data: &[u8], offset: usize, length: usize, ctx: &str) -> Result<&[u8]> {
+fn checked_section<'a>(
+    data: &'a [u8],
+    offset: usize,
+    length: usize,
+    ctx: &str,
+) -> Result<&'a [u8]> {
     if !offset.is_multiple_of(8) {
         bail!("unaligned SRSM {ctx} offset {offset}");
     }

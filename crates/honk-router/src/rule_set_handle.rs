@@ -201,7 +201,7 @@ impl RuleSetHandle {
     pub fn dec_ref(&self) -> usize {
         let prev = self
             .refs
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                 Some(cur.saturating_sub(1))
             })
             .unwrap_or(0);

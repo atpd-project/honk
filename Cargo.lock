@@ -2398,7 +2398,7 @@ dependencies = [
  "honk-ebpf-common",
  "ipnet",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "regex",
  "serde_json",
  "sha2 0.11.3",

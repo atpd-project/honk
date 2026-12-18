@@ -4,7 +4,7 @@ use crate::test_support::{
 };
 use hkdf::Hkdf;
 use honk_proto_shadowsocks::SsUdpCrypto;
-use rand::RngCore;
+use rand::Rng;
 use sha1::Sha1;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};

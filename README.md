@@ -167,6 +167,7 @@ Reproducible on-device benchmark toolkit and charts (pure `unshare -n`, prebuilt
 
 | Run ID | Date (UTC+8) | Upstream | Kernel | Binary | Direct 1s/8s (Gbps) | Direct KA (RPS) | VLESS+TLS 1s/8s | VLESS+Vision 1s/8s | SS AEAD 1s/8s | Snell v6 1s/8s | Hysteria2 1s/8s | Direct HWM (MiB) | Report |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `50318465664` | `2026-12-18 15:29` | `dual-end (honk/sb)` | `7.0.0-1018-aws` | 28.26 MiB | 51.22 / 129.89 | 186339 | 20.78 / 27.18 | 14.65 / 24.08 | 21.03 / 27.76 | 13.52 / 21.09 | 6.72 / 6.35 | 54.6 | [summary](runs/50318465664/summary.md) |
 | `50298274858` | `2026-12-18 13:32` | `dual-end (honk/sb)` | `7.0.0-1018-aws` | 28.25 MiB | 51.12 / 132.69 | 188031 | 21.69 / 30.78 | 14.44 / 24.72 | 21.47 / 30.18 | 14.05 / 22.76 | 6.94 / 6.74 | 49.6 | [summary](runs/50298274858/summary.md) |
 | `50283667258` | `2026-12-18 12:04` | `dual-end (honk/sb)` | `7.0.0-1018-aws` | 28.09 MiB | 50.90 / 118.73 | 186013 | 20.71 / 27.23 | 14.41 / 24.44 | 21.80 / 29.73 | 8.73 / 16.66 | 6.77 / 6.54 | 41.7 | [summary](runs/50283667258/summary.md) |
 | `49994017729` | `2026-12-17 07:29` | `dual-end (honk/sb)` | `7.0.0-1018-aws` | 27.41 MiB | 53.10 / 132.21 | 192082 | 21.04 / 27.59 | 13.91 / 23.00 | 19.95 / 26.21 | 13.59 / 21.39 | 6.73 / 6.25 | 47.4 | [summary](runs/49994017729/summary.md) |

@@ -28,6 +28,7 @@ honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
 
 anyhow.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 boring.workspace = true
 bytes.workspace = true
@@ -62,7 +63,6 @@ webpki-root-certs.workspace = true
 honk-dns = { workspace = true, features = ["test-support"] }
 honk-router = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
-async-trait.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true

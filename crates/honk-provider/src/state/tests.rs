@@ -50,7 +50,7 @@ fn pragmas_read_back_on_a_fresh_and_a_reopened_file() {
         ("page_size", "Integer(4096)"),
         ("auto_vacuum", "Integer(2)"),
         ("application_id", "Integer(1752133227)"),
-        ("user_version", "Integer(5)"),
+        ("user_version", "Integer(6)"),
     ]
     .into_iter()
     .map(|(name, value)| (name, value.to_owned()))
@@ -651,6 +651,27 @@ fn migrates_v4_database_to_v5_and_persists_fakeip_state() {
         .strict()
         .execute(
             "INSERT INTO fakeip_entry (ip, domain, is_v6, updated_at) VALUES ('198.18.0.1', 'example.com', 0, 1)",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn migrates_v5_database_to_v6_and_persists_rule_set_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(StateDb::open(directory.path()).unwrap());
+    let connection = Connection::open(db_path(directory.path())).unwrap();
+    connection
+        .execute_batch("DROP TABLE IF EXISTS rule_set_cache; PRAGMA user_version = 5;")
+        .unwrap();
+    drop(connection);
+
+    let state = StateDb::open(directory.path()).unwrap();
+    assert_eq!(pragma(&state.strict(), "user_version"), Ok(SCHEMA_VERSION));
+    state
+        .strict()
+        .execute(
+            "INSERT INTO rule_set_cache (tag, url_hash, etag, updated_at, body) VALUES ('geosite', 'abc', '\"v1\"', 1234, X'53525303')",
             [],
         )
         .unwrap();

@@ -15,12 +15,17 @@ mod lpm;
 
 #[cfg(feature = "native-api")]
 pub mod native;
+pub mod rule_set_handle;
 pub mod srs;
+pub mod srs_mmap;
 pub use domain::{CompactDomainSet, CompiledRegexSet};
 use domain::{DomainMatcher, DomainRegistry};
 pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
+pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};
+pub use srs::RuleSetMetadata;
+pub use srs_mmap::{MmapRuleSet, write_srsm};
 const KERNEL_COMM_VISIBLE_LEN: usize = honk_ebpf_common::TASK_COMM_LEN - 1;
 
 fn normalize_process_matcher(name: &str) -> String {

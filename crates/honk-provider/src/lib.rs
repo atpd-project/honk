@@ -8,6 +8,7 @@
 pub mod config_diagnostics;
 pub mod download_route;
 pub mod marked_http;
+pub mod rule_set;
 #[cfg_attr(not(unix), path = "state/non_unix.rs")]
 pub mod state;
 pub mod subscription;

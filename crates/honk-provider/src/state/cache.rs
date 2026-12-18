@@ -73,6 +73,16 @@ pub type FakeIpEntryRow = (String, String, bool);
 /// Snapshot loaded from `fakeip_meta` and `fakeip_entry`.
 pub type LoadedFakeIpState = (Option<FakeIpMetaRow>, Vec<FakeIpEntryRow>);
 
+/// Persisted remote rule-set payload and HTTP cache metadata (`rule_set_cache`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSetCacheRow {
+    pub tag: String,
+    pub url_hash: String,
+    pub etag: Option<String>,
+    pub updated_at: u64,
+    pub body: Vec<u8>,
+}
+
 /// What became of a DNS batch that did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsWrite {
@@ -115,6 +125,12 @@ enum Write {
         mpsc::Sender<Result<(), CacheDbError>>,
     ),
     DeleteDns(Vec<String>, mpsc::Sender<Result<(), CacheDbError>>),
+    SaveRuleSetCache(RuleSetCacheRow, mpsc::Sender<Result<(), CacheDbError>>),
+    TouchRuleSetCache {
+        tag: String,
+        updated_at: u64,
+        ack: mpsc::Sender<Result<(), CacheDbError>>,
+    },
     #[cfg(any(test, feature = "test-support"))]
     SetQueryOnly(bool, mpsc::Sender<Result<(), CacheDbError>>),
     #[cfg(any(test, feature = "test-support"))]
@@ -480,6 +496,39 @@ fn run_writer(mut writer: Writer, receiver: mpsc::Receiver<Write>) {
                     transaction.commit()
                 })()
                 .map_err(CacheDbError::from);
+                let _ = ack.send(result);
+            }
+            Write::SaveRuleSetCache(row, ack) => {
+                let result = writer
+                    .connection
+                    .execute(
+                        "INSERT OR REPLACE INTO rule_set_cache (tag, url_hash, etag, updated_at, body)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            row.tag,
+                            row.url_hash,
+                            row.etag,
+                            unix(row.updated_at),
+                            row.body
+                        ],
+                    )
+                    .map(|_| ())
+                    .map_err(CacheDbError::from);
+                let _ = ack.send(result);
+            }
+            Write::TouchRuleSetCache {
+                tag,
+                updated_at,
+                ack,
+            } => {
+                let result = writer
+                    .connection
+                    .execute(
+                        "UPDATE rule_set_cache SET updated_at = ?2 WHERE tag = ?1",
+                        params![tag, unix(updated_at)],
+                    )
+                    .map(|_| ())
+                    .map_err(CacheDbError::from);
                 let _ = ack.send(result);
             }
             #[cfg(any(test, feature = "test-support"))]
@@ -850,6 +899,43 @@ impl CacheDb {
 
     pub fn flush_fakeip(&self) -> Result<(), CacheDbError> {
         self.request(|ack| Write::ResetFakeIp(None, ack))
+    }
+
+    /// Load a cached remote rule-set row by `tag`.
+    pub fn load_rule_set_cache(&self, tag: &str) -> Result<Option<RuleSetCacheRow>, CacheDbError> {
+        use rusqlite::OptionalExtension as _;
+        let conn = self.conn.lock().map_err(|_| CacheDbError::Closed)?;
+        let row = conn
+            .query_row(
+                "SELECT tag, url_hash, etag, updated_at, body FROM rule_set_cache WHERE tag = ?1",
+                [tag],
+                |row| {
+                    Ok(RuleSetCacheRow {
+                        tag: row.get(0)?,
+                        url_hash: row.get(1)?,
+                        etag: row.get(2)?,
+                        updated_at: row.get::<_, i64>(3)?.unsigned_abs(),
+                        body: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Persist a validated remote rule-set payload and its ETag.
+    pub fn save_rule_set_cache(&self, row: RuleSetCacheRow) -> Result<(), CacheDbError> {
+        self.request(|ack| Write::SaveRuleSetCache(row, ack))
+    }
+
+    /// Refresh `updated_at` for an unchanged (`304 Not Modified`) rule-set row.
+    pub fn touch_rule_set_cache(&self, tag: &str, updated_at: u64) -> Result<(), CacheDbError> {
+        let tag = tag.to_owned();
+        self.request(|ack| Write::TouchRuleSetCache {
+            tag,
+            updated_at,
+            ack,
+        })
     }
 }
 

@@ -63,6 +63,17 @@ const ITEM_DEFAULT_INTERFACE_ADDRESS: u8 = 22;
 const ITEM_PACKAGE_NAME_REGEX: u8 = 23;
 const ITEM_FINAL: u8 = 0xFF;
 
+/// Summary metadata describing which matcher classes are present in a rule-set
+/// (mirroring `sing-box` `adapter.RuleSetMetadata`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RuleSetMetadata {
+    pub contains_ip_rule: bool,
+    pub contains_domain_rule: bool,
+    pub contains_process_rule: bool,
+    pub contains_wifi_rule: bool,
+    pub rule_count: usize,
+}
+
 /// Decoded `sing-box` binary rule-set ready for zero-copy runtime matching.
 #[derive(Debug, Clone)]
 pub struct SrsRuleSet {
@@ -181,15 +192,7 @@ impl SrsRuleSet {
         }
 
         let mut cursor = BinCursor::new(&decompressed);
-        let count = cursor.read_uvarint_usize("rule count")?;
-        if count > cursor.remaining() {
-            bail!("malformed .srs rule count {count} exceeds remaining payload");
-        }
-        let mut rules = Vec::with_capacity(count.min(4096));
-        for idx in 0..count {
-            let rule = read_rule(&mut cursor, 0).with_context(|| format!("read rule[{idx}]"))?;
-            rules.push(rule);
-        }
+        let rules = decode_rules_with_blobs(&mut cursor, &mut InlineBlobSource)?;
         Ok(Self { version, rules })
     }
 
@@ -199,10 +202,7 @@ impl SrsRuleSet {
             bail!("unsupported sing-box .srs version: {}", self.version);
         }
         let mut payload = Vec::new();
-        write_uvarint(&mut payload, self.rules.len() as u64);
-        for rule in &self.rules {
-            write_rule(&mut payload, rule)?;
-        }
+        encode_rules_with_blobs(&mut payload, &self.rules, &mut InlineBlobSink)?;
 
         let mut out = Vec::with_capacity(payload.len() / 2 + 16);
         out.extend_from_slice(&SRS_MAGIC);
@@ -210,6 +210,18 @@ impl SrsRuleSet {
         let mut encoder = ZlibEncoder::new(out, Compression::best());
         encoder.write_all(&payload)?;
         Ok(encoder.finish()?)
+    }
+
+    /// Compute summary metadata across all headless rules (including nested logical rules).
+    pub fn metadata(&self) -> RuleSetMetadata {
+        let mut meta = RuleSetMetadata {
+            rule_count: self.rules.len(),
+            ..Default::default()
+        };
+        for rule in &self.rules {
+            rule.collect_metadata(&mut meta);
+        }
+        meta
     }
 
     /// Return `true` if any headless rule in the rule-set matches `input`.
@@ -297,6 +309,39 @@ impl SrsHeadlessRule {
         match self {
             Self::Default(rule) => rule.matches(input),
             Self::Logical(rule) => rule.matches(input),
+        }
+    }
+
+    fn collect_metadata(&self, meta: &mut RuleSetMetadata) {
+        match self {
+            Self::Default(rule) => {
+                if rule.ip_set.is_some() || rule.source_ip_set.is_some() {
+                    meta.contains_ip_rule = true;
+                }
+                if rule.domain.is_some()
+                    || !rule.domain_keyword.is_empty()
+                    || !rule.domain_regex.is_empty()
+                    || rule.adguard_domain.is_some()
+                {
+                    meta.contains_domain_rule = true;
+                }
+                if !rule.process_name.is_empty()
+                    || !rule.process_path.is_empty()
+                    || !rule.process_path_regex.is_empty()
+                    || !rule.package_name.is_empty()
+                    || !rule.package_name_regex.is_empty()
+                {
+                    meta.contains_process_rule = true;
+                }
+                if !rule.wifi_ssid.is_empty() || !rule.wifi_bssid.is_empty() {
+                    meta.contains_wifi_rule = true;
+                }
+            }
+            Self::Logical(rule) => {
+                for child in &rule.rules {
+                    child.collect_metadata(meta);
+                }
+            }
         }
     }
 
@@ -514,15 +559,48 @@ impl SrsDefaultRule {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct SuccinctSet {
-    leaves: Vec<u64>,
-    label_bitmap: Vec<u64>,
-    labels: Vec<u8>,
-    ranks: Vec<u32>,
-    selects: Vec<u32>,
+pub(crate) struct SuccinctSet {
+    pub(crate) leaves: Vec<u64>,
+    pub(crate) label_bitmap: Vec<u64>,
+    pub(crate) labels: Vec<u8>,
+    pub(crate) ranks: Vec<u32>,
+    pub(crate) selects: Vec<u32>,
 }
 
 impl SuccinctSet {
+    pub(crate) fn from_validated_parts(
+        leaves: Vec<u64>,
+        label_bitmap: Vec<u64>,
+        labels: Vec<u8>,
+        ranks: Vec<u32>,
+        selects: Vec<u32>,
+    ) -> Result<Self> {
+        let (ones_count, zeros_count) = count_label_bitmap(&label_bitmap);
+        if ones_count != zeros_count + 1 || labels.len() != zeros_count {
+            bail!(
+                "malformed succinct set (ones={ones_count}, zeros={zeros_count}, labels={})",
+                labels.len()
+            );
+        }
+        let leaves_words = (ones_count + 63) >> 6;
+        if leaves.len() < leaves_words {
+            bail!(
+                "truncated succinct leaves (have {}, need {leaves_words})",
+                leaves.len()
+            );
+        }
+        let (expected_selects, expected_ranks) = build_select_rank(&label_bitmap);
+        if ranks != expected_ranks || selects != expected_selects {
+            bail!("corrupted succinct rank/select index tables");
+        }
+        Ok(Self {
+            leaves,
+            label_bitmap,
+            labels,
+            ranks,
+            selects,
+        })
+    }
     fn from_sorted_keys(keys: &[String]) -> Self {
         let mut leaves = Vec::new();
         let mut label_bitmap = Vec::new();
@@ -731,6 +809,14 @@ impl SuccinctDomainMatcher {
         }
     }
 
+    pub(crate) fn succinct_set(&self) -> &SuccinctSet {
+        &self.set
+    }
+
+    pub(crate) fn from_succinct_set(set: SuccinctSet) -> Self {
+        Self { set }
+    }
+
     fn read(cursor: &mut BinCursor<'_>) -> Result<Self> {
         Ok(Self {
             set: SuccinctSet::read(cursor)?,
@@ -839,6 +925,14 @@ pub struct AdGuardDomainMatcher {
 }
 
 impl AdGuardDomainMatcher {
+    pub(crate) fn succinct_set(&self) -> &SuccinctSet {
+        &self.set
+    }
+
+    pub(crate) fn from_succinct_set(set: SuccinctSet) -> Self {
+        Self { set }
+    }
+
     fn read(cursor: &mut BinCursor<'_>) -> Result<Self> {
         Ok(Self {
             set: SuccinctSet::read(cursor)?,
@@ -939,6 +1033,41 @@ pub struct SrsIpSet {
 }
 
 impl SrsIpSet {
+    pub(crate) fn ranges_v4(&self) -> &[(u32, u32)] {
+        &self.v4
+    }
+
+    pub(crate) fn ranges_v6(&self) -> &[(u128, u128)] {
+        &self.v6
+    }
+
+    pub(crate) fn from_validated_ranges(
+        v4: Vec<(u32, u32)>,
+        v6: Vec<(u128, u128)>,
+    ) -> Result<Self> {
+        let mut prev_v4: Option<u32> = None;
+        for &(from, to) in &v4 {
+            if from > to {
+                bail!("malformed IPv4 range {from}..{to}");
+            }
+            if prev_v4.is_some_and(|prev| from <= prev) {
+                bail!("unsorted or overlapping IPv4 range in SRSM blob");
+            }
+            prev_v4 = Some(to);
+        }
+        let mut prev_v6: Option<u128> = None;
+        for &(from, to) in &v6 {
+            if from > to {
+                bail!("malformed IPv6 range");
+            }
+            if prev_v6.is_some_and(|prev| from <= prev) {
+                bail!("unsorted or overlapping IPv6 range in SRSM blob");
+            }
+            prev_v6 = Some(to);
+        }
+        Ok(Self { v4, v6 })
+    }
+
     pub fn from_cidrs(cidrs: &[IpNet]) -> Self {
         let mut v4 = Vec::new();
         let mut v6 = Vec::new();
@@ -1091,24 +1220,106 @@ impl SrsIpSet {
 }
 
 // ---------------------------------------------------------------------------
-// Wire readers / writers
+// Wire readers / writers (shared between zlib .srs and mmap .srsm)
 // ---------------------------------------------------------------------------
 
-fn read_rule(cursor: &mut BinCursor<'_>, depth: usize) -> Result<SrsHeadlessRule> {
+pub(crate) trait SrsBlobSink {
+    fn write_domain_matcher(&mut self, out: &mut Vec<u8>, matcher: &SuccinctDomainMatcher);
+    fn write_adguard_matcher(&mut self, out: &mut Vec<u8>, matcher: &AdGuardDomainMatcher);
+    fn write_ip_set(&mut self, out: &mut Vec<u8>, set: &SrsIpSet);
+}
+
+pub(crate) trait SrsBlobSource {
+    fn read_domain_matcher(&mut self, cursor: &mut BinCursor<'_>) -> Result<SuccinctDomainMatcher>;
+    fn read_adguard_matcher(&mut self, cursor: &mut BinCursor<'_>) -> Result<AdGuardDomainMatcher>;
+    fn read_ip_set(&mut self, cursor: &mut BinCursor<'_>) -> Result<SrsIpSet>;
+}
+
+struct InlineBlobSink;
+
+impl SrsBlobSink for InlineBlobSink {
+    fn write_domain_matcher(&mut self, out: &mut Vec<u8>, matcher: &SuccinctDomainMatcher) {
+        matcher.write(out);
+    }
+
+    fn write_adguard_matcher(&mut self, out: &mut Vec<u8>, matcher: &AdGuardDomainMatcher) {
+        matcher.write(out);
+    }
+
+    fn write_ip_set(&mut self, out: &mut Vec<u8>, set: &SrsIpSet) {
+        set.write(out);
+    }
+}
+
+struct InlineBlobSource;
+
+impl SrsBlobSource for InlineBlobSource {
+    fn read_domain_matcher(&mut self, cursor: &mut BinCursor<'_>) -> Result<SuccinctDomainMatcher> {
+        SuccinctDomainMatcher::read(cursor)
+    }
+
+    fn read_adguard_matcher(&mut self, cursor: &mut BinCursor<'_>) -> Result<AdGuardDomainMatcher> {
+        AdGuardDomainMatcher::read(cursor)
+    }
+
+    fn read_ip_set(&mut self, cursor: &mut BinCursor<'_>) -> Result<SrsIpSet> {
+        SrsIpSet::read(cursor)
+    }
+}
+
+pub(crate) fn decode_rules_with_blobs(
+    cursor: &mut BinCursor<'_>,
+    blobs: &mut dyn SrsBlobSource,
+) -> Result<Vec<SrsHeadlessRule>> {
+    let count = cursor.read_uvarint_usize("rule count")?;
+    if count > cursor.remaining() {
+        bail!("malformed .srs rule count {count} exceeds remaining payload");
+    }
+    let mut rules = Vec::with_capacity(count.min(4096));
+    for idx in 0..count {
+        let rule = read_rule(cursor, 0, blobs).with_context(|| format!("read rule[{idx}]"))?;
+        rules.push(rule);
+    }
+    Ok(rules)
+}
+
+pub(crate) fn encode_rules_with_blobs(
+    out: &mut Vec<u8>,
+    rules: &[SrsHeadlessRule],
+    blobs: &mut dyn SrsBlobSink,
+) -> Result<()> {
+    write_uvarint(out, rules.len() as u64);
+    for rule in rules {
+        write_rule(out, rule, blobs)?;
+    }
+    Ok(())
+}
+
+fn read_rule(
+    cursor: &mut BinCursor<'_>,
+    depth: usize,
+    blobs: &mut dyn SrsBlobSource,
+) -> Result<SrsHeadlessRule> {
     if depth > MAX_LOGICAL_DEPTH {
         bail!("logical rule nested deeper than {MAX_LOGICAL_DEPTH}");
     }
     let rule_type = cursor.read_u8("rule type")?;
     match rule_type {
         0 => Ok(SrsHeadlessRule::Default(Box::new(read_default_rule(
-            cursor,
+            cursor, blobs,
         )?))),
-        1 => Ok(SrsHeadlessRule::Logical(read_logical_rule(cursor, depth)?)),
+        1 => Ok(SrsHeadlessRule::Logical(read_logical_rule(
+            cursor, depth, blobs,
+        )?)),
         other => bail!("unknown .srs rule type: {other}"),
     }
 }
 
-fn read_logical_rule(cursor: &mut BinCursor<'_>, depth: usize) -> Result<SrsLogicalRule> {
+fn read_logical_rule(
+    cursor: &mut BinCursor<'_>,
+    depth: usize,
+    blobs: &mut dyn SrsBlobSource,
+) -> Result<SrsLogicalRule> {
     let mode = match cursor.read_u8("logical mode")? {
         0 => SrsLogicalMode::And,
         1 => SrsLogicalMode::Or,
@@ -1121,7 +1332,8 @@ fn read_logical_rule(cursor: &mut BinCursor<'_>, depth: usize) -> Result<SrsLogi
     let mut rules = Vec::with_capacity(count.min(1024));
     for idx in 0..count {
         rules.push(
-            read_rule(cursor, depth + 1).with_context(|| format!("read logical rule[{idx}]"))?,
+            read_rule(cursor, depth + 1, blobs)
+                .with_context(|| format!("read logical rule[{idx}]"))?,
         );
     }
     let invert = cursor.read_bool("logical invert")?;
@@ -1132,7 +1344,10 @@ fn read_logical_rule(cursor: &mut BinCursor<'_>, depth: usize) -> Result<SrsLogi
     })
 }
 
-fn read_default_rule(cursor: &mut BinCursor<'_>) -> Result<SrsDefaultRule> {
+fn read_default_rule(
+    cursor: &mut BinCursor<'_>,
+    blobs: &mut dyn SrsBlobSource,
+) -> Result<SrsDefaultRule> {
     let mut rule = SrsDefaultRule::default();
     let mut last_item = 0u8;
     loop {
@@ -1143,7 +1358,7 @@ fn read_default_rule(cursor: &mut BinCursor<'_>) -> Result<SrsDefaultRule> {
                 rule.query_type = cursor.read_u16_be_vec(len, "query_type")?;
             }
             ITEM_NETWORK => rule.network = read_string_slice(cursor, "network")?,
-            ITEM_DOMAIN => rule.domain = Some(SuccinctDomainMatcher::read(cursor)?),
+            ITEM_DOMAIN => rule.domain = Some(blobs.read_domain_matcher(cursor)?),
             ITEM_DOMAIN_KEYWORD => {
                 rule.domain_keyword = read_string_slice(cursor, "domain_keyword")?
                     .into_iter()
@@ -1155,8 +1370,8 @@ fn read_default_rule(cursor: &mut BinCursor<'_>) -> Result<SrsDefaultRule> {
                 rule.domain_regex = compile_regexes(&raw)?;
                 rule.domain_regex_raw = raw;
             }
-            ITEM_SOURCE_IP_CIDR => rule.source_ip_set = Some(SrsIpSet::read(cursor)?),
-            ITEM_IP_CIDR => rule.ip_set = Some(SrsIpSet::read(cursor)?),
+            ITEM_SOURCE_IP_CIDR => rule.source_ip_set = Some(blobs.read_ip_set(cursor)?),
+            ITEM_IP_CIDR => rule.ip_set = Some(blobs.read_ip_set(cursor)?),
             ITEM_SOURCE_PORT => {
                 let len = cursor.read_uvarint_usize("source_port len")?;
                 rule.source_port = cursor.read_u16_be_vec(len, "source_port")?;
@@ -1190,7 +1405,7 @@ fn read_default_rule(cursor: &mut BinCursor<'_>) -> Result<SrsDefaultRule> {
             }
             ITEM_WIFI_SSID => rule.wifi_ssid = read_string_slice(cursor, "wifi_ssid")?,
             ITEM_WIFI_BSSID => rule.wifi_bssid = read_string_slice(cursor, "wifi_bssid")?,
-            ITEM_ADGUARD_DOMAIN => rule.adguard_domain = Some(AdGuardDomainMatcher::read(cursor)?),
+            ITEM_ADGUARD_DOMAIN => rule.adguard_domain = Some(blobs.read_adguard_matcher(cursor)?),
             ITEM_NETWORK_TYPE => {
                 let len = cursor.read_uvarint_usize("network_type len")?;
                 rule.network_type = cursor.read_bytes(len, "network_type")?.to_vec();
@@ -1236,7 +1451,11 @@ fn read_default_rule(cursor: &mut BinCursor<'_>) -> Result<SrsDefaultRule> {
     }
 }
 
-fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
+fn write_rule(
+    out: &mut Vec<u8>,
+    rule: &SrsHeadlessRule,
+    blobs: &mut dyn SrsBlobSink,
+) -> Result<()> {
     match rule {
         SrsHeadlessRule::Default(r) => {
             out.push(0);
@@ -1248,7 +1467,7 @@ fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
             }
             if let Some(domain) = &r.domain {
                 out.push(ITEM_DOMAIN);
-                domain.write(out);
+                blobs.write_domain_matcher(out, domain);
             }
             if !r.domain_keyword.is_empty() {
                 write_string_item(out, ITEM_DOMAIN_KEYWORD, &r.domain_keyword);
@@ -1258,11 +1477,11 @@ fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
             }
             if let Some(src) = &r.source_ip_set {
                 out.push(ITEM_SOURCE_IP_CIDR);
-                src.write(out);
+                blobs.write_ip_set(out, src);
             }
             if let Some(dst) = &r.ip_set {
                 out.push(ITEM_IP_CIDR);
-                dst.write(out);
+                blobs.write_ip_set(out, dst);
             }
             if !r.source_port.is_empty() {
                 write_u16_item(out, ITEM_SOURCE_PORT, &r.source_port);
@@ -1299,7 +1518,7 @@ fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
             }
             if let Some(ag) = &r.adguard_domain {
                 out.push(ITEM_ADGUARD_DOMAIN);
-                ag.write(out);
+                blobs.write_adguard_matcher(out, ag);
             }
             if !r.network_type.is_empty() {
                 out.push(ITEM_NETWORK_TYPE);
@@ -1341,7 +1560,7 @@ fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
             });
             write_uvarint(out, l.rules.len() as u64);
             for child in &l.rules {
-                write_rule(out, child)?;
+                write_rule(out, child, blobs)?;
             }
             out.push(u8::from(l.invert));
         }
@@ -1353,13 +1572,13 @@ fn write_rule(out: &mut Vec<u8>, rule: &SrsHeadlessRule) -> Result<()> {
 // Low-level helpers
 // ---------------------------------------------------------------------------
 
-struct BinCursor<'a> {
+pub(crate) struct BinCursor<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
 impl<'a> BinCursor<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
 
@@ -1446,13 +1665,13 @@ impl<'a> BinCursor<'a> {
         bail!("uvarint exceeds 10 bytes reading {ctx}")
     }
 
-    fn read_uvarint_usize(&mut self, ctx: &str) -> Result<usize> {
+    pub(crate) fn read_uvarint_usize(&mut self, ctx: &str) -> Result<usize> {
         usize::try_from(self.read_uvarint(ctx)?)
             .map_err(|_| anyhow::anyhow!("uvarint does not fit in usize for {ctx}"))
     }
 }
 
-fn write_uvarint(out: &mut Vec<u8>, mut x: u64) {
+pub(crate) fn write_uvarint(out: &mut Vec<u8>, mut x: u64) {
     while x >= 0x80 {
         out.push((x as u8) | 0x80);
         x >>= 7;

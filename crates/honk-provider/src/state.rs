@@ -24,7 +24,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 pub const STATE_DIR: &str = "state";
 pub const DB_FILE: &str = "honk.db";
 pub const APPLICATION_ID: i64 = 0x686f_6e6b;
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 const PAGE_SIZE: i64 = 4096;
 /// 112 MiB of 4 KiB pages.
 const MAX_PAGE_COUNT: i64 = 28672;
@@ -73,16 +73,18 @@ CREATE TABLE tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL
 CREATE TABLE fakeip_meta (id INTEGER PRIMARY KEY CHECK (id=1), inet4_range TEXT NOT NULL, inet6_range TEXT NOT NULL, inet4_current TEXT NOT NULL, inet6_current TEXT NOT NULL);
 CREATE TABLE fakeip_entry (ip TEXT PRIMARY KEY, domain TEXT NOT NULL, is_v6 INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX fakeip_entry_domain ON fakeip_entry (domain, is_v6);
+CREATE TABLE rule_set_cache (tag TEXT PRIMARY KEY, url_hash TEXT NOT NULL, etag TEXT, updated_at INTEGER NOT NULL, body BLOB NOT NULL);
 ";
 
 /// Upgrades from older versions, in order: entry `n` takes version `n + 1` to
 /// `n + 2`. Version 1 files exist both with and without `geodata_settings`,
 /// so its upgrade only creates the table when it is missing.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "CREATE TABLE IF NOT EXISTS geodata_settings (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 65536));",
     "CREATE TABLE geodata_status (id INTEGER PRIMARY KEY CHECK (id=1), record TEXT NOT NULL CHECK (length(record) <= 4096));",
     "CREATE TABLE IF NOT EXISTS tailscale_state (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record BLOB NOT NULL CHECK (length(record) <= 65536));",
     "CREATE TABLE IF NOT EXISTS fakeip_meta (id INTEGER PRIMARY KEY CHECK (id=1), inet4_range TEXT NOT NULL, inet6_range TEXT NOT NULL, inet4_current TEXT NOT NULL, inet6_current TEXT NOT NULL);\nCREATE TABLE IF NOT EXISTS fakeip_entry (ip TEXT PRIMARY KEY, domain TEXT NOT NULL, is_v6 INTEGER NOT NULL, updated_at INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS fakeip_entry_domain ON fakeip_entry (domain, is_v6);",
+    "CREATE TABLE IF NOT EXISTS rule_set_cache (tag TEXT PRIMARY KEY, url_hash TEXT NOT NULL, etag TEXT, updated_at INTEGER NOT NULL, body BLOB NOT NULL);",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

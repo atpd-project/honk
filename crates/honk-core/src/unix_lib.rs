@@ -29,6 +29,7 @@ pub mod test_support {
             std::process::Command::new(executable)
                 .args(["--exact", name, "--test-threads=1", "--nocapture"])
                 .env(env, name)
+                .env("RUST_MIN_STACK", "8388608")
                 .status()
                 .unwrap()
                 .success()

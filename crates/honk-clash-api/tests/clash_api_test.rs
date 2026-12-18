@@ -331,7 +331,7 @@ async fn test_rules_aggregate_simple_and_preserve_complex() {
                 "proxy": "block"
             },
             {
-                "type": "dip",
+                "type": "ip-cidr",
                 "payload": "10.0.0.0/8",
                 "proxy": "direct"
             }
@@ -658,12 +658,12 @@ async fn score_stats_are_authenticated_deterministic_and_private() {
             {
                 "tag": "z-score",
                 "type": "score",
-                "filters": ["name('private-node-alpha','private-node-beta')"]
+                "outbounds": ["private-node-alpha", "private-node-beta"]
             },
             {
                 "tag": "a-score",
                 "type": "score",
-                "filters": ["name('private-node-alpha','private-node-beta')"]
+                "outbounds": ["private-node-alpha", "private-node-beta"]
             }
         ],
         "route": {

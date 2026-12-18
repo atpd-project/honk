@@ -403,6 +403,14 @@ fn remap_group_node_ids<'a>(
         }
         if changed {
             group.nodes = members;
+            for tag in &mut group.outbounds {
+                if let Ok(parsed) = uuid::Uuid::parse_str(tag)
+                    && let Some(identity) = stored.get(&parsed)
+                    && !identity.ambiguous
+                {
+                    *tag = identity.canonical.to_string();
+                }
+            }
         }
     }
     Ok(())

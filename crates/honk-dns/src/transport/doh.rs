@@ -249,7 +249,11 @@ impl DohClient {
         tokio::time::timeout_at(deadline, async {
             let tls = self
                 .connector
-                .connect(&server_name, tcp)
+                .connect_with_error_retainer(
+                    &server_name,
+                    tcp,
+                    honk_outbound::proxy::retain_typed_io_error,
+                )
                 .await
                 .map_err(|error| {
                     let route = if via_proxy { " (via proxy)" } else { "" };

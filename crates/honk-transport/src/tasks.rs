@@ -4,6 +4,16 @@ pub fn io_packet_rejection(error: &std::io::Error) -> Option<honk_adapter::Packe
         if let Some(rejection) = current.downcast_ref::<honk_adapter::PacketRejection>() {
             return Some(*rejection);
         }
+        if let Some(io_err) = current.downcast_ref::<std::io::Error>()
+            && let Some(inner) = io_err.get_ref()
+        {
+            source = Some(inner);
+            continue;
+        }
+        if let Some(arc_io) = current.downcast_ref::<std::sync::Arc<std::io::Error>>() {
+            source = Some(arc_io.as_ref());
+            continue;
+        }
         source = current.source();
     }
     None

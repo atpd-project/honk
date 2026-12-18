@@ -42,15 +42,11 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn assert_removed_warnings(diagnostics: &[DetailedDiagnostic]) {
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    for (notice, key) in diagnostics.iter().zip(["path", "cache_id"]) {
-        assert_eq!(
-            notice.setting.to_string(),
-            format!("experimental.cache_file.{key}")
-        );
-        assert_eq!(notice.code, "legacy-cache-file");
-        assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
-    }
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let notice = &diagnostics[0];
+    assert_eq!(notice.setting.to_string(), "ntp");
+    assert_eq!(notice.code, "ignored-config-section");
+    assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
 }
 
 #[test]
@@ -58,14 +54,12 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let removed = "\"cache_id\"";
+    let removed = "\"ntp\"";
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
-    parsed["experimental"] = serde_json::json!({
-        "cache_file": {
-            "path": "PRIVATE/cache.db",
-            "cache_id": "legacy-id"
-        }
+    parsed["ntp"] = serde_json::json!({
+        "enabled": true,
+        "server": "PRIVATE.ntp.example"
     });
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut diagnostics = Vec::new();
@@ -113,7 +107,7 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
         {
             "tag": "proxy",
             "type": "selector",
-            "filters": ["name(edge)"]
+            "outbounds": ["edge"]
         }
     ]);
     parsed["providers"] = serde_json::json!([{
@@ -162,7 +156,7 @@ fn stripped_roundtrip_keeps_declared_values_and_derived_node_identity() {
     let text = r#"{
         "outbounds": [
             { "tag": "edge", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
-            { "tag": "proxy", "type": "selector", "filters": ["name(edge)"] }
+            { "tag": "proxy", "type": "selector", "outbounds": ["edge"] }
         ],
         "providers": [{ "type": "remote", "tag": "feed", "url": "http://127.0.0.1:9/feed" }]
     }"#;

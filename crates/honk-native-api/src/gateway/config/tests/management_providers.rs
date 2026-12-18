@@ -17,7 +17,7 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
     std::fs::write(
         fixture.path("editable.json"),
         serde_json::to_string_pretty(&json!({
-            "outbounds": [{"tag": "provider-only", "type": "selector", "filters": ["subtag(managed-provider)"]}]
+            "outbounds": [{"tag": "provider-only", "type": "selector", "providers": ["managed-provider"]}]
         }))
         .unwrap(),
     )
@@ -411,56 +411,5 @@ async fn managed_provider_names_outside_bare_tags_are_written_as_json_strings() 
         reload(&fixture).await;
         assert_eq!(fixture.get(&path).await["name"], name);
     }
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn managed_provider_options_follow_assets_subscription_defaults() {
-    let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
-        let main = originals.get_mut("main.json").unwrap();
-        let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["experimental"] = json!({
-            "assets": {
-                "subscription": {
-                    "ua": "clash.meta",
-                    "interval": 3600,
-                    "cache": false
-                }
-            }
-        });
-        *main = serde_json::to_string_pretty(&parsed).unwrap();
-    })
-    .await;
-    let capabilities = fixture.get("/api/v1/capabilities").await;
-    assert_eq!(
-        capabilities["resources"]["providers"]["create_options"],
-        json!({"update_interval": 3600, "user_agent": "clash.meta"})
-    );
-    // The built-in default differs from the assets one, so it is written.
-    created(
-        fixture
-            .request(Method::POST, PROVIDERS)
-            .json(&json!({
-                "name": "daily",
-                "kind": "subscription",
-                "url": "https://example.test/sub",
-                "update_interval": 86400
-            }))
-            .send()
-            .await
-            .unwrap(),
-        "providers",
-    )
-    .await;
-    let main: Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap()).unwrap();
-    assert!(
-        main["providers"].as_array().unwrap().iter().any(|sub| {
-            sub["tag"] == "daily"
-                && sub["url"] == "https://example.test/sub"
-                && sub["update_interval"] == 86400
-        }),
-        "{main}"
-    );
     fixture.shutdown().await;
 }

@@ -547,8 +547,8 @@ async fn automatic_group_pin_is_reported_and_cleared_per_network() {
                 "outbounds": [
                     node_a,
                     node_b,
-                    {"tag": "auto", "type": "fallback", "filters": ["name(a, b)"]},
-                    {"tag": "manual", "type": "selector", "filters": ["name(a, b)"]}
+                    {"tag": "auto", "type": "fallback", "outbounds": ["a", "b"]},
+                    {"tag": "manual", "type": "selector", "outbounds": ["a", "b"]}
                 ]
             }))
             .unwrap(),

@@ -315,7 +315,7 @@ pub(crate) fn io_node_failure(error: &std::io::Error) -> bool {
 }
 
 /// Recover an owned copy of a shareable typed cause from borrowed I/O.
-pub(crate) fn retain_typed_io_error(error: &io::Error) -> Option<io::Error> {
+pub fn retain_typed_io_error(error: &io::Error) -> Option<io::Error> {
     let kind = error.kind();
     let mut source: &(dyn std::error::Error + 'static) = error;
     loop {

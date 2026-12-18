@@ -974,12 +974,7 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
     .await;
     let assert_warnings = |config: &Value| {
         let rows = config["diagnostics"].as_array().unwrap();
-        assert_eq!(rows.len(), 2, "{config}");
-        assert!(
-            rows.iter()
-                .all(|row| row["code"] == "legacy-cache-file" && row["level"] == "warning")
-        );
-        assert!(!serde_json::to_string(rows).unwrap().contains("PRIVATE"));
+        assert!(rows.is_empty(), "{config}");
     };
     assert_warnings(&fixture.get(CONFIG).await);
     let export = fixture
@@ -1000,7 +995,7 @@ async fn removed_destination_settings_survive_export_reload_and_sighup() {
     );
     let mut diagnostics = Vec::new();
     Config::from_json_str_with_detailed_diagnostics(&export, &mut diagnostics).unwrap();
-    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let operation = accepted(fixture.request(Method::POST, RELOAD).send().await.unwrap()).await;
     assert_eq!(fixture.terminal(&operation).await["status"], "succeeded");
     assert_warnings(&fixture.get(CONFIG).await);

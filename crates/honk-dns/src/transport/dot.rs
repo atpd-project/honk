@@ -90,23 +90,30 @@ impl DotPool {
                 .as_ref()
                 .is_some_and(|proxy| proxy.route.is_none());
         let (tcp, _) = CarrierIo::capture(tcp, retain);
-        tokio::time::timeout_at(deadline, self.connector.connect(&server_name, tcp))
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "DoT dial and TLS handshake timed out after {:?}",
-                    self.dial.dial_timeout
-                )
-            })?
-            .map_err(|error| {
-                let route = if via_proxy { " (via proxy)" } else { "" };
-                let context = format!("DoT TLS handshake{route}: {error}");
-                if routed {
-                    error.context(context)
-                } else {
-                    anyhow::Error::msg(context)
-                }
-            })
+        tokio::time::timeout_at(
+            deadline,
+            self.connector.connect_with_error_retainer(
+                &server_name,
+                tcp,
+                honk_outbound::proxy::retain_typed_io_error,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "DoT dial and TLS handshake timed out after {:?}",
+                self.dial.dial_timeout
+            )
+        })?
+        .map_err(|error| {
+            let route = if via_proxy { " (via proxy)" } else { "" };
+            let context = format!("DoT TLS handshake{route}: {error}");
+            if routed {
+                error.context(context)
+            } else {
+                anyhow::Error::msg(context)
+            }
+        })
     }
 
     pub fn is_empty(&self) -> bool {

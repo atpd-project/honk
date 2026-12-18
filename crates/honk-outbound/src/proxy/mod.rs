@@ -40,11 +40,9 @@ pub use error::{
     PacketErrorClass, PacketRejection, TargetFailure, TunnelUnsupported, dial_failure_scope,
     failed_hop, io_packet_rejection, io_target_failure, is_frame_interrupted, is_packet_rejection,
     node_failure, node_failure_cause, node_failure_episode, packet_error_class, packet_rejection,
-    shared_failure_cause, target_failure, tunnel_unsupported,
+    retain_typed_io_error, shared_failure_cause, target_failure, tunnel_unsupported,
 };
-pub(crate) use error::{
-    quic_carrier_error, quic_carrier_io_error, retain_typed_io_error, send_size_refusal,
-};
+pub(crate) use error::{quic_carrier_error, quic_carrier_io_error, send_size_refusal};
 pub use outbound::{
     PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmOutcome, WarmRequirement, WarmableOutbound,

@@ -2132,7 +2132,6 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-netstack",
- "honk-outbound",
  "honk-tailscale",
  "honk-transport",
  "ipnet",
@@ -2342,7 +2341,9 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-ebpf-common",
- "honk-tailscale",
+ "honk-proto-masque",
+ "honk-proto-tailscale",
+ "honk-proto-wireguard",
  "honk-transport",
  "http",
  "hyper",
@@ -2387,6 +2388,66 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "honk-proto-masque"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-tailscale",
+ "honk-tailscale",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "quinn",
+ "rand 0.10.4",
+ "rcgen",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-boring",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-tailscale"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-tailscale",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-wireguard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "boring",
+ "bytes",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-tailscale",
+ "honk-tailscale",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

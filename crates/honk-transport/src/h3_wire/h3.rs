@@ -2,12 +2,12 @@ use std::{io, sync::LazyLock};
 
 use crate::quic::recv_read_exact as read_exact;
 
-use super::wire::{MAX_FIELD_SECTION, read_varint_stream, skip_bytes, write_varint};
+use super::varint::{MAX_FIELD_SECTION, read_varint_stream, skip_bytes, write_varint};
 
 // QPACK prefixed integers (RFC 7541 §5.1 / RFC 9204 §4.1.1) — only inside
 // QPACK field sections; everything else on the wire uses QUIC varints.
 
-pub(super) fn write_prefixed_int(out: &mut Vec<u8>, prefix_bits: u32, flags: u8, value: u64) {
+pub fn write_prefixed_int(out: &mut Vec<u8>, prefix_bits: u32, flags: u8, value: u64) {
     let max = (1u64 << prefix_bits) - 1;
     if value < max {
         out.push(flags | value as u8);
@@ -22,7 +22,7 @@ pub(super) fn write_prefixed_int(out: &mut Vec<u8>, prefix_bits: u32, flags: u8,
     out.push(remaining as u8);
 }
 
-pub(super) fn take<'a>(cursor: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+pub fn take<'a>(cursor: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if cursor.len() < n {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -34,11 +34,7 @@ pub(super) fn take<'a>(cursor: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> 
     Ok(head)
 }
 
-pub(super) fn read_prefixed_int(
-    cursor: &mut &[u8],
-    first: u8,
-    prefix_bits: u32,
-) -> io::Result<u64> {
+pub fn read_prefixed_int(cursor: &mut &[u8], first: u8, prefix_bits: u32) -> io::Result<u64> {
     let mask = (1u64 << prefix_bits) - 1;
     let mut value = (first as u64) & mask;
     if value < mask {
@@ -67,7 +63,7 @@ pub(super) fn read_prefixed_int(
 
 /// `(code, bit length)` for symbols 0..=255 plus EOS (256), mirrored from
 /// RFC 7541 Appendix B (x/net `http2/hpack/tables.go`).
-pub(super) const HUFFMAN_TABLE: [(u32, u8); 257] = [
+pub const HUFFMAN_TABLE: [(u32, u8); 257] = [
     (0x1ff8, 13),
     (0x7fffd8, 23),
     (0xfffffe2, 28),
@@ -329,7 +325,7 @@ pub(super) const HUFFMAN_TABLE: [(u32, u8); 257] = [
 
 /// Decoding trie: each node is `[zero, one]`; `0` = empty, `0x8000 | sym` =
 /// leaf, anything else = child node index.
-pub(super) static HUFFMAN_TREE: LazyLock<Vec<[u16; 2]>> = LazyLock::new(|| {
+pub static HUFFMAN_TREE: LazyLock<Vec<[u16; 2]>> = LazyLock::new(|| {
     let mut tree = vec![[0u16; 2]];
     for (sym, &(code, len)) in HUFFMAN_TABLE.iter().enumerate() {
         let mut node = 0usize;
@@ -351,7 +347,7 @@ pub(super) static HUFFMAN_TREE: LazyLock<Vec<[u16; 2]>> = LazyLock::new(|| {
 
 /// Huffman-decode one QPACK string literal (RFC 7541 §5.2): padding must be
 /// an EOS prefix (all ones) of strictly less than 8 bits.
-pub(super) fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
+pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
     let tree = &*HUFFMAN_TREE;
     let mut out = Vec::with_capacity(data.len());
     let mut node = 0usize;
@@ -391,7 +387,7 @@ pub(super) fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
 // QPACK_MAX_TABLE_CAPACITY=0 so the peer cannot use its dynamic table)
 
 /// QPACK static table (quic-go `qpack/static_table.go`).
-pub(super) const QPACK_STATIC_TABLE: [(&str, &str); 99] = [
+pub const QPACK_STATIC_TABLE: [(&str, &str); 99] = [
     (":authority", ""),
     (":path", "/"),
     ("age", "0"),
@@ -502,11 +498,11 @@ pub(super) const QPACK_STATIC_TABLE: [(&str, &str); 99] = [
     ("x-frame-options", "sameorigin"),
 ];
 
-pub(super) fn invalid_data(msg: &'static str) -> io::Error {
+pub fn invalid_data(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-pub(super) fn decode_string_bytes(huffman: bool, raw: &[u8]) -> io::Result<String> {
+pub fn decode_string_bytes(huffman: bool, raw: &[u8]) -> io::Result<String> {
     let bytes = if huffman {
         huffman_decode(raw).ok_or_else(|| invalid_data("invalid Huffman-coded string"))?
     } else {
@@ -516,7 +512,7 @@ pub(super) fn decode_string_bytes(huffman: bool, raw: &[u8]) -> io::Result<Strin
 }
 
 /// Read a QPACK string literal: `H len(7+) data`.
-pub(super) fn read_qpack_str(cursor: &mut &[u8]) -> io::Result<String> {
+pub fn read_qpack_str(cursor: &mut &[u8]) -> io::Result<String> {
     let first = take(cursor, 1)?[0];
     let len = read_prefixed_int(cursor, first, 7)? as usize;
     let raw = take(cursor, len)?;
@@ -578,15 +574,15 @@ pub fn qpack_decode_field_section(buf: &[u8]) -> io::Result<Vec<(String, String)
 }
 
 /// Write a QPACK string literal without Huffman coding: `0 len(7+) data`.
-pub(super) fn write_qpack_str(out: &mut Vec<u8>, value: &str) {
+pub fn write_qpack_str(out: &mut Vec<u8>, value: &str) {
     write_prefixed_int(out, 7, 0x00, value.len() as u64);
     out.extend_from_slice(value.as_bytes());
 }
 
-/// Encode the auth request field section. Uses indexed static fields and
+/// Encode the request field section. Uses indexed static fields and
 /// static name references where possible (quic-go parity), plain strings
 /// elsewhere — the peer's decoder handles both.
-pub(in crate::proxy) fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> Vec<u8> {
+pub fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> Vec<u8> {
     let mut out = vec![0x00, 0x00]; // prefix: insert count 0, base 0
     for &(name, value) in fields {
         match (name, value) {
@@ -611,34 +607,26 @@ pub(in crate::proxy) fn qpack_encode_request_fields(fields: &[(&str, &str)]) -> 
     out
 }
 
-// Minimal HTTP/3 framing (RFC 9114) — just what the auth exchange needs.
+// Minimal HTTP/3 framing (RFC 9114).
 
 /// Unidirectional stream types (RFC 9114 §6.2, RFC 9204 §4.2).
-pub(in crate::proxy) const H3_STREAM_CONTROL: u64 = 0x00;
-pub(in crate::proxy) const H3_STREAM_QPACK_ENCODER: u64 = 0x02;
-pub(in crate::proxy) const H3_STREAM_QPACK_DECODER: u64 = 0x03;
+pub const H3_STREAM_CONTROL: u64 = 0x00;
+pub const H3_STREAM_QPACK_ENCODER: u64 = 0x02;
+pub const H3_STREAM_QPACK_DECODER: u64 = 0x03;
 
 /// Frame types (RFC 9114 §7.2).
-pub(in crate::proxy) const H3_FRAME_HEADERS: u64 = 0x01;
-pub(in crate::proxy) const H3_FRAME_SETTINGS: u64 = 0x04;
+pub const H3_FRAME_HEADERS: u64 = 0x01;
+pub const H3_FRAME_SETTINGS: u64 = 0x04;
 
 /// Settings identifiers.
-pub(in crate::proxy) const H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
-pub(in crate::proxy) const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
-pub(in crate::proxy) const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
+pub const H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
+pub const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
+pub const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 
 /// Client connection preface: control stream type + SETTINGS frame. Mirrors
 /// the settings quic-go's http3 client sends (`http3/client.go:119-125`):
 /// no QPACK dynamic table, extended CONNECT enabled.
-///
-/// `H3_SETTINGS_DATAGRAM` must NOT be sent: the official hysteria2 client
-/// leaves it off (`http3.Transport.EnableDatagrams` unset). Advertising it
-/// makes the server's quic-go http3 layer spawn its own `ReceiveDatagram`
-/// loop (`http3/conn.go`), which races hysteria's UDP session manager for
-/// every QUIC datagram and silently swallows the ones it wins — the
-/// longest-waiting reader wins, which deterministically eats the first
-/// datagram after connect.
-pub(in crate::proxy) fn client_preface() -> Vec<u8> {
+pub fn client_preface() -> Vec<u8> {
     let mut payload = Vec::new();
     for (id, value) in [
         (H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0),
@@ -678,7 +666,7 @@ pub fn qpack_encode_response_fields(fields: &[(&str, &str)]) -> Vec<u8> {
 /// Read frames from a response stream until the first HEADERS frame and
 /// decode its field section (unknown frame types are skipped per RFC 9114
 /// §7.2.8).
-pub(in crate::proxy) async fn read_h3_response_headers(
+pub async fn read_h3_response_headers(
     recv: &mut quinn::RecvStream,
 ) -> io::Result<Vec<(String, String)>> {
     loop {

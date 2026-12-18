@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose};
 use bytes::{Buf, BytesMut};
 use honk_config::node::MasqueConfig;
 
-use crate::proxy::hysteria2::wire::write_varint;
+use honk_transport::h3_wire::varint::write_varint;
 
 pub(super) const CAPSULE_DATAGRAM: u64 = 0x00;
 pub(super) const CAPSULE_ADDRESS_ASSIGN: u64 = 0x01;

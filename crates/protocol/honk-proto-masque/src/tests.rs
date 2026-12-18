@@ -9,19 +9,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use super::MasqueHandler;
+use super::MasqueRuntime;
 use super::wire::{
     CAPSULE_ADDRESS_ASSIGN, Capsule, CapsuleDecoder, H3_FRAME_DATA, decode_h3_datagram,
     encode_capsule, encode_datagram_capsule, encode_datagram_capsule_with_context_id,
     encode_h3_datagram, read_varint_slice,
 };
-use crate::proxy::hysteria2::h3::{
+use honk_transport::h3_wire::h3::{
     H3_FRAME_SETTINGS, H3_SETTINGS_ENABLE_CONNECT_PROTOCOL, H3_SETTINGS_QPACK_BLOCKED_STREAMS,
     H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, H3_STREAM_CONTROL, h3_headers_frame,
     qpack_decode_field_section, qpack_encode_request_fields,
 };
-use crate::proxy::hysteria2::wire::{MAX_FIELD_SECTION, read_varint_stream, write_varint};
-use crate::proxy::{PacketOutbound, TcpOutbound};
+use honk_transport::h3_wire::varint::{MAX_FIELD_SECTION, read_varint_stream, write_varint};
 
 struct MockServerSink(mpsc::UnboundedSender<Vec<u8>>);
 
@@ -112,7 +111,7 @@ fn build_tls_acceptor(alpn: &[&[u8]]) -> tokio_rustls::TlsAcceptor {
 
 #[tokio::test]
 async fn masque_h1_plain_upgrade_tcp_and_udp_roundtrip() {
-    let (owner, runtime_scope) = {
+    let runtime_scope = {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (server_ns, mut srv_pkt_rx, echo_task) = spawn_mock_netstack();
@@ -168,14 +167,11 @@ async fn masque_h1_plain_upgrade_tcp_and_udp_roundtrip() {
             },
         );
         node.id = node.derive_id();
-        let owner = crate::runtime::NodeRuntime::try_ephemeral_guarded(&node).unwrap();
-        let runtime = owner.runtime();
-
-        let handler = MasqueHandler::new();
+        let runtime = MasqueRuntime::from_node(&node);
         let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 8080);
 
-        let mut proxied = handler
-            .dial_runtime(Arc::clone(&runtime), dst, None, Duration::from_secs(5))
+        let mut proxied = runtime
+            .dial(dst, None, Duration::from_secs(5))
             .await
             .unwrap();
         proxied.stream.write_all(b"masque-h1").await.unwrap();
@@ -183,8 +179,8 @@ async fn masque_h1_plain_upgrade_tcp_and_udp_roundtrip() {
         proxied.stream.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"masque-h1");
 
-        let udp = handler
-            .dial_udp_transport_runtime(Arc::clone(&runtime), dst, None, Duration::from_secs(5))
+        let udp = runtime
+            .dial_udp(dst, None, Duration::from_secs(5))
             .await
             .unwrap();
         udp.send_packet(b"udp-h1").await.unwrap();
@@ -193,13 +189,9 @@ async fn masque_h1_plain_upgrade_tcp_and_udp_roundtrip() {
         assert_eq!(ufrom, dst);
         assert_eq!(&ubuf[..un], b"udp-h1");
 
-        if let crate::runtime::ProtocolRuntime::Masque(masque_rt) = &runtime.runtime {
-            masque_rt.close().await;
-        }
-        drop(runtime);
-        (owner, srv_task)
+        runtime.close().await;
+        srv_task
     };
-    drop(owner);
     runtime_scope.abort();
 }
 
@@ -282,10 +274,8 @@ async fn masque_h2_extended_connect_and_fallback_from_v3() {
             ..Default::default()
         },
     );
-    let handler = MasqueHandler::new();
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)), 443);
-    let mut proxied = handler
-        .dial(&node, dst, None, Duration::from_secs(3))
+    let mut proxied = super::dial_ephemeral(&node, dst, None, Duration::from_secs(3))
         .await
         .unwrap();
     proxied.stream.write_all(b"masque-h2").await.unwrap();
@@ -300,7 +290,7 @@ async fn masque_h2_extended_connect_and_fallback_from_v3() {
 async fn masque_h3_datagram_and_capsule_fallback() {
     for advertise_dgram in [true, false] {
         let (endpoint, addr) =
-            crate::quic::testutil::server_endpoint(&[b"h3"], advertise_dgram).unwrap();
+            honk_transport::quic::testutil::server_endpoint(&[b"h3"], advertise_dgram).unwrap();
         let (server_ns, mut srv_pkt_rx, echo_task) = spawn_mock_netstack();
 
         let srv_task = tokio::spawn(async move {
@@ -424,10 +414,8 @@ async fn masque_h3_datagram_and_capsule_fallback() {
                 ..Default::default()
             },
         );
-        let handler = MasqueHandler::new();
         let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 55)), 9000);
-        let mut proxied = handler
-            .dial(&node, dst, None, Duration::from_secs(5))
+        let mut proxied = super::dial_ephemeral(&node, dst, None, Duration::from_secs(5))
             .await
             .unwrap();
         proxied.stream.write_all(b"masque-h3").await.unwrap();
@@ -459,15 +447,14 @@ async fn masque_auth_401_does_not_fallback() {
             ..Default::default()
         },
     );
-    let err = MasqueHandler::new()
-        .dial(
-            &node,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 80),
-            None,
-            Duration::from_secs(3),
-        )
-        .await
-        .unwrap_err();
+    let err = super::dial_ephemeral(
+        &node,
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 80),
+        None,
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("401"), "unexpected error: {err}");
     srv_task.abort();
 }
@@ -556,8 +543,7 @@ async fn masque_h2_plain_connect_omit_context_id_and_advertise_routes() {
         },
     );
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)), 443);
-    let mut proxied = MasqueHandler::new()
-        .dial(&node, dst, None, Duration::from_secs(3))
+    let mut proxied = super::dial_ephemeral(&node, dst, None, Duration::from_secs(3))
         .await
         .unwrap();
     proxied.stream.write_all(b"plain-ctx").await.unwrap();
@@ -621,8 +607,7 @@ async fn masque_address_mode_static_skips_request_and_assign_wait() {
         },
     );
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 25)), 80);
-    let mut proxied = MasqueHandler::new()
-        .dial(&node, dst, None, Duration::from_secs(3))
+    let mut proxied = super::dial_ephemeral(&node, dst, None, Duration::from_secs(3))
         .await
         .unwrap();
     proxied.stream.write_all(b"static-ip").await.unwrap();

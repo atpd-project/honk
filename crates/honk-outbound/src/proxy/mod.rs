@@ -73,6 +73,7 @@ use direct::DirectHandler;
 use honk_config::node::Node;
 #[cfg(test)]
 use honk_config::types::NodeProtocol;
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::sync::Arc;
@@ -153,76 +154,7 @@ pub fn try_unwrap_plain_tcp(
     }
 }
 
-#[derive(Debug)]
-pub struct ProxyStream {
-    /// Boxed so it can hold either a plain TCP or TLS-wrapped stream.
-    pub stream: Box<dyn AsyncReadWrite>,
-    pub target_addr: SocketAddr,
-    /// Domain-based routing support.
-    pub target_domain: Option<String>,
-}
-
-impl ProxyStream {
-    /// If the dialled stream is a plain `TcpStream` (direct/bypass
-    /// connections), return it as an owned socket so the relay can use the
-    /// zero-copy `splice(2)` path. Returns `self` unchanged for wrapped
-    /// (TLS/protocol) streams.
-    pub fn into_tcp_stream(self) -> Result<tokio::net::TcpStream, Self> {
-        // NOTE: `(*stream).as_any()` dispatches through the trait
-        // object's vtable. `self.stream.as_any()` would instead resolve to
-        // the blanket `impl<T> AsyncReadWrite for T` with T = `Box<dyn
-        // AsyncReadWrite>` (tokio implements AsyncRead/AsyncWrite for
-        // Box<T>, so the Box itself satisfies the blanket bound), and the
-        // returned `Any` would wrap the Box — every downcast would fail.
-        if !(*self.stream).as_any().is::<tokio::net::TcpStream>() {
-            return Err(self);
-        }
-        let Self { stream, .. } = self;
-        match stream.into_any().downcast::<tokio::net::TcpStream>() {
-            Ok(stream) => Ok(*stream),
-            // The type was checked immediately above.
-            Err(_) => unreachable!("AsyncReadWrite type changed between checks"),
-        }
-    }
-
-    /// Borrowed file descriptor of the underlying TCP socket, if directly reachable.
-    /// Returns `None` for non-TCP carriers; callers must treat `None` conservatively.
-    #[cfg(unix)]
-    pub fn borrowed_fd(&self) -> Option<std::os::unix::io::BorrowedFd<'_>> {
-        use std::os::unix::io::AsFd;
-        // Vtable dispatch required — see into_tcp_stream.
-        let any = (*self.stream).as_any();
-        if let Some(tcp) = any.downcast_ref::<tokio::net::TcpStream>() {
-            return Some(tcp.as_fd());
-        }
-        if let Some(tcp) = any.downcast_ref::<crate::transport_quality::tcp::ObservedTcp>() {
-            return Some(tcp.as_fd());
-        }
-        if let Some(batched) =
-            any.downcast_ref::<crate::tls::BatchRead<
-                crate::tls::TlsStream<crate::transport_quality::tcp::ObservedTcp>,
-            >>()
-        {
-            return Some(batched.get_ref().get_ref().as_fd());
-        }
-        if let Some(batched) = any.downcast_ref::<crate::tls::TlsBatchStream>() {
-            return Some(batched.get_ref().get_ref().as_fd());
-        }
-        if let Some(fast) = any
-            .downcast_ref::<crate::tls::FastTlsStream<crate::transport_quality::tcp::ObservedTcp>>()
-        {
-            return Some(fast.get_ref().as_fd());
-        }
-        None
-    }
-    pub(crate) fn with_owner<T>(mut self, owner: T) -> Self
-    where
-        T: Send + Unpin + 'static,
-    {
-        self.stream = Box::new(RuntimeOwnedIo::new(self.stream, owner));
-        self
-    }
-}
+pub use honk_transport::ProxyStream;
 
 #[cfg(all(any(feature = "rprx", test), target_arch = "x86_64"))]
 pub(crate) fn aes_gcm_hardware_available() -> bool {

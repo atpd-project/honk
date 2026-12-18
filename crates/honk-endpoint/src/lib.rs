@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointConfig, EndpointType};
-use honk_outbound::proxy::ProxyStream;
+use honk_transport::ProxyStream;
 
 mod bridge;
 pub mod masque;

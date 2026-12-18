@@ -22,18 +22,18 @@ use super::wire::{
     MasqueVersion, basic_auth_header, decode_h3_datagram, encode_datagram_capsule_with_context_id,
     encode_h3_datagram, format_authority, inspect_ip_packet, read_varint_slice,
 };
-use crate::proxy::AsyncReadWrite;
-use crate::proxy::http::AbortOnDrop;
-use crate::proxy::hysteria2::h3::{
+use honk_adapter::AsyncReadWrite;
+use honk_transport::h3_wire::h3::{
     H3_FRAME_SETTINGS, H3_SETTINGS_ENABLE_CONNECT_PROTOCOL, H3_SETTINGS_QPACK_BLOCKED_STREAMS,
     H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, H3_STREAM_CONTROL, H3_STREAM_QPACK_DECODER,
     H3_STREAM_QPACK_ENCODER, h3_headers_frame, qpack_encode_request_fields,
     read_h3_response_headers,
 };
-use crate::proxy::hysteria2::wire::{
+use honk_transport::h3_wire::varint::{
     MAX_FIELD_SECTION, read_varint_stream, skip_bytes, write_varint,
 };
-use crate::proxy::transport::{PrependStream, maybe_tls_wrap_with_alpn, read_http1_head};
+use honk_transport::tasks::AbortOnDrop;
+use honk_transport::{PrependStream, read_http1_head};
 
 /// Events pushed from an active MASQUE session into the netstack tunnel.
 pub(super) enum SessionEvent {
@@ -251,8 +251,8 @@ fn h3_masque_preface() -> Vec<u8> {
 }
 
 async fn resolve_remote_addrs(node: &Node) -> anyhow::Result<Vec<SocketAddr>> {
-    let resolution = crate::bootstrap::resolve(node.host());
-    let (resolved, _) = crate::runtime::flow_observation::observe_resolution(resolution).await;
+    let resolution = honk_transport::bootstrap::resolve(node.host());
+    let (resolved, _) = honk_transport::flow_observation::observe_resolution(resolution).await;
     let addrs: Vec<SocketAddr> = resolved
         .map_err(|e| anyhow::anyhow!("resolve {}:{}: {e}", node.host(), node.port))?
         .into_iter()
@@ -306,8 +306,8 @@ async fn connect_h3_inner(
         }
         None => (None, None, None),
     };
-    let opts = crate::quic::QuicClientOptions {
-        congestion: Some(crate::quic::congestion_factory(
+    let opts = honk_transport::quic::QuicClientOptions {
+        congestion: Some(honk_transport::quic::congestion_factory(
             config.congestion.as_deref(),
         )),
         keep_alive: Some(Duration::from_secs(15)),
@@ -317,35 +317,36 @@ async fn connect_h3_inner(
         client_key_pem,
         ..Default::default()
     };
-    let client_cfg = crate::quic::client_config(node, &[b"h3"], opts).await?;
+    let client_cfg = honk_transport::quic::client_config(node, &[b"h3"], opts).await?;
     let addrs = resolve_remote_addrs(node).await?;
     let server_name = effective_server_name(node, config);
     let endpoint_mtu = config.mtu.map(|m| m.saturating_add(80));
 
-    let (conn, endpoint) = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
-        let dial_config = client_cfg.clone();
-        let server_name = server_name.clone();
-        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
-        async move {
-            let endpoint =
-                dialer.quic_endpoint(server_addr.is_ipv6(), endpoint_mtu.unwrap_or(1252))?;
-            let connecting = endpoint.connect_with(dial_config, server_addr, &server_name)?;
-            let conn = tokio::time::timeout(connect_timeout, connecting)
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("MASQUE HTTP/3 connect to {server_addr} timed out")
-                })??;
-            Ok::<_, anyhow::Error>((conn, endpoint))
-        }
-    })
-    .await
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "MASQUE HTTP/3 resolve {}:{} returned no addresses",
-            node.host(),
-            node.port
-        )
-    })??;
+    let (conn, endpoint) =
+        honk_transport::address_race::race_resolved_addrs(&addrs, |server_addr| {
+            let dial_config = client_cfg.clone();
+            let server_name = server_name.clone();
+            let dialer = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
+            async move {
+                let endpoint =
+                    dialer.quic_endpoint(server_addr.is_ipv6(), endpoint_mtu.unwrap_or(1252))?;
+                let connecting = endpoint.connect_with(dial_config, server_addr, &server_name)?;
+                let conn = tokio::time::timeout(connect_timeout, connecting)
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("MASQUE HTTP/3 connect to {server_addr} timed out")
+                    })??;
+                Ok::<_, anyhow::Error>((conn, endpoint))
+            }
+        })
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "MASQUE HTTP/3 resolve {}:{} returned no addresses",
+                node.host(),
+                node.port
+            )
+        })??;
 
     let setup_res = tokio::time::timeout(connect_timeout, async {
         let mut control = conn.open_uni().await.context("MASQUE H3 control stream")?;
@@ -357,13 +358,13 @@ async fn connect_h3_inner(
 
         let (server_h3_dgram_tx, server_h3_dgram_rx) = watch::channel(None);
         let uni_conn = conn.clone();
-        let uni_task = crate::runtime::spawn_owned(async move {
+        let uni_task = honk_transport::tasks::spawn_owned(async move {
             loop {
                 let Ok(mut uni) = uni_conn.accept_uni().await else {
                     break;
                 };
                 let tx = server_h3_dgram_tx.clone();
-                let _ = crate::runtime::spawn_owned(async move {
+                let _ = honk_transport::tasks::spawn_owned(async move {
                     let Ok(stream_type) = read_varint_stream(&mut uni).await else {
                         return;
                     };
@@ -379,7 +380,7 @@ async fn connect_h3_inner(
                         };
                         if frame_type == H3_FRAME_SETTINGS && len <= MAX_FIELD_SECTION {
                             let mut payload = vec![0u8; len as usize];
-                            if crate::quic::recv_read_exact(&mut uni, &mut payload)
+                            if honk_transport::quic::recv_read_exact(&mut uni, &mut payload)
                                 .await
                                 .is_err()
                             {
@@ -469,7 +470,7 @@ async fn connect_h3_inner(
         let close_conn = conn.clone();
         let close_ep = endpoint.clone();
 
-        let driver_handle = crate::runtime::spawn_owned(async move {
+        let driver_handle = honk_transport::tasks::spawn_owned(async move {
             let _preface = (control, qpack_enc, qpack_dec);
             let _uni_guard = AbortOnDrop(uni_task);
             let _ep = endpoint;
@@ -609,24 +610,25 @@ async fn dial_tcp_with_alpn(
     alpn: &str,
     connect_timeout: Duration,
 ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, Option<Vec<u8>>)> {
+    let addrs = resolve_remote_addrs(node).await?;
+    let dialer = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
+    let tcp = honk_transport::address_race::race_resolved_addrs(&addrs, |addr| {
+        let dialer = dialer.clone();
+        async move { dialer.connect_proxy_addr(addr).await }
+    })
+    .await
+    .ok_or_else(|| anyhow::anyhow!("MASQUE resolved no addresses"))??;
+
     if let Some(mat) = warp {
         let (cert_pem, key_pem) = mat.current_client_cert_and_key()?;
-        let connector = crate::tls::build_mtls_ssl_connector(
+        let connector = honk_transport::tls::build_mtls_ssl_connector(
             &[alpn.as_bytes()],
             &cert_pem,
             &key_pem,
             mat.pin_spki_sha256(),
             config.tls.skip_cert_verify,
         )?;
-        let addrs = resolve_remote_addrs(node).await?;
         let server_name = effective_server_name(node, config);
-        let dialer = crate::dialer::OutboundDialer::from_node(node, connect_timeout);
-        let tcp = crate::address_race::race_resolved_addrs(&addrs, |addr| {
-            let dialer = dialer.clone();
-            async move { dialer.connect_proxy_addr(addr).await }
-        })
-        .await
-        .ok_or_else(|| anyhow::anyhow!("WARP MASQUE H2 resolved no addresses"))??;
         let mut ssl_cfg = connector.configure()?;
         if mat.pin_spki_sha256().is_some() || config.tls.skip_cert_verify {
             ssl_cfg.set_verify_hostname(false);
@@ -641,17 +643,28 @@ async fn dial_tcp_with_alpn(
         let negotiated = tls_stream
             .ssl()
             .selected_alpn_protocol()
-            .map(|p| p.to_vec());
+            .map(<[u8]>::to_vec);
         return Ok((Box::new(tls_stream), negotiated));
     }
+
     if !config.tls.enabled {
-        return maybe_tls_wrap_with_alpn(node, None, connect_timeout).await;
+        return Ok((Box::new(tcp), None));
     }
+
     let mut dial_node = node.clone();
     if let Some(tls) = dial_node.tls_mut() {
         tls.alpn = vec![alpn.to_owned()];
     }
-    maybe_tls_wrap_with_alpn(&dial_node, None, connect_timeout).await
+    let connector = honk_transport::tls::build_connector(&dial_node)?;
+    let server_name = dial_node.tls_server_name();
+    let tls_stream = tokio::time::timeout(connect_timeout, connector.connect(&server_name, tcp))
+        .await
+        .map_err(|_| anyhow::anyhow!("MASQUE TLS handshake timed out"))??;
+    let negotiated = tls_stream
+        .ssl()
+        .selected_alpn_protocol()
+        .map(<[u8]>::to_vec);
+    Ok((Box::new(tls_stream), negotiated))
 }
 
 async fn connect_h2(
@@ -684,7 +697,7 @@ async fn connect_h2_inner(
             .await
             .context("MASQUE HTTP/2 handshake timed out")??;
 
-    let conn_driver = crate::runtime::spawn_owned(async move {
+    let conn_driver = honk_transport::tasks::spawn_owned(async move {
         if let Err(err) = connection.await {
             debug!("MASQUE H2 connection closed: {err}");
         }
@@ -779,7 +792,7 @@ async fn connect_h2_inner(
     let driver_closed = Arc::clone(&closed);
     let owned_conn = AbortOnDrop(conn_guard.0.take());
 
-    let driver_handle = crate::runtime::spawn_owned(async move {
+    let driver_handle = honk_transport::tasks::spawn_owned(async move {
         let _conn = owned_conn;
         let _client = client;
         let mut decoder = CapsuleDecoder::with_context_id(include_ctx_id);
@@ -933,7 +946,7 @@ async fn connect_h1_inner(
     let closed = Arc::new(AtomicBool::new(false));
     let driver_closed = Arc::clone(&closed);
 
-    let driver_handle = crate::runtime::spawn_owned(async move {
+    let driver_handle = honk_transport::tasks::spawn_owned(async move {
         use tokio::io::AsyncReadExt;
         let mut decoder = CapsuleDecoder::with_context_id(include_ctx_id);
         let mut read_buf = vec![0u8; 16_384];

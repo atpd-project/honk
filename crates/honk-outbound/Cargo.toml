@@ -11,7 +11,9 @@ honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
 honk-transport.workspace = true
-honk-tailscale = { workspace = true, optional = true }
+honk-proto-tailscale.workspace = true
+honk-proto-wireguard = { workspace = true, optional = true }
+honk-proto-masque = { workspace = true, optional = true }
 tokio.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
@@ -75,7 +77,11 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-tailscale = ["dep:honk-tailscale"]
+tailscale = [
+    "honk-proto-tailscale/tailscale",
+    "dep:honk-proto-wireguard",
+    "dep:honk-proto-masque",
+]
 # VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
 # descriptor facts stay unconditional; normal feature-off builds have neither
 # handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.

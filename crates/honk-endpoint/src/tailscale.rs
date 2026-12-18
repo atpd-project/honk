@@ -12,8 +12,8 @@ use std::time::Duration;
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::EndpointType;
 use honk_config::tailscale::TailscaleConfig;
-use honk_outbound::proxy::ProxyStream;
 use honk_tailscale::engine::TailscaleHandle;
+use honk_transport::ProxyStream;
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 

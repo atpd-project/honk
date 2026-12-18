@@ -78,7 +78,7 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Close the shared QUIC connection after this long without open streams.
 const CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub(in crate::proxy) mod h3;
+pub(in crate::proxy) use honk_transport::h3_wire::h3;
 mod salamander;
 #[cfg(test)]
 mod tests;

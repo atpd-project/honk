@@ -10,8 +10,8 @@ use bytes::Bytes;
 use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointType, MasqueEndpointConfig};
 use honk_config::node::parse_wireguard_local_ip;
-use honk_outbound::proxy::ProxyStream;
-use honk_outbound::proxy::hysteria2::codec::{
+use honk_transport::ProxyStream;
+use honk_transport::h3_wire::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
     write_varint,
 };

@@ -1,0 +1,28 @@
+[package]
+name = "honk-proto-wireguard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-proto-tailscale = { workspace = true, features = ["tailscale"] }
+honk-tailscale.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+boring.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

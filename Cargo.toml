@@ -9,6 +9,7 @@ members = [
     "crates/honk-tun",
     "crates/honk-nfqueue",
     "crates/honk-transport",
+    "crates/protocol/*",
     "crates/honk-outbound",
     "crates/honk-group",
     "crates/honk-inbound",
@@ -58,6 +59,9 @@ honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }
 honk-outbound = { path = "crates/honk-outbound" }
 honk-platform = { path = "crates/honk-platform" }
+honk-proto-masque = { path = "crates/protocol/honk-proto-masque" }
+honk-proto-tailscale = { path = "crates/protocol/honk-proto-tailscale" }
+honk-proto-wireguard = { path = "crates/protocol/honk-proto-wireguard" }
 honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }
 honk-service = { path = "crates/honk-service" }

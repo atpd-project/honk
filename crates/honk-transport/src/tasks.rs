@@ -21,6 +21,23 @@ pub fn io_packet_rejection(error: &std::io::Error) -> Option<honk_adapter::Packe
 
 use futures_util::FutureExt as _;
 
+/// Aborts an owned Tokio background task handle when dropped.
+pub struct AbortOnDrop(pub Option<tokio::task::AbortHandle>);
+
+impl std::fmt::Debug for AbortOnDrop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AbortOnDrop").finish_non_exhaustive()
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SharedTask {
     abort: tokio::task::AbortHandle,

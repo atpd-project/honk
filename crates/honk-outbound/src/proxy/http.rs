@@ -1,6 +1,5 @@
 //! HTTP and HTTPS CONNECT outbound handler (HTTP/1.1 and HTTP/2).
 
-use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -40,21 +39,7 @@ impl HttpProxyHandler {
     }
 }
 
-pub(super) struct AbortOnDrop(pub(super) Option<tokio::task::AbortHandle>);
-
-impl fmt::Debug for AbortOnDrop {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AbortOnDrop").finish_non_exhaustive()
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
+pub(super) use honk_transport::tasks::AbortOnDrop;
 
 #[derive(Debug, Default)]
 pub(super) struct H2FlushState {

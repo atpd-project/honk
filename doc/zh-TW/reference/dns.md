@@ -57,6 +57,12 @@ JSON 設定頂層的 `dns` 物件設定 DNS：命名伺服器（`dns.servers[]`�
 | `cache.stale_reply_ttl` | 省略（`30` 秒） | serve-stale 正應答使用的 TTL；非零值替換每個非 OPT RR 的 TTL，寫 `0` 保留快取裡已按策略改寫的 wire TTL。見 [`cache.stale_reply_ttl`](#cachestale_reply_ttl)。 |
 | `cache.max_size` | 省略（`10000`） | 快取條目數上限，最大 100,000；它也決定分片位元組預算。見 [`cache.max_size`](#cachemax_size)。 |
 | `fixed_domain_ttl` | 省略（空物件） | 按網域覆寫正應答和 NODATA 的 TTL，寫作 `{domain: seconds}` 物件；寫 `0` 時所有回應碼的應答都不快取。見 [`fixed_domain_ttl`](#fixed_domain_ttl)。 |
+| `disable_cache` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取。 |
+| `disable_expire` | 省略（`false`） | `sing-box` 選項，停用 DNS 快取 TTL 過期。 |
+| `independent_cache` | 省略（`false`） | `sing-box` 選項，為每個上游伺服器維護獨立的 DNS 快取。 |
+| `cache_capacity` | 省略（`None`） | 可選的 `sing-box` DNS 快取容量（`u32`）。 |
+| `reverse_mapping` | 省略（`false`） | `sing-box` 選項，為已應答記錄儲存反向 IP→網域對應。 |
+| `timeout` | 省略（`None`） | 可選的 `sing-box` 預設 DNS 查詢逾時時間字串（如 `"5s"`）。 |
 
 所有 key 都是可選的。預設值欄寫「省略」，表示該 key 可以省略，括號裡是它的預設值。接受的 JSON 型別見[解析規則](#解析規則)。
 

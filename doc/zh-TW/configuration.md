@@ -7,13 +7,13 @@ honk-box 設定使用 JSON：同時接受標準 `honk` JSON 與原生 `sing-box`
 | 鍵 | 用途 | 參考 |
 | --- | --- | --- |
 | `log` | 日誌級別與輸出。 | [Global 參考](./reference/global.md) |
-| `inbounds` | 流量接管與代理伺服器入站；`ebpf` 入站承載介面、撥號模式、健康檢查與執行階段路徑設定。 | [Global 參考](./reference/global.md) |
+| `inbounds` | 流量接管與代理伺服器入站；`ebpf` 入站承載介面、撥號模式、NFQUEUE、mark 與 VPN 繞過設定。 | [Global 參考](./reference/global.md) |
 | `outbounds` | 代理節點、代理群組（selector/urltest/loadbalance/fallback/score）、`direct` 與 `block`。 | [節點參考](./reference/nodes.md)、[代理群組參考](./reference/groups.md) |
 | `providers` | 遠端訂閱 provider。 | [訂閱參考](./reference/subscription.md) |
 | `route` | 有序流量規則（`route.rules`）與預設出站（`route.final`）。 | [路由參考](./reference/routing.md) |
 | `dns` | DNS 伺服器（包括 `"type": "fakeip"`）、請求/回應規則與快取行為。 | [DNS 參考](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 參考](./reference/tailscale.md) |
-| `experimental` | 原生 API、Clash API 與持久化快取設定。 | [Experimental 參考](./reference/experimental.md) |
+| `experimental` | 執行階段調校（`runtime`）、原生 API、Clash API 與持久化快取設定。 | [Experimental 參考](./reference/experimental.md) |
 | CLI | 選擇設定、後端、目標檔案或本地命令。 | [CLI 參考](./reference/cli.md) |
 
 `direct` 和 `block` 是內置出站，可用在群組和路由規則裡，不要把它們重新宣告為代理節點。
@@ -24,7 +24,7 @@ honk-box 設定使用 JSON：同時接受標準 `honk` JSON 與原生 `sing-box`
 
 ## 執行階段資料目錄
 
-the ebpf inbound's `data_dir` 是執行階段狀態和相對執行階段資源的程式層級根目錄，預設 `/var/lib/honk`，必須是非空的絕對路徑。修改後要重新啟動。
+`experimental.runtime.data_dir` 是執行階段狀態和相對執行階段資源的程式層級根目錄，預設 `/var/lib/honk`，必須是非空的絕對路徑。修改後要重新啟動。
 
 啟動時，honk 會遞迴建立目錄，然後新建並刪除一個私有檔案，確認目錄能不能用。`data_dir` 不可用時，只有通過同一項檢查的工作目錄可以作為後備；`--store db` 和啟用的原生 API 密碼登入不允許這種後備。
 
@@ -54,9 +54,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
       "wan_interface": ["auto"],
       "lan_interface": ["eth0"],
       "dial_mode": "domain",
-      "auto_config_kernel_parameter": true,
-      "bootstrap_resolver": "1.1.1.1:53",
-      "data_dir": "/var/lib/honk"
+      "auto_config_kernel_parameter": true
     }
   ],
   "outbounds": [
@@ -68,9 +66,14 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
   "route": {
     "rules": [
       { "ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], "outbound": "direct", "must": true },
-      { "port": ["80", "443"], "outbound": "proxy" }
+      { "port": [80, 443], "outbound": "proxy" }
     ],
     "final": "direct"
+  },
+  "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk"
+    }
   }
 }
 ```
@@ -89,10 +92,7 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
       "wan_interface": ["auto"],
       "lan_interface": ["br-lan"],
       "dial_mode": "domain++",
-      "auto_config_kernel_parameter": true,
-      "data_dir": "/var/lib/honk",
-      "bootstrap_resolver": "1.1.1.1:53",
-      "store_subscribe": true
+      "auto_config_kernel_parameter": true
     }
   ],
   "providers": [
@@ -124,6 +124,10 @@ Geo 資源另外依一般檔案尋找：`$DAE_LOCATION_ASSET`、`<data_dir>`、`
     "final": "proxy_doh"
   },
   "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk",
+      "store_subscribe": true
+    },
     "clash_api": {
       "external_controller": "127.0.0.1:9090",
       "external_ui": "ui",
@@ -240,7 +244,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 - 共用預設值：`assets.subscription` 提供 `ua`、`interval` 和 `cache`；未單獨設定下載出口時使用 `assets.route`。
 - 請求身分：請求預設使用 `honk/<version>`，條目或 `assets.subscription` 設定的 `ua` 會蓋過它。快取 key 包含設定中的覆蓋值，因此不同的請求身分會使用不同的已存內容。
-- 持久化：`global.store_subscribe` 預設為 `true`。只有它和條目生效的 `cache` 都為 `true` 時，成功取得並解析的原始內容才會存入狀態資料庫。修改 `store_subscribe` 後要重新啟動。
+- 持久化：`experimental.runtime.store_subscribe` 預設為 `true`。只有它和條目生效的 `cache` 都為 `true` 時，成功取得並解析的原始內容才會存入狀態資料庫。修改 `store_subscribe` 後要重新啟動。
 - 啟動與 reload：啟動時先還原有效且非空的已存內容，再於背景重新整理。SIGHUP 沿用作用中的訂閱節點，不從儲存恢復。
 - 失敗處理：取得或解析失敗，或沒有可用節點時，作用中的節點和上一次有效的內容都會保留。訂閱節點只存在於執行階段。
 
@@ -258,7 +262,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 預設情況下，Selector 選擇和延遲樣本會儲存在 `<data_dir>/state/honk.db`。設定 `experimental.cache_file.enabled: true` 後，如果原生 API 沒啟用，還會儲存 Clash 模式和 GLOBAL 選擇；原生 API 啟用時這兩項只是臨時狀態，不會持久化。再設定 `store_dns: true`，符合條件的 DNS 回應也會持久化；設成 `false` 則這些狀態都不儲存。`path`、`cache_id` 和 `store_fakeip` 已不起作用；首次啟動時 honk 會匯入並刪除舊的 `cache.db`，見[升級說明](./reference/experimental.md#從-cachedb-升級)。
 
-`global.nfqueue_enable` 預設是 `true`，設成 `false` 會關閉有歧義的 LAN 轉送 UDP 的 NFQUEUE 暫存。修改這項設定要重新啟動。用 mock eBPF、建置裡沒有 `ebpf` feature，或固定佇列的前置檢查失敗時，honk 會記一條 warning，只在目前的行程關閉 NFQUEUE，不會改寫設定檔。真實執行個體取得鎖後，啟動會繫結佇列 `320`，並在發布 `inet honk_nfqueue` / `udp_decision` 之前回收殘留的自有 nftables table；honk 執行期間，防火牆管理器不能改這些保留物件。
+`inbounds[type="ebpf"].nfqueue_enable` 預設是 `true`，設成 `false` 會關閉有歧義的 LAN 轉送 UDP 的 NFQUEUE 暫存。修改這項設定要重新啟動。用 mock eBPF、建置裡沒有 `ebpf` feature，或固定佇列的前置檢查失敗時，honk 會記一條 warning，只在目前的行程關閉 NFQUEUE，不會改寫設定檔。真實執行個體取得鎖後，啟動會繫結佇列 `320`，並在發布 `inet honk_nfqueue` / `udp_decision` 之前回收殘留的自有 nftables table；honk 執行期間，防火牆管理器不能改這些保留物件。
 
 詳見 [Global 參考](./reference/global.md)、[Experimental 參考](./reference/experimental.md)與 [UDP NFQUEUE 設計](./design/nfqueue.md)。
 
@@ -301,7 +305,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 2. 確認每條路由規則和 `fallback`、DNS `fallback`、群組 `final`，以及 `->` 後面的代理目標，都依情境指向既有的群組、節點、`direct` 或 `block`。
 3. 對首次連線的網域規則使用 `dial_mode: domain`/`domain++`，或確保用戶端 DNS 經過 honk，填入網域路由 map。
 4. 修改群組或策略後，SIGHUP 會重建 `GroupManager`；仍有效的 Selector 選擇會遷移到新的執行階段 generation。
-5. 修改 `global.nfqueue_enable` 後要重新啟動；想啟用暫存，就先確認真實 eBPF 後端和啟動前置條件都滿足，並確認防火牆管理器不會改動 `inet honk_nfqueue` / `udp_decision`。
+5. 修改 `inbounds[type="ebpf"].nfqueue_enable` 後要重新啟動；想啟用暫存，就先確認真實 eBPF 後端和啟動前置條件都滿足，並確認防火牆管理器不會改動 `inet honk_nfqueue` / `udp_decision`。
 6. 增改設定 fixture 時，執行 `cargo test -p honk-config`，讓解析器範例保持有效。
 
 ## 相關文件

@@ -39,32 +39,34 @@
 | `clash_api` | Clash 兼容 HTTP API 与外部面板。 |
 | `cache_file` | 把运行时选择、模式、延迟样本和可选的 DNS 状态存进状态数据库。 |
 | `native_api` | 需显式启用的观测、有界诊断、运行时与来源控制，并托管本地 UI 目录。 |
-| `udp_nfqueue` | 已弃用，改用 `global.nfqueue_enable`。见 [`udp_nfqueue`](#udp_nfqueue)。 |
+| `runtime` | 跨平台运行时调优（数据目录、健康检查、超时、预热、拨号预算、TLS 分片）。 |
 
 `native_api`、`clash_api` 和 `cache_file` 中仍有效的键都只在启动时生效：改配置后要重启，SIGHUP 会拒绝改动其中任一键的候选配置，当前 listener 和配置 generation 保持不变。`cache_file` 的旧版字段除外，见[旧版字段](#旧版字段)。
 
-### `udp_nfqueue`
+## `runtime`
 
-`experimental.udp_nfqueue` 已弃用，改用 eBPF 入站上的 `nfqueue_enable`（内部 `global.nfqueue_enable`）。JSON 加载器仍接受该对象，并输出迁移 warning。只有没设置全局键时，加载器才把这里的 `enabled` 值当作 `global.nfqueue_enable`。`enabled` 取布尔值，默认 `false`，所以空对象 `"udp_nfqueue": {}` 会关掉 NFQUEUE；想保留默认开启的全局设置，就把该对象删掉。
+跨平台运行时调优位于 `experimental.runtime`（`ExperimentalRuntimeConfig`）。当所有字段均为默认值时，序列化会省略该对象，以保持标准 `sing-box` JSON 不变。
 
-下例中全局键优先，NFQUEUE 保持关闭：
-
-```json
-{
-  "inbounds": [
-    {
-      "type": "ebpf",
-      "tag": "ebpf-in",
-      "nfqueue_enable": false
-    }
-  ],
-  "experimental": {
-    "udp_nfqueue": {
-      "enabled": true
-    }
-  }
-}
-```
+| 键 | 默认值 | 含义 |
+| --- | --- | --- |
+| `data_dir` | `"/var/lib/honk"`（Linux），`"/data/adb/honk"`（Android） | 生成的状态和相对运行时资源的根目录。 |
+| `store_subscribe` | `true` | 将获取到的订阅正文持久化到 `data_dir/state/honk.db`，用于启动恢复。 |
+| `fallback_resolver` | `"8.8.8.8:53"` | 回退 DNS 解析器地址（`ip:port`）。 |
+| `tcp_check_url` | `["https://www.gstatic.com/generate_204"]` | TCP/HTTP 健康检查使用的 URL。 |
+| `tcp_check_http_method` | `"HEAD"` | TCP/HTTP 健康检查使用的 HTTP 方法。 |
+| `udp_check_dns` | 省略（默认为 `["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"]`） | UDP 健康检查与路由 UDP 恢复的显式 DNS 目标。 |
+| `check_interval_secs` | `30` | 健康检查间隔（秒，必须为正数）。 |
+| `check_tolerance_ms` | `50` | URLTest 切换成员前的延迟改善阈值（毫秒）。 |
+| `connect_timeout_ms` | `3000` | TCP 连接和协议握手超时（毫秒）。 |
+| `dns_resolve_timeout_ms` | `2000` | 控制面 DNS 解析超时（毫秒）。 |
+| `relay_idle_timeout_secs` | `300` | 转发空闲超时（秒，`0` 表示禁用）。 |
+| `preconnect_node_count` | `auto`（`min(nodes, 8)`） | 启动时裸 TCP 预热节点数（`0` 表示禁用）。 |
+| `udp_warm_node_count` | `0` | 每个组的 UDP 预热候选节点数（`0` 表示禁用）。 |
+| `max_concurrent_dials` | `64` | 进程级物理代理连接和协议握手并发上限。 |
+| `shutdown_wait_connections` | `false` | 普通关闭时给已接受的连接最多五秒完成处理。 |
+| `tls_fragment` | `false` | 启用全局 TLS ClientHello 分片默认值。 |
+| `tls_fragment_length` | `""` | 全局 TLS ClientHello 分片长度范围（如 `"50-100"`）。 |
+| `tls_fragment_interval` | `""` | 全局 TLS ClientHello 分片间隔范围（如 `"10ms-20ms"`）。 |
 
 ## `native_api`
 
@@ -222,7 +224,7 @@ Host 和 Origin 的检查独立于认证：
 
 ### UI 目录查找
 
-相对的 `ui` 路径沿用现有的依赖搜索顺序：先在 `global.data_dir` 下找已存在的路径，再找 `/var/share/honk` 下，最后找工作目录。三处都没有时，路径定位到 `global.data_dir`，启动时报错。目录本身和它的符号链接目标都由可信管理员负责。参见[原生 API 契约](./api.md#原生-api)。
+相对的 `ui` 路径沿用现有的依赖搜索顺序：先在 `experimental.runtime.data_dir` 下找已存在的路径，再找 `/var/share/honk` 下，最后找工作目录。三处都没有时，路径定位到 `experimental.runtime.data_dir`，启动时报错。目录本身和它的符号链接目标都由可信管理员负责。参见[原生 API 契约](./api.md#原生-api)。
 
 ### 内嵌 UI
 
@@ -230,7 +232,7 @@ Host 和 Origin 的检查独立于认证：
 
 ### Geodata 来源
 
-配置文件里的 geodata 来源由管理员决定，修改要重启，源写入无法改变它。启用状态数据库时，下载还可以用已认证的 URL 覆盖，或改用内置来源。honk 会拒绝 userinfo、fragment、redirect 和 content encoding。直连的域名来源需要配置 `global.bootstrap_resolver`，不会回退到系统 DNS。用 `assets.geodata.route` 或已存储的路由，可以让下载走路由规则，或改为经过某个代理组；路由承载不了请求时不会退回直连。每次更新都用当时适用的配置来源、已存储来源或内置来源。[主文件条目与 geodata 契约](./api.md#主文件条目与-geodata-管理)说明了网络期限、按已验证字节激活和部分耐久替换，不承诺回滚。
+配置文件里的 geodata 来源由管理员决定，修改要重启，源写入无法改变它。启用状态数据库时，下载还可以用已认证的 URL 覆盖，或改用内置来源。honk 会拒绝 userinfo、fragment、redirect 和 content encoding。直连的域名来源在配置了 `route.default_domain_resolver` 时通过它解析，不会回退到系统 DNS。用 `assets.geodata.route` 或已存储的路由，可以让下载走路由规则，或改为经过某个代理组；路由承载不了请求时不会退回直连。每次更新都用当时适用的配置来源、已存储来源或内置来源。[主文件条目与 geodata 契约](./api.md#主文件条目与-geodata-管理)说明了网络期限、按已验证字节激活和部分耐久替换，不承诺回滚。
 
 Geodata 的下载 URL 和出口由 [`assets.geodata`](./assets.md) 配置。加载器仍接受旧版 `native_api` 字段，每个字段产生一条 warning；哪个字段替代哪个，见 Assets 参考中的表格。
 
@@ -317,7 +319,7 @@ API 认证 token；空值关闭认证。短于 8 字节的值不会在原生 API
 
 ### `clash_api.external_ui`
 
-`external_ui` 写绝对路径就按原值使用。写相对路径时，honk 依次在 `global.data_dir` 下、`/var/share/honk` 下和当前工作目录里找第一个已存在的路径，文件或目录都算；先找到的是文件也直接使用。三处都没有时，honk 在 `global.data_dir` 下创建目标目录。
+`external_ui` 写绝对路径就按原值使用。写相对路径时，honk 依次在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下和当前工作目录里找第一个已存在的路径，文件或目录都算；先找到的是文件也直接使用。三处都没有时，honk 在 `experimental.runtime.data_dir` 下创建目标目录。
 
 面板的下载 URL 和出口见 [`assets.ui`](./assets.md)。目标目录不存在或为空时，honk 在后台下载 dashboard ZIP。`assets.ui.url` 非空会替换内置的 zashboard URL；`HONK_UI_DOWNLOAD_URL` 比两者优先级都高。
 
@@ -437,7 +439,7 @@ API 认证 token；空值关闭认证。短于 8 字节的值不会在原生 API
 
 ### 从 `cache.db` 升级
 
-有状态数据库，且 `enabled` 不是 `false` 时，首次启动会导入 `path` 指向的旧 `cache.db`。绝对路径按原样使用；相对路径依次在 `global.data_dir` 下、`/var/share/honk` 下，以及原配置目录的相对位置找已存在的文件。
+有状态数据库，且 `enabled` 不是 `false` 时，首次启动会导入 `path` 指向的旧 `cache.db`。绝对路径按原样使用；相对路径依次在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下，以及原配置目录的相对位置找已存在的文件。
 
 honk 只读本实例 `cache_id` 前缀下的 key，复制配置里 Selector 组在各网络上的选择，以及已配置节点 24 小时内的延迟样本。Clash 模式和 Clash GLOBAL 选择只在同时满足三个条件时复制：`enabled: true`、原生 API 未启用、`clash-api` 构建里设置了 `external_controller`。状态数据库里已有的行优先。旧版本按名称保存的 Selector 选择、DNS 应答和 FakeIP 记录不导入，所以已持久化的 DNS 应答需要重新查询。
 

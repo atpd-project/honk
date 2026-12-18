@@ -15,8 +15,8 @@ use honk_outbound::proxy::hysteria2::codec::{
     h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields, read_varint_stream,
     write_varint,
 };
-use honk_outbound::quic::boring::BoringQuicServerConfig;
-use honk_outbound::quic::congestion_factory;
+use honk_transport::quic::boring::BoringQuicServerConfig;
+use honk_transport::quic::congestion_factory;
 use parking_lot::Mutex;
 use quinn::{Endpoint as QuicEndpoint, ServerConfig, TransportConfig};
 use tokio::task::JoinHandle;

@@ -130,8 +130,8 @@ pub type SpliceGuard = Box<dyn std::any::Any + Send>;
 ///
 /// Independently retained I/O handles or driver tasks must retain their own owner.
 pub struct RuntimeOwnedIo<S, T> {
-    inner: S,
-    _owner: T,
+    pub inner: S,
+    pub _owner: T,
 }
 
 impl<S, T> RuntimeOwnedIo<S, T> {
@@ -390,7 +390,7 @@ where
 /// bypass-marked socket) as a [`PacketTransport`].
 #[derive(Debug)]
 pub struct UdpSocketTransport {
-    socket: Arc<UdpSocket>,
+    pub socket: Arc<UdpSocket>,
     relay_addr: SocketAddr,
 }
 

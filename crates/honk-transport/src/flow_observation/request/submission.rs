@@ -15,7 +15,7 @@ use super::{RequestDelivery, RequestWrite};
 /// One chain attempt owns one physical entry stream. A relay may gracefully close its
 /// lower writer before Quinn reports submission, so the attempt, not that writer, owns this.
 #[derive(Default)]
-pub(crate) struct QuicSubmissions {
+pub struct QuicSubmissions {
     cancelled: Mutex<bool>,
     pending: Mutex<Pending>,
 }
@@ -98,7 +98,7 @@ impl QuicSubmissions {
         self.pending.lock().reap_ready();
     }
 
-    pub(crate) fn track(self: &Arc<Self>, receipt: SendReceipt, request: RequestWrite) {
+    pub fn track(self: &Arc<Self>, receipt: SendReceipt, request: RequestWrite) {
         let mut pending = self.pending.lock();
         if *self.cancelled.lock() {
             return;

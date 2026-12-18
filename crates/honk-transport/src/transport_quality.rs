@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-pub(crate) mod tcp;
+pub mod tcp;
 
 #[cfg(feature = "rprx")]
 pub use tcp::RawObserver;
@@ -40,7 +40,7 @@ impl TransportQuality {
         self.enabled.store(true, Ordering::Relaxed);
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
 
@@ -55,11 +55,11 @@ impl TransportQuality {
         CURRENT_QUALITY.scope(self, future)
     }
 
-    pub(crate) fn current() -> Option<Arc<Self>> {
+    pub fn current() -> Option<Arc<Self>> {
         CURRENT_QUALITY.try_with(Arc::clone).ok()
     }
 
-    pub(crate) fn report(&self, ipv6: bool, reason: PressureReason, now: Instant) {
+    pub fn report(&self, ipv6: bool, reason: PressureReason, now: Instant) {
         if !self.is_enabled() {
             return;
         }
@@ -78,7 +78,7 @@ impl TransportQuality {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CarrierSample {
+pub struct CarrierSample {
     pub at: Instant,
     pub rtt: Option<Duration>,
     pub acknowledged: Option<u64>,
@@ -126,7 +126,7 @@ impl Episode {
 }
 
 #[derive(Debug)]
-pub(crate) struct CarrierSampler {
+pub struct CarrierSampler {
     quality: Arc<TransportQuality>,
     ipv6: bool,
     previous: Option<CarrierSample>,
@@ -137,7 +137,7 @@ pub(crate) struct CarrierSampler {
 }
 
 impl CarrierSampler {
-    pub(crate) fn new(quality: Arc<TransportQuality>, ipv6: bool) -> Self {
+    pub fn new(quality: Arc<TransportQuality>, ipv6: bool) -> Self {
         Self {
             quality,
             ipv6,
@@ -150,11 +150,11 @@ impl CarrierSampler {
     }
 
     #[inline]
-    pub(crate) fn has_baseline_sample(&self) -> bool {
+    pub fn has_baseline_sample(&self) -> bool {
         self.previous.is_some()
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.previous = None;
         self.baseline = Duration::ZERO;
         self.trained = 0;
@@ -162,7 +162,7 @@ impl CarrierSampler {
         self.loss = Episode::default();
     }
 
-    pub(crate) fn observe(&mut self, sample: CarrierSample) {
+    pub fn observe(&mut self, sample: CarrierSample) {
         if !self.quality.is_enabled() {
             self.reset();
             return;

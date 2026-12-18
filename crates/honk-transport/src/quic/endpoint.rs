@@ -44,8 +44,8 @@ pub fn client_endpoint(ipv6: bool) -> io::Result<Endpoint> {
 pub fn client_endpoint_with_owner_and_tasks<T>(
     ipv6: bool,
     owner: T,
-    tasks: &Arc<crate::runtime::TaskOwner>,
-    parent: Option<&Arc<crate::runtime::TaskOwner>>,
+    tasks: &Arc<crate::tasks::TaskOwner>,
+    parent: Option<&Arc<crate::tasks::TaskOwner>>,
 ) -> io::Result<Endpoint>
 where
     T: Send + Sync + 'static,
@@ -54,16 +54,16 @@ where
     client_endpoint_with_mtu_and_owner(ipv6, 1252, owner, Some(runtime))
 }
 
-pub(crate) fn clamp_quic_payload_size(mtu: u16) -> u16 {
+pub fn clamp_quic_payload_size(mtu: u16) -> u16 {
     mtu.clamp(1200, 65527)
 }
 
-pub(super) fn default_gso_enabled(_max_udp_payload_size: u16) -> bool {
+pub fn default_gso_enabled(_max_udp_payload_size: u16) -> bool {
     true
 }
-pub(crate) const MAX_QUIC_GSO_SEGMENTS: usize = 16;
+pub const MAX_QUIC_GSO_SEGMENTS: usize = 16;
 
-pub(crate) fn quic_gso_enabled(mtu: u16) -> bool {
+pub fn quic_gso_enabled(mtu: u16) -> bool {
     static GSO_OVERRIDE: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
         std::env::var("HONK_QUIC_GSO")
             .ok()
@@ -72,7 +72,7 @@ pub(crate) fn quic_gso_enabled(mtu: u16) -> bool {
     (*GSO_OVERRIDE).unwrap_or_else(|| default_gso_enabled(clamp_quic_payload_size(mtu)))
 }
 
-pub(crate) fn gso_transmit_segments(enabled: bool, kernel_max: usize) -> usize {
+pub fn gso_transmit_segments(enabled: bool, kernel_max: usize) -> usize {
     if enabled {
         kernel_max.min(MAX_QUIC_GSO_SEGMENTS)
     } else {
@@ -91,7 +91,7 @@ pub fn client_endpoint_with_mtu(ipv6: bool, max_udp_payload_size: u16) -> io::Re
 
 /// [`client_endpoint_with_mtu`] scoped to a known peer: loopback peers bind a
 /// loopback local socket so `SO_BINDTODEVICE` on the WAN interface is skipped.
-pub(crate) fn client_endpoint_for_peer(
+pub fn client_endpoint_for_peer(
     peer: SocketAddr,
     max_udp_payload_size: u16,
 ) -> io::Result<Endpoint> {
@@ -108,7 +108,7 @@ pub(crate) fn client_endpoint_for_peer(
 }
 
 /// [`client_endpoint_with_mtu`] binding its UDP socket via `dialer`.
-pub(crate) fn client_endpoint_with_dialer(
+pub fn client_endpoint_with_dialer(
     ipv6: bool,
     max_udp_payload_size: u16,
     dialer: &crate::dialer::OutboundDialer,
@@ -166,7 +166,7 @@ where
 /// per-connection lock and wakeups bouncing across worker threads cost 40-60%
 /// of 4-stream throughput there.
 #[cfg(windows)]
-pub(crate) fn quic_thread() -> &'static tokio::runtime::Handle {
+pub fn quic_thread() -> &'static tokio::runtime::Handle {
     static HANDLE: std::sync::LazyLock<tokio::runtime::Handle> = std::sync::LazyLock::new(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -185,7 +185,7 @@ pub(crate) fn quic_thread() -> &'static tokio::runtime::Handle {
 /// Builds an endpoint on [`quic_thread`]: `build` creates its socket there and
 /// gets a runtime that keeps quinn's later tasks and timers there too.
 #[cfg(windows)]
-pub(crate) fn on_quic_thread(
+pub fn on_quic_thread(
     build: impl FnOnce(Arc<dyn quinn::Runtime>) -> io::Result<Endpoint>,
 ) -> io::Result<Endpoint> {
     let _enter = quic_thread().enter();
@@ -196,7 +196,7 @@ pub(crate) fn on_quic_thread(
 
 /// [`client_endpoint_with_mtu`] driven by `runtime`.
 #[cfg(windows)]
-pub(crate) fn client_endpoint_with_runtime(
+pub fn client_endpoint_with_runtime(
     ipv6: bool,
     max_udp_payload_size: u16,
     runtime: Arc<dyn quinn::Runtime>,
@@ -235,16 +235,16 @@ impl quinn::Runtime for QuicThreadRuntime {
 }
 
 #[derive(Debug)]
-pub(super) struct OwnedTaskRuntime {
+pub struct OwnedTaskRuntime {
     inner: Arc<dyn quinn::Runtime>,
-    tasks: std::sync::Weak<crate::runtime::TaskOwner>,
-    parent: Option<std::sync::Weak<crate::runtime::TaskOwner>>,
+    tasks: std::sync::Weak<crate::tasks::TaskOwner>,
+    parent: Option<std::sync::Weak<crate::tasks::TaskOwner>>,
 }
 
 impl OwnedTaskRuntime {
-    pub(super) fn new(
-        tasks: &Arc<crate::runtime::TaskOwner>,
-        parent: Option<&Arc<crate::runtime::TaskOwner>>,
+    pub fn new(
+        tasks: &Arc<crate::tasks::TaskOwner>,
+        parent: Option<&Arc<crate::tasks::TaskOwner>>,
     ) -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             inner: quinn::default_runtime()
@@ -265,7 +265,7 @@ impl quinn::Runtime for OwnedTaskRuntime {
             return;
         };
         let (start, started) = tokio::sync::oneshot::channel();
-        let Ok(task) = crate::runtime::spawn_joinable(Some(&tasks), async move {
+        let Ok(task) = crate::tasks::spawn_joinable(Some(&tasks), async move {
             if started.await.is_ok() {
                 future.await;
             }
@@ -297,7 +297,7 @@ impl quinn::Runtime for OwnedTaskRuntime {
 
 /// EndpointConfig advertising `max_udp_payload_size` (see `client_endpoint`
 /// for why 1252 is the safe default on PMTU-black-holed last miles).
-pub(crate) fn endpoint_config_with_mtu(mtu: u16) -> io::Result<EndpointConfig> {
+pub fn endpoint_config_with_mtu(mtu: u16) -> io::Result<EndpointConfig> {
     let mut config = EndpointConfig::default();
     config
         .max_udp_payload_size(clamp_quic_payload_size(mtu))

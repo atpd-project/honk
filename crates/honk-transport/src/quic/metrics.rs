@@ -287,27 +287,27 @@ pub fn record_quic_path_stall() {
         .fetch_add(1, Ordering::Relaxed);
 }
 
-pub(super) fn record_transport_tx_would_block() {
+pub fn record_transport_tx_would_block() {
     quic_metrics()
         .totals
         .transport_tx_would_block
         .fetch_add(1, Ordering::Relaxed);
 }
 
-pub(super) fn record_transport_rx_drop() {
+pub fn record_transport_rx_drop() {
     quic_metrics()
         .totals
         .transport_rx_drops
         .fetch_add(1, Ordering::Relaxed);
 }
-pub(super) fn record_transport_tx_drop() {
+pub fn record_transport_tx_drop() {
     quic_metrics()
         .totals
         .transport_tx_drops
         .fetch_add(1, Ordering::Relaxed);
 }
 
-pub(crate) fn record_quic_session_rx_drop() {
+pub fn record_quic_session_rx_drop() {
     quic_metrics()
         .totals
         .session_rx_drops
@@ -337,7 +337,7 @@ pub fn monitor_quic_connection(conn: &Connection) -> QuicConnectionMonitor {
     tracker.lock().sample(conn.stats());
     let task_conn = conn.clone();
     let task_tracker = Arc::clone(&tracker);
-    let task = crate::runtime::spawn_owned(async move {
+    let task = crate::tasks::spawn_owned(async move {
         let mut ticker = tokio::time::interval_at(
             tokio::time::Instant::now() + QUIC_SAMPLE_INTERVAL,
             QUIC_SAMPLE_INTERVAL,
@@ -410,7 +410,7 @@ impl QuicCarrierPressure {
     }
 }
 
-pub(super) struct QuicClientConnectionMonitor {
+pub struct QuicClientConnectionMonitor {
     conn: Connection,
     metrics_enabled: Arc<AtomicBool>,
     tracker: Arc<SyncMutex<QuicMetricTracker>>,
@@ -419,7 +419,7 @@ pub(super) struct QuicClientConnectionMonitor {
 }
 
 impl QuicClientConnectionMonitor {
-    pub(super) fn enable_metrics(&self, quality: Arc<TransportQuality>) {
+    pub fn enable_metrics(&self, quality: Arc<TransportQuality>) {
         self.metrics_enabled.store(true, Ordering::Release);
         let at = Instant::now();
         let stats = {
@@ -450,7 +450,7 @@ impl Drop for QuicClientConnectionMonitor {
     }
 }
 
-pub(super) fn spawn_quic_client_connection_monitor<C: Send + Sync + 'static>(
+pub fn spawn_quic_client_connection_monitor<C: Send + Sync + 'static>(
     conn: Connection,
     profiles: Arc<AdaptiveFlowProfiles>,
     ipv6: bool,
@@ -482,7 +482,7 @@ pub(super) fn spawn_quic_client_connection_monitor<C: Send + Sync + 'static>(
     let task_tracker = Arc::clone(&tracker);
     let task_enabled = Arc::clone(&enabled);
     let task_pressure = Arc::clone(&pressure);
-    let task = crate::runtime::spawn_owned(async move {
+    let task = crate::tasks::spawn_owned(async move {
         let mut ticker = tokio::time::interval_at(
             tokio::time::Instant::now() + QUIC_SAMPLE_INTERVAL,
             QUIC_SAMPLE_INTERVAL,

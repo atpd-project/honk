@@ -14,6 +14,7 @@ server-inbounds = []
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-outbound.workspace = true
+honk-transport.workspace = true
 honk-tun.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true

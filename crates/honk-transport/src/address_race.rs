@@ -81,7 +81,7 @@ where
 {
     (
         original_index,
-        crate::runtime::admit_physical_dial(future).await,
+        crate::admission::admit_physical_dial(future).await,
     )
 }
 

@@ -233,7 +233,7 @@ fn update_stream_receive_window(
     }
 }
 
-pub(super) fn apply_flow_control_profile(
+pub fn apply_flow_control_profile(
     conn: &Connection,
     stats: &quinn::ConnectionStats,
     profile: &AdaptiveFlowProfile,

@@ -254,7 +254,7 @@ pub async fn spawn(
     transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
-    transport.congestion_controller_factory(honk_outbound::quic::congestion_factory(
+    transport.congestion_controller_factory(honk_transport::quic::congestion_factory(
         cfg.congestion_control.as_deref(),
     ));
 

@@ -55,12 +55,12 @@ pub struct RealityConfig {
     pub cipher_suites: Vec<u16>,
     /// Per-node TLS fragmentation policy merged with globals at handshake time.
     #[doc(hidden)]
-    pub(crate) fragment: crate::tls::fragment::NodeFragmentPolicy,
+    pub fragment: crate::tls::fragment::NodeFragmentPolicy,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("REALITY server presented a real certificate (potential MITM or redirection)")]
-pub(crate) struct RealityMaskCertificate;
+pub struct RealityMaskCertificate;
 
 /// REALITY parameters from a node, or `None` when the node is not REALITY.
 ///
@@ -142,12 +142,27 @@ where
     reality_connect_with_key_shares(stream, config, chrome, true, None).await
 }
 
-pub(crate) async fn reality_connect_with_key_shares<S>(
+pub async fn reality_connect_with_key_shares<S>(
     stream: S,
     config: &RealityConfig,
     chrome: bool,
     hybrid: bool,
     alpn: Option<&[u8]>,
+) -> anyhow::Result<TlsStream<S>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    reality_connect_with_key_shares_and_retainer(stream, config, chrome, hybrid, alpn, |_| None)
+        .await
+}
+
+pub async fn reality_connect_with_key_shares_and_retainer<S>(
+    stream: S,
+    config: &RealityConfig,
+    chrome: bool,
+    hybrid: bool,
+    alpn: Option<&[u8]>,
+    retain_error: fn(&std::io::Error) -> Option<std::io::Error>,
 ) -> anyhow::Result<TlsStream<S>>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -172,10 +187,7 @@ where
         .await
         .map_err(|e| {
             let context = format!("REALITY handshake with {} failed", config.server_name);
-            match e
-                .as_io_error()
-                .and_then(crate::proxy::retain_typed_io_error)
-            {
+            match e.as_io_error().and_then(retain_error) {
                 Some(cause) => anyhow::Error::new(cause).context(context),
                 None => anyhow::anyhow!("{context}: {e}"),
             }
@@ -916,6 +928,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod wire_tests;

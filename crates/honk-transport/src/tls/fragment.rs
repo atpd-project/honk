@@ -40,14 +40,14 @@ static GLOBAL_FRAGMENT_ENABLED: AtomicBool = AtomicBool::new(false);
 static GLOBAL_FRAGMENT_PARAMS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct NodeFragmentPolicy {
+pub struct NodeFragmentPolicy {
     pub fragment: bool,
     pub fallback_delay_ms: Option<u64>,
     pub record_fragment: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct FragmentPolicy {
+pub struct FragmentPolicy {
     pub packet_fragment: bool,
     pub record_fragment: bool,
     pub length_range: Option<(usize, usize)>,
@@ -55,13 +55,13 @@ pub(crate) struct FragmentPolicy {
 }
 
 impl FragmentPolicy {
-    pub(crate) fn is_active(self) -> bool {
+    pub fn is_active(self) -> bool {
         self.packet_fragment || self.record_fragment
     }
 }
 
 impl NodeFragmentPolicy {
-    pub(crate) fn merge(self, global: FragmentPolicy) -> FragmentPolicy {
+    pub fn merge(self, global: FragmentPolicy) -> FragmentPolicy {
         let packet_fragment = self.fragment || (!self.record_fragment && global.packet_fragment);
         let record_fragment = self.record_fragment || global.record_fragment;
         let interval_ms = match self.fallback_delay_ms {
@@ -80,7 +80,7 @@ impl NodeFragmentPolicy {
         }
     }
 
-    pub(crate) fn from_tls_options(tls: &honk_config::node::TlsOptions) -> Self {
+    pub fn from_tls_options(tls: &honk_config::node::TlsOptions) -> Self {
         let fallback_delay_ms = tls.fragment_fallback_delay.as_deref().and_then(|raw| {
             honk_config::node::parse_tls_fragment_fallback_delay_ms(raw)
                 .ok()
@@ -135,7 +135,7 @@ pub fn set_tls_fragment(enabled: bool, length: &str, interval: &str) {
     );
 }
 
-pub(crate) fn global_fragment_policy() -> FragmentPolicy {
+pub fn global_fragment_policy() -> FragmentPolicy {
     let enabled = GLOBAL_FRAGMENT_ENABLED.load(Ordering::Acquire);
     let (length_range, interval_ms) = unpack_params(GLOBAL_FRAGMENT_PARAMS.load(Ordering::Acquire));
     FragmentPolicy {
@@ -147,14 +147,14 @@ pub(crate) fn global_fragment_policy() -> FragmentPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServerNameSpan {
+pub struct ServerNameSpan {
     pub index: usize,
     pub len: usize,
     pub server_name: String,
 }
 
 /// Locate the SNI host_name span inside a TLS ClientHello record (`content_type == 22`, `handshake == 1`).
-pub(crate) fn index_tls_server_name(payload: &[u8]) -> Option<ServerNameSpan> {
+pub fn index_tls_server_name(payload: &[u8]) -> Option<ServerNameSpan> {
     if payload.len() < RECORD_HEADER_LEN || payload[0] != CONTENT_HANDSHAKE {
         return None;
     }
@@ -246,7 +246,7 @@ fn index_sni_from_extensions(mut exs: &[u8]) -> Option<ServerNameSpan> {
     None
 }
 
-pub(crate) fn is_dummy_ccs(payload: &[u8]) -> bool {
+pub fn is_dummy_ccs(payload: &[u8]) -> bool {
     if payload.len() < DUMMY_CCS_RECORD_LEN || payload[0] != CONTENT_CHANGE_CIPHER_SPEC {
         return false;
     }
@@ -371,7 +371,7 @@ fn build_client_hello_chunks(
     chunks
 }
 
-pub(crate) struct FragmentWriter {
+pub struct FragmentWriter {
     policy: FragmentPolicy,
     first_hello_written: bool,
     dummy_ccs_written: bool,
@@ -393,7 +393,7 @@ impl std::fmt::Debug for FragmentWriter {
 }
 
 impl FragmentWriter {
-    pub(crate) fn new(policy: FragmentPolicy) -> Self {
+    pub fn new(policy: FragmentPolicy) -> Self {
         Self {
             policy,
             first_hello_written: false,
@@ -419,7 +419,7 @@ impl FragmentWriter {
         }
     }
 
-    pub(crate) fn drain_queue<S: AsyncWrite + Unpin>(
+    pub fn drain_queue<S: AsyncWrite + Unpin>(
         &mut self,
         cx: &mut Context<'_>,
         inner: &mut S,
@@ -471,7 +471,7 @@ impl FragmentWriter {
         Poll::Ready(Ok(()))
     }
 
-    pub(crate) fn poll_write<S: AsyncWrite + Unpin>(
+    pub fn poll_write<S: AsyncWrite + Unpin>(
         &mut self,
         cx: &mut Context<'_>,
         inner: &mut S,
@@ -532,7 +532,7 @@ pub struct FragmentStream<S> {
 }
 
 impl<S> FragmentStream<S> {
-    pub(crate) fn new(inner: S, policy: FragmentPolicy) -> Self {
+    pub fn new(inner: S, policy: FragmentPolicy) -> Self {
         Self {
             inner,
             writer: FragmentWriter::new(policy),

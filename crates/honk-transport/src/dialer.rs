@@ -74,7 +74,7 @@ impl OutboundDialer {
     }
 
     #[cfg(test)]
-    pub(crate) fn socket_options(&self) -> &SocketDialOptions {
+    pub fn socket_options(&self) -> &SocketDialOptions {
         &self.socket
     }
 
@@ -88,12 +88,12 @@ impl OutboundDialer {
     }
 
     /// Dial a proxy server TCP socket with `ProxyConnectFailure` provenance wrapping.
-    pub(crate) async fn connect_proxy_tcp(&self, addr: &str) -> io::Result<TcpStream> {
+    pub async fn connect_proxy_tcp(&self, addr: &str) -> io::Result<TcpStream> {
         connect_with_options(addr, &self.socket, self.connect_timeout, true).await
     }
 
     /// Dial an already-resolved proxy server socket with `ProxyConnectFailure` provenance.
-    pub(crate) async fn connect_proxy_addr(&self, addr: SocketAddr) -> io::Result<TcpStream> {
+    pub async fn connect_proxy_addr(&self, addr: SocketAddr) -> io::Result<TcpStream> {
         connect_addr_with_options(addr, &self.socket, self.connect_timeout, true).await
     }
 

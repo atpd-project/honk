@@ -10,13 +10,13 @@ use super::{CarrierSample, CarrierSampler, TransportQuality};
 
 /// Lives with the physical I/O owner, never with a logical mux stream.
 #[derive(Debug, Default)]
-pub(crate) struct TcpPressure {
+pub struct TcpPressure {
     sampler: Option<CarrierSampler>,
     last_sample: Option<Instant>,
 }
 
 impl TcpPressure {
-    pub(crate) fn new(socket: &TcpStream) -> Self {
+    pub fn new(socket: &TcpStream) -> Self {
         let sampler = TransportQuality::current().and_then(|quality| {
             let peer = socket.peer_addr().ok()?;
             Some(CarrierSampler::new(
@@ -31,7 +31,7 @@ impl TcpPressure {
     }
 
     #[inline]
-    pub(crate) fn observe(&mut self, socket: &TcpStream) {
+    pub fn observe(&mut self, socket: &TcpStream) {
         let Some(sampler) = self.sampler.as_mut() else {
             return;
         };
@@ -57,7 +57,7 @@ impl TcpPressure {
 impl TcpPressure {
     /// The socket sample the carrier sampler holds as its baseline; `None`
     /// without a sampler or before the first sample.
-    pub(crate) fn delivered_sample(&self) -> Option<CarrierSample> {
+    pub fn delivered_sample(&self) -> Option<CarrierSample> {
         self.sampler.as_ref()?.previous
     }
 }
@@ -65,7 +65,7 @@ impl TcpPressure {
 /// The observer is dormant through TLS/REALITY authentication and has no I/O
 /// authority: it neither owns another descriptor nor changes a poll result.
 #[derive(Debug)]
-pub(crate) struct ObservedTcp {
+pub struct ObservedTcp {
     inner: TcpStream,
     pressure: TcpPressure,
     active: bool,
@@ -91,7 +91,7 @@ impl std::os::fd::AsRawFd for ObservedTcp {
     }
 }
 
-pub(crate) const STAGE_RESERVE: usize = 128 * 1024 + 8192;
+pub const STAGE_RESERVE: usize = 128 * 1024 + 8192;
 
 /// Matches the `Record13` receive buffer: BoringSSL reads each TLS record as
 /// an exact 5-byte header then its body, so without this every record costs
@@ -99,7 +99,7 @@ pub(crate) const STAGE_RESERVE: usize = 128 * 1024 + 8192;
 const READ_AHEAD_LEN: usize = 128 * 1024;
 
 impl ObservedTcp {
-    pub(crate) fn new(inner: TcpStream) -> Self {
+    pub fn new(inner: TcpStream) -> Self {
         let pressure = TcpPressure::new(&inner);
         Self {
             inner,
@@ -114,11 +114,11 @@ impl ObservedTcp {
         }
     }
 
-    pub(crate) fn tcp_ref(&self) -> &TcpStream {
+    pub fn tcp_ref(&self) -> &TcpStream {
         &self.inner
     }
 
-    pub(crate) fn try_into_tcp(self) -> Result<TcpStream, Box<Self>> {
+    pub fn try_into_tcp(self) -> Result<TcpStream, Box<Self>> {
         if !self.staging && self.stage_off == self.stage.len() && !self.has_read_ahead() {
             Ok(self.inner)
         } else {
@@ -128,17 +128,17 @@ impl ObservedTcp {
 
     /// Serves small reads from one large `recv`. Only for owners that never
     /// read the socket around this wrapper while [`Self::has_read_ahead`].
-    pub(crate) fn enable_read_ahead(&mut self) {
+    pub fn enable_read_ahead(&mut self) {
         self.read_ahead
             .get_or_insert_with(|| vec![0; READ_AHEAD_LEN].into_boxed_slice());
     }
 
     /// Received bytes not yet returned by `poll_read`.
-    pub(crate) fn has_read_ahead(&self) -> bool {
+    pub fn has_read_ahead(&self) -> bool {
         self.ahead_pos < self.ahead_end
     }
 
-    pub(crate) fn set_staging(&mut self, enabled: bool) {
+    pub fn set_staging(&mut self, enabled: bool) {
         if enabled {
             self.compact_stage();
             if self.stage.capacity() < STAGE_RESERVE {
@@ -158,19 +158,19 @@ impl ObservedTcp {
     }
 
     #[cfg(test)]
-    pub(crate) fn stage_capacity(&self) -> usize {
+    pub fn stage_capacity(&self) -> usize {
         self.stage.capacity()
     }
 
-    pub(crate) fn stage_len(&self) -> usize {
+    pub fn stage_len(&self) -> usize {
         self.stage.len() - self.stage_off
     }
 
-    pub(crate) fn is_staging(&self) -> bool {
+    pub fn is_staging(&self) -> bool {
         self.staging
     }
 
-    pub(crate) fn poll_flush_stage(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_flush_stage(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.stage_off < self.stage.len() {
             let n = match Pin::new(&mut self.inner).poll_write(cx, &self.stage[self.stage_off..]) {
                 Poll::Ready(Ok(0)) => {
@@ -193,7 +193,7 @@ impl ObservedTcp {
         Poll::Ready(Ok(()))
     }
 
-    pub(crate) fn activate(&mut self) {
+    pub fn activate(&mut self) {
         self.active = true;
         self.pressure.observe(&self.inner);
     }
@@ -208,7 +208,7 @@ impl ObservedTcp {
     /// Lends the socket to a relay that bypasses this wrapper's I/O while
     /// keeping its pressure sampler attached to the same carrier.
     #[cfg(feature = "rprx")]
-    pub(crate) fn raw_parts(&mut self) -> (&TcpStream, RawObserver<'_>) {
+    pub fn raw_parts(&mut self) -> (&TcpStream, RawObserver<'_>) {
         let Self {
             inner,
             pressure,

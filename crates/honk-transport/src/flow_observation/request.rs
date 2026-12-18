@@ -12,14 +12,13 @@ use std::{
 use parking_lot::Mutex;
 
 use super::{FlowObserver, Milestone, REQUEST_WRITE, current, is_suppressed};
-use crate::proxy::ProxyStream;
 
 mod submission;
-pub(crate) use submission::QuicSubmissions;
+pub use submission::QuicSubmissions;
 
-struct Attempt(Option<Arc<QuicSubmissions>>);
+pub struct ChainRequestAttempt(Option<Arc<QuicSubmissions>>);
 
-impl Drop for Attempt {
+impl Drop for ChainRequestAttempt {
     fn drop(&mut self) {
         if let Some(owner) = self.0.take() {
             owner.cancel();
@@ -27,9 +26,16 @@ impl Drop for Attempt {
     }
 }
 
-pub(crate) async fn observe_chain_request<F: Future<Output = anyhow::Result<ProxyStream>>>(
+pub async fn observe_chain_request_with<S, F, A, C>(
     dial: F,
-) -> anyhow::Result<ProxyStream> {
+    attach_owner: A,
+    is_cancelled: C,
+) -> anyhow::Result<S>
+where
+    F: Future<Output = anyhow::Result<S>>,
+    A: FnOnce(S, ChainRequestAttempt) -> S,
+    C: FnOnce(&anyhow::Error) -> bool,
+{
     let Some(mut observer) =
         current().filter(|flow| flow.dropped & Milestone::TargetRequestSent.bit() == 0)
     else {
@@ -37,16 +43,14 @@ pub(crate) async fn observe_chain_request<F: Future<Output = anyhow::Result<Prox
     };
     let owner = Arc::new(QuicSubmissions::default());
     observer.request_lifetime = Some(Arc::downgrade(&owner));
-    let mut attempt = Attempt(Some(owner.clone()));
+    let mut attempt = ChainRequestAttempt(Some(Arc::clone(&owner)));
     match observer.scope(dial).await {
-        Ok(stream) => Ok(stream.with_owner(attempt)),
+        Ok(stream) => Ok(attach_owner(stream, attempt)),
         Err(error) => {
             // A protocol error after a successful request write does not undo its submission.
             // Reap available facts before the caller records the terminal dial result.
             owner.reap_ready();
-            if crate::proxy::packet_rejection(&error)
-                != Some(crate::proxy::PacketRejection::Cancelled)
-            {
+            if !is_cancelled(&error) {
                 attempt.0.take();
             }
             Err(error)
@@ -55,7 +59,7 @@ pub(crate) async fn observe_chain_request<F: Future<Output = anyhow::Result<Prox
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RequestWrite(Arc<Request>);
+pub struct RequestWrite(Arc<Request>);
 
 #[derive(Debug)]
 struct Request {
@@ -106,7 +110,7 @@ impl RequestWrite {
         }))
     }
 
-    pub(crate) fn current() -> Option<Self> {
+    pub fn current() -> Option<Self> {
         if is_suppressed() {
             return None;
         }
@@ -136,7 +140,7 @@ impl RequestWrite {
         }
     }
 
-    pub(crate) fn track(self, receipt: quinn::SendReceipt) {
+    pub fn track(self, receipt: quinn::SendReceipt) {
         let owner = if let Some(attempt) = self.lifetime() {
             let Some(owner) = attempt.upgrade() else {
                 return;
@@ -155,21 +159,21 @@ impl RequestWrite {
         owner.track(receipt, self);
     }
 
-    pub(crate) fn pending(self) -> RequestDelivery {
+    pub fn pending(self) -> RequestDelivery {
         RequestDelivery(Some(self))
     }
 }
 
 /// An uncompleted obligation fails on drop. The final successful release publishes once.
 #[derive(Debug)]
-pub(crate) struct RequestDelivery(Option<RequestWrite>);
+pub struct RequestDelivery(Option<RequestWrite>);
 
 impl RequestDelivery {
     fn request(&self) -> &RequestWrite {
         self.0.as_ref().expect("live request delivery")
     }
 
-    pub(crate) fn complete(mut self) {
+    pub fn complete(mut self) {
         self.0.take();
     }
 
@@ -195,7 +199,7 @@ impl Drop for RequestDelivery {
     }
 }
 
-pub(crate) async fn request_write<T, E>(
+pub async fn request_write<T, E>(
     future: Pin<&mut impl Future<Output = Result<T, E>>>,
 ) -> Result<T, E> {
     let Some(observer) =
@@ -223,14 +227,14 @@ struct PipeState {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RelayedPipe(Arc<PipeState>);
+pub struct RelayedPipe(Arc<PipeState>);
 
 impl RelayedPipe {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn poll_write(
+    pub fn poll_write(
         &self,
         write: impl FnOnce() -> Poll<std::io::Result<usize>>,
     ) -> Poll<std::io::Result<usize>> {
@@ -265,7 +269,7 @@ impl RelayedPipe {
         result
     }
 
-    pub(crate) fn take(&self, relayed: u64) -> Option<RelayedRequest> {
+    pub fn take(&self, relayed: u64) -> Option<RelayedRequest> {
         let mut spans = self.0.spans.lock();
         let mut first: Option<RequestDelivery> = None;
         let mut more = Vec::new();
@@ -300,10 +304,10 @@ impl RelayedPipe {
 }
 
 #[derive(Debug)]
-pub(crate) struct RelayedRequest(RequestDelivery);
+pub struct RelayedRequest(RequestDelivery);
 
 impl RelayedRequest {
-    pub(crate) async fn write<T, E>(
+    pub async fn write<T, E>(
         self,
         write: Pin<&mut impl Future<Output = Result<T, E>>>,
     ) -> Result<T, E> {
@@ -312,24 +316,24 @@ impl RelayedRequest {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct DriverRequest(Option<RequestDelivery>);
+pub struct DriverRequest(Option<RequestDelivery>);
 
 impl DriverRequest {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(None)
     }
-    pub(crate) fn capture(&mut self) {
+    pub fn capture(&mut self) {
         self.0 = RequestWrite::current().map(RequestWrite::pending);
     }
-    pub(crate) fn drive<T>(&self, poll: impl FnOnce() -> T) -> T {
+    pub fn drive<T>(&self, poll: impl FnOnce() -> T) -> T {
         REQUEST_WRITE.sync_scope(self.0.as_ref().map(|d| d.request().clone()), poll)
     }
-    pub(crate) fn release(&mut self) {
+    pub fn release(&mut self) {
         if let Some(pending) = self.0.take() {
             pending.complete();
         }
     }
-    pub(crate) fn discard(&mut self) {
+    pub fn discard(&mut self) {
         self.0 = None;
     }
 }

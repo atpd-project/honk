@@ -31,8 +31,8 @@ use honk_config::node::{
     Node, decode_and_validate_ech_config_list, ech_discovery_name, validate_ech_config_list,
 };
 
-pub(crate) mod fragment;
-pub(crate) mod record13;
+pub mod fragment;
+pub mod record13;
 pub use fragment::set_tls_fragment;
 pub use record13::{FastTlsStream, accept_fast_tcp, capture_tls13_keylog};
 
@@ -61,7 +61,7 @@ impl<S> BatchRead<S> {
     }
 
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &S {
+    pub fn get_ref(&self) -> &S {
         &self.inner
     }
 }
@@ -148,7 +148,7 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for BatchRead<S> {
 ///   when BoringSSL holds no buffered plaintext; and
 /// - coalesces bulk (`> 16 KiB`) TLS record writes into one `TcpStream` write.
 #[derive(Debug)]
-pub(crate) struct TlsBatchStream {
+pub struct TlsBatchStream {
     inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>,
     pending_error: Option<io::Error>,
 }
@@ -157,7 +157,7 @@ const TLS_RECORD_MAX: usize = 16 * 1024;
 const TLS_WRITE_STAGE_LIMIT: usize = 128 * 1024;
 
 impl TlsBatchStream {
-    pub(crate) fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
+    pub fn new(inner: TlsStream<crate::transport_quality::tcp::ObservedTcp>) -> Self {
         Self {
             inner,
             pending_error: None,
@@ -165,7 +165,7 @@ impl TlsBatchStream {
     }
 
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &TlsStream<crate::transport_quality::tcp::ObservedTcp> {
+    pub fn get_ref(&self) -> &TlsStream<crate::transport_quality::tcp::ObservedTcp> {
         &self.inner
     }
 }
@@ -298,12 +298,12 @@ impl tokio::io::AsyncWrite for TlsBatchStream {
 }
 
 // Chrome's TLS 1.3 signature-algorithm list (order matters).
-pub(crate) const CHROME_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
+pub const CHROME_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
      ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
      rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
 // Chrome 131+: MLKEM hybrid first. Requires boring's `mlkem` feature.
-pub(crate) const CHROME_CURVES: &str = "X25519MLKEM768:X25519:P-256:P-384";
-pub(crate) const CHROME_ALPN_WIRE: &[u8] = b"\x02h2\x08http/1.1";
+pub const CHROME_CURVES: &str = "X25519MLKEM768:X25519:P-256:P-384";
+pub const CHROME_ALPN_WIRE: &[u8] = b"\x02h2\x08http/1.1";
 const HTTP11_ALPN_WIRE: &[u8] = b"\x08http/1.1";
 
 const FIREFOX_SIGALGS: &str = "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:\
@@ -318,7 +318,7 @@ const CLASSICAL_CURVES: &str = "X25519:P-256:P-384";
 
 /// Chrome's TLS 1.2 cipher list (TLS 1.3 ciphers are implicit and always
 /// lead). Order is irrelevant to JA4 (it sorts), the set is not.
-pub(crate) const CHROME_CIPHER_LIST: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:\
+pub const CHROME_CIPHER_LIST: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:\
      ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:\
      ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:\
      ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:\
@@ -330,7 +330,7 @@ const SSL_GROUP_X25519_MLKEM768: u16 = 0x11ec;
 const SSL_GROUP_X25519: u16 = 29;
 
 /// Brotli certificate-compression algorithm (RFC 8879), as advertised by Chrome.
-pub(crate) struct BrotliCertCompression;
+pub struct BrotliCertCompression;
 
 impl CertificateCompressor for BrotliCertCompression {
     const ALGORITHM: CertificateCompressionAlgorithm = CertificateCompressionAlgorithm::BROTLI;
@@ -353,7 +353,7 @@ impl CertificateCompressor for BrotliCertCompression {
 
 /// ClientHello browser fingerprint profile (BoringSSL emulation).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum UtlsProfile {
+pub enum UtlsProfile {
     #[default]
     None,
     Chrome {
@@ -371,7 +371,7 @@ pub(crate) enum UtlsProfile {
 }
 
 impl UtlsProfile {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+    pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         let lower = trimmed.to_ascii_lowercase();
         if lower.is_empty() || lower == "chrome" || lower == "chrome_auto" {
@@ -426,25 +426,25 @@ impl UtlsProfile {
         None
     }
 
-    pub(crate) fn is_enabled(self) -> bool {
+    pub fn is_enabled(self) -> bool {
         self != Self::None
     }
 
-    pub(crate) fn uses_alps(self) -> bool {
+    pub fn uses_alps(self) -> bool {
         matches!(
             self,
             Self::Chrome { .. } | Self::Edge { .. } | Self::Randomized
         )
     }
 
-    pub(crate) fn uses_new_alps(self) -> bool {
+    pub fn uses_new_alps(self) -> bool {
         matches!(
             self,
             Self::Chrome { new_alps: true } | Self::Edge { new_alps: true } | Self::Randomized
         )
     }
 
-    pub(crate) fn apply_ctx(self, builder: &mut SslContextBuilder) -> anyhow::Result<()> {
+    pub fn apply_ctx(self, builder: &mut SslContextBuilder) -> anyhow::Result<()> {
         match self {
             Self::None => Ok(()),
             Self::Chrome { .. } | Self::Edge { .. } | Self::Randomized => apply_chrome_ctx(builder),
@@ -470,7 +470,7 @@ impl UtlsProfile {
         }
     }
 
-    pub(crate) fn apply_ssl(
+    pub fn apply_ssl(
         self,
         ssl: &mut SslRef,
         custom_curves: bool,
@@ -538,7 +538,7 @@ impl TlsConnector {
     /// Per-connection `Ssl` configuration: applies the parts of the browser
     /// profile that only exist per-SSL (permuted extensions, key shares,
     /// ALPS, ECH) plus `disable_sni` — BoringSSL has no ctx-level API for these.
-    pub(crate) fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
+    pub fn configuration(&self, ech: Option<&[u8]>) -> anyhow::Result<ConnectConfiguration> {
         let mut cfg = self.connector.configure()?;
         if self.disable_sni {
             cfg.set_use_server_name_indication(false);
@@ -554,21 +554,21 @@ impl TlsConnector {
     }
 
     /// Whether `connect` to `domain` may query DNS for its ECHConfigList.
-    pub(crate) fn discovers_ech(&self, domain: &str) -> bool {
+    pub fn discovers_ech(&self, domain: &str) -> bool {
         self.ech_discovery && ech_discovery_name(domain).is_some()
     }
 
     #[cfg(test)]
-    pub(crate) fn context_ptr(&self) -> usize {
+    pub fn context_ptr(&self) -> usize {
         self.connector.context().as_ptr() as usize
     }
 
     #[cfg(test)]
-    pub(crate) fn is_chrome(&self) -> bool {
+    pub fn is_chrome(&self) -> bool {
         self.utls.is_enabled()
     }
 
-    pub(crate) async fn connect_configuration(
+    pub async fn connect_configuration(
         &self,
         domain: &str,
     ) -> anyhow::Result<(ConnectConfiguration, bool)> {
@@ -610,6 +610,22 @@ impl TlsConnector {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        self.connect_with_error_retainer(domain, stream, |_| None)
+            .await
+    }
+
+    /// TLS client handshake over `stream` with an optional typed I/O error
+    /// retainer so callers can preserve structured carrier causes across the
+    /// BoringSSL handshake error boundary.
+    pub async fn connect_with_error_retainer<S>(
+        &self,
+        domain: &str,
+        stream: S,
+        retain_error: fn(&std::io::Error) -> Option<std::io::Error>,
+    ) -> anyhow::Result<TlsStream<S>>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         let (mut cfg, has_ech) = self.connect_configuration(domain).await?;
         let session_attempt = self.attach_session_ticket(&mut cfg, domain);
         let stream = fragment::FragmentStream::new(stream, self.fragment_policy());
@@ -639,10 +655,7 @@ impl TlsConnector {
                         "ECH rejected; server offered retry ECH configs (not persisted)"
                     );
                 }
-                if let Some(cause) = e
-                    .as_io_error()
-                    .and_then(crate::proxy::retain_typed_io_error)
-                {
+                if let Some(cause) = e.as_io_error().and_then(retain_error) {
                     return Err(anyhow::Error::new(cause)
                         .context(format!("TLS handshake with {domain} failed")));
                 }
@@ -653,10 +666,24 @@ impl TlsConnector {
 
     /// Client TLS handshake over `ObservedTcp` that promotes negotiated TLS 1.3
     /// streams to the zero-BIO [`FastTlsStream::Record13`] record layer.
-    pub(crate) async fn connect_fast(
+    pub async fn connect_fast(
         &self,
         domain: &str,
         stream: crate::transport_quality::tcp::ObservedTcp,
+    ) -> anyhow::Result<(
+        FastTlsStream<crate::transport_quality::tcp::ObservedTcp>,
+        Option<Vec<u8>>,
+    )> {
+        self.connect_fast_with_error_retainer(domain, stream, |_| None)
+            .await
+    }
+
+    /// Client TLS handshake over `ObservedTcp` with a typed I/O error retainer.
+    pub async fn connect_fast_with_error_retainer(
+        &self,
+        domain: &str,
+        stream: crate::transport_quality::tcp::ObservedTcp,
+        retain_error: fn(&std::io::Error) -> Option<std::io::Error>,
     ) -> anyhow::Result<(
         FastTlsStream<crate::transport_quality::tcp::ObservedTcp>,
         Option<Vec<u8>>,
@@ -687,11 +714,7 @@ impl TlsConnector {
                             "ECH rejected; server offered retry ECH configs (not persisted)"
                         );
                     }
-                    if let Some(cause) = s
-                        .error()
-                        .io_error()
-                        .and_then(crate::proxy::retain_typed_io_error)
-                    {
+                    if let Some(cause) = s.error().io_error().and_then(retain_error) {
                         return Err(anyhow::Error::new(cause)
                             .context(format!("TLS handshake with {domain} failed")));
                     }
@@ -706,7 +729,7 @@ impl TlsConnector {
 
 /// Chrome sends X25519MLKEM768 and X25519 key shares, in that order.
 /// BoringSSL exposes this only through FFI.
-pub(crate) fn set_chrome_key_shares_ssl_ref(ssl: &boring::ssl::SslRef) -> anyhow::Result<()> {
+pub fn set_chrome_key_shares_ssl_ref(ssl: &boring::ssl::SslRef) -> anyhow::Result<()> {
     let shares = [SSL_GROUP_X25519_MLKEM768, SSL_GROUP_X25519];
     let ok = unsafe {
         boring_sys::SSL_set1_client_key_shares(ssl.as_ptr(), shares.as_ptr(), shares.len())
@@ -747,7 +770,7 @@ fn add_alps_ssl_ref(ssl: &boring::ssl::SslRef, use_new: bool) -> anyhow::Result<
 
 /// Add h2 ALPS. `chrome_133`+ profiles use codepoint `0x44cd`;
 /// `chrome_auto` and earlier Chrome versions keep `0x4469` compatibility.
-pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<()> {
+pub fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<()> {
     let use_new = USE_NEW_ALPS.load(Ordering::Acquire);
     add_alps_ssl_ref(cfg, use_new)
 }
@@ -758,7 +781,7 @@ pub(crate) fn add_chrome_alps(cfg: &mut ConnectConfiguration) -> anyhow::Result<
 /// every caller gets a refcounted clone (`X509_STORE_up_ref`) — with a
 /// per-node-per-probe-cycle call pattern, building it fresh each time would
 /// pin hundreds of megabytes in connector caches.
-pub(crate) fn root_store() -> Result<boring::x509::store::X509Store, ErrorStack> {
+pub fn root_store() -> Result<boring::x509::store::X509Store, ErrorStack> {
     static ROOT_STORE: LazyLock<Option<boring::x509::store::X509Store>> =
         LazyLock::new(|| build_root_store().ok());
     match &*ROOT_STORE {
@@ -945,7 +968,7 @@ pub fn chrome_mode() -> bool {
     USE_CHROME_TLS.load(Ordering::Acquire)
 }
 
-pub(crate) fn effective_utls_profile(per_node: Option<&str>) -> anyhow::Result<UtlsProfile> {
+pub fn effective_utls_profile(per_node: Option<&str>) -> anyhow::Result<UtlsProfile> {
     if let Some(fp) = per_node.map(str::trim).filter(|s| !s.is_empty()) {
         UtlsProfile::parse(fp).ok_or_else(|| anyhow::anyhow!("unsupported uTLS fingerprint '{fp}'"))
     } else if chrome_mode() {
@@ -1282,7 +1305,7 @@ pub fn build_mtls_ssl_connector(
     Ok(builder.build())
 }
 
-pub(crate) fn apply_chrome_ctx(builder: &mut SslContextBuilder) -> anyhow::Result<()> {
+pub fn apply_chrome_ctx(builder: &mut SslContextBuilder) -> anyhow::Result<()> {
     builder.set_grease_enabled(true);
     builder.set_sigalgs_list(CHROME_SIGALGS)?;
     builder.set_curves_list(CHROME_CURVES)?;
@@ -1322,7 +1345,7 @@ pub fn build_connector(node: &Node) -> anyhow::Result<TlsConnector> {
     )
 }
 
-pub(crate) fn boring_curves_list(groups: &[String]) -> anyhow::Result<Option<String>> {
+pub fn boring_curves_list(groups: &[String]) -> anyhow::Result<Option<String>> {
     if groups.is_empty() {
         return Ok(None);
     }
@@ -1343,7 +1366,7 @@ pub(crate) fn boring_curves_list(groups: &[String]) -> anyhow::Result<Option<Str
     Ok(Some(names.join(":")))
 }
 
-pub(crate) fn parse_ssl_version(raw: &str) -> anyhow::Result<SslVersion> {
+pub fn parse_ssl_version(raw: &str) -> anyhow::Result<SslVersion> {
     match raw.trim() {
         "1.0" => Ok(SslVersion::TLS1),
         "1.1" => Ok(SslVersion::TLS1_1),
@@ -1355,7 +1378,7 @@ pub(crate) fn parse_ssl_version(raw: &str) -> anyhow::Result<SslVersion> {
     }
 }
 
-pub(crate) fn boring_cipher_list(suites: &[String]) -> anyhow::Result<Option<String>> {
+pub fn boring_cipher_list(suites: &[String]) -> anyhow::Result<Option<String>> {
     if suites.is_empty() {
         return Ok(None);
     }
@@ -1396,7 +1419,7 @@ pub(crate) fn boring_cipher_list(suites: &[String]) -> anyhow::Result<Option<Str
     Ok((!tls12.is_empty()).then(|| tls12.join(":")))
 }
 
-pub(crate) fn load_pem_bundle(
+pub fn load_pem_bundle(
     name: &str,
     inline: &[String],
     path: Option<&str>,
@@ -1420,7 +1443,7 @@ pub(crate) fn load_pem_bundle(
     Ok(Some(out))
 }
 
-pub(crate) fn build_custom_ca_store(pem: &[u8]) -> anyhow::Result<boring::x509::store::X509Store> {
+pub fn build_custom_ca_store(pem: &[u8]) -> anyhow::Result<boring::x509::store::X509Store> {
     let certs = X509::stack_from_pem(pem).context("invalid custom TLS CA certificate PEM")?;
     anyhow::ensure!(
         !certs.is_empty(),
@@ -1433,7 +1456,7 @@ pub(crate) fn build_custom_ca_store(pem: &[u8]) -> anyhow::Result<boring::x509::
     Ok(builder.build())
 }
 
-pub(crate) fn apply_client_identity(
+pub fn apply_client_identity(
     builder: &mut SslContextBuilder,
     cert_pem: &[u8],
     key_pem: &[u8],
@@ -1465,7 +1488,7 @@ fn sha256_bytes(parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-pub(crate) fn build_connector_from_tls(
+pub fn build_connector_from_tls(
     name: &str,
     tls: &honk_config::node::TlsOptions,
     ech_config_list: Option<Vec<u8>>,

@@ -8,6 +8,7 @@ members = [
     "crates/honk-netstack",
     "crates/honk-tun",
     "crates/honk-nfqueue",
+    "crates/honk-transport",
     "crates/honk-outbound",
     "crates/honk-inbound",
     "crates/honk-endpoint",
@@ -59,6 +60,7 @@ honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }
 honk-service = { path = "crates/honk-service" }
 honk-tailscale = { path = "crates/honk-tailscale" }
+honk-transport = { path = "crates/honk-transport" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -212,6 +214,7 @@ ghash = { opt-level = 3 }
 honk-inbound = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-outbound = { opt-level = 2 }
+honk-transport = { opt-level = 2 }
 honk-tun = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
@@ -248,6 +251,7 @@ strip = true
 [profile.release-perf.package]
 honk-inbound = { opt-level = 3 }
 honk-outbound = { opt-level = 3 }
+honk-transport = { opt-level = 3 }
 
 # Static musl build for portable deployment (VyOS/Debian/etc.)
 [profile.release-musl]

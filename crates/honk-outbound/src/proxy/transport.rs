@@ -226,7 +226,9 @@ pub(crate) async fn maybe_tls_wrap_fast(
     let tcp = connect_observed_tcp(node, tcp, connect_timeout).await?;
     let connector = crate::tls::build_connector(node)?;
     let server_name = node.tls_server_name();
-    let (mut fast, alpn) = connector.connect_fast(&server_name, tcp).await?;
+    let (mut fast, alpn) = connector
+        .connect_fast_with_error_retainer(&server_name, tcp, crate::proxy::retain_typed_io_error)
+        .await?;
     fast.get_mut().activate();
     crate::runtime::flow_observation::milestone(
         crate::runtime::flow_observation::Milestone::TransportReady,
@@ -397,12 +399,13 @@ async fn wrap_carrier_security_with_alpn(
         } else {
             None
         };
-        let handshake = crate::reality::reality_connect_with_key_shares(
+        let handshake = crate::reality::reality_connect_with_key_shares_and_retainer(
             carrier,
             &reality,
             crate::tls::chrome_mode(),
             reality_key_shares,
             alpn,
+            crate::proxy::retain_typed_io_error,
         );
         let tls_stream = tokio::time::timeout(connect_timeout * 3, handshake)
             .await
@@ -417,7 +420,9 @@ async fn wrap_carrier_security_with_alpn(
         if !allow_ech_discovery && connector.discovers_ech(&server_name) {
             return Err(crate::proxy::TunnelUnsupported("tls ech discovery").into());
         }
-        let tls_stream = connector.connect(&server_name, carrier).await?;
+        let tls_stream = connector
+            .connect_with_error_retainer(&server_name, carrier, crate::proxy::retain_typed_io_error)
+            .await?;
         let alpn = tls_stream
             .ssl()
             .selected_alpn_protocol()
@@ -473,8 +478,13 @@ pub(crate) async fn maybe_tls_wrap_concrete(
             let peer = tcp.peer_addr()?;
             let tcp = ObservedTcp::new(tcp);
             let chrome = crate::tls::chrome_mode();
-            let mut tls_stream = match crate::reality::reality_connect_with_key_shares(
-                tcp, &reality, chrome, true, alpn,
+            let mut tls_stream = match crate::reality::reality_connect_with_key_shares_and_retainer(
+                tcp,
+                &reality,
+                chrome,
+                true,
+                alpn,
+                crate::proxy::retain_typed_io_error,
             )
             .await
             {
@@ -499,8 +509,13 @@ pub(crate) async fn maybe_tls_wrap_concrete(
                         .connect_proxy_addr(peer)
                         .await?;
                         let tcp = ObservedTcp::new(tcp);
-                        crate::reality::reality_connect_with_key_shares(
-                            tcp, &reality, chrome, false, alpn,
+                        crate::reality::reality_connect_with_key_shares_and_retainer(
+                            tcp,
+                            &reality,
+                            chrome,
+                            false,
+                            alpn,
+                            crate::proxy::retain_typed_io_error,
                         )
                         .await
                     };
@@ -526,7 +541,9 @@ pub(crate) async fn maybe_tls_wrap_concrete(
         tcp.enable_read_ahead();
         let connector = crate::tls::build_connector(node)?;
         let server_name = node.tls_server_name();
-        let mut tls_stream = connector.connect(&server_name, tcp).await?;
+        let mut tls_stream = connector
+            .connect_with_error_retainer(&server_name, tcp, crate::proxy::retain_typed_io_error)
+            .await?;
         if node.is_xhttp() {
             validate_xhttp_alpn(node, tls_stream.ssl().selected_alpn_protocol())?;
         }
@@ -1716,3 +1733,164 @@ mod tunnel_tests;
 #[cfg(feature = "rprx")]
 mod ws_close_wire;
 pub(crate) mod xhttp;
+
+#[cfg(test)]
+mod tls_wrap_tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Duration;
+
+    use boring::pkey::PKey;
+    use boring::ssl::{SslAcceptor, SslMethod};
+    use boring::x509::X509;
+    use honk_config::node::Node;
+    use honk_config::types::NodeProtocol;
+
+    use super::{MaybeTls, maybe_tls_wrap_concrete};
+
+    fn test_node() -> Node {
+        let mut node = Node {
+            name: "t".into(),
+            protocol: NodeProtocol::Trojan,
+            host: "127.0.0.1".into(),
+            port: 443,
+            ..Default::default()
+        };
+        node.tls_mut().unwrap().skip_cert_verify = true;
+        node
+    }
+
+    fn server_cert() -> (String, String) {
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    fn spawn_server(cert_pem: &str, key_pem: &str) -> (u16, thread::JoinHandle<Vec<u8>>) {
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor
+            .set_certificate(&X509::from_pem(cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor
+            .set_private_key(&PKey::private_key_from_pem(key_pem.as_bytes()).unwrap())
+            .unwrap();
+        let acceptor = acceptor.build();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut tls = acceptor.accept(stream).unwrap();
+            let mut buf = Vec::new();
+            let _ = tls.read_to_end(&mut buf);
+            buf
+        });
+        (port, handle)
+    }
+
+    fn spawn_sni_server(
+        cert_pem: &str,
+        key_pem: &str,
+    ) -> (u16, thread::JoinHandle<Option<String>>) {
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor
+            .set_certificate(&X509::from_pem(cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor
+            .set_private_key(&PKey::private_key_from_pem(key_pem.as_bytes()).unwrap())
+            .unwrap();
+        let acceptor = acceptor.build();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let tls = acceptor.accept(stream).ok()?;
+            tls.ssl()
+                .servername(boring::ssl::NameType::HOST_NAME)
+                .map(str::to_owned)
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn xhttp_tls_rejects_missing_h2_but_raw_tls_preserves_no_alpn() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for xhttp in [false, true] {
+                let (cert, key) = server_cert();
+                let (port, server) = spawn_server(&cert, &key);
+                let mut node = test_node();
+                let tls = node.tls_mut().unwrap();
+                tls.enabled = true;
+                tls.sni = Some("localhost".into());
+                if xhttp {
+                    tls.alpn = vec!["h2".into()];
+                    let transport = node.transport_mut().unwrap();
+                    transport.transport = "xhttp".into();
+                    transport.xhttp = Some(Default::default());
+                }
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let result =
+                    maybe_tls_wrap_concrete(&node, Some(tcp), Duration::from_secs(1)).await;
+                if xhttp {
+                    let Err(error) = result else {
+                        panic!("XHTTP accepted TLS without negotiated h2");
+                    };
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("XHTTP requires negotiated h2 ALPN")
+                    );
+                } else {
+                    let MaybeTls::Tls(tls) = result.unwrap() else {
+                        panic!("enabled TLS returned plaintext");
+                    };
+                    assert_eq!(tls.ssl().selected_alpn_protocol(), None);
+                    drop(tls);
+                }
+                assert!(server.join().unwrap().is_empty());
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_tls_dial_offers_the_host_header_as_sni() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (cert, key) = server_cert();
+            for (endpoint, ws_host, expected_sni) in [
+                ("127.0.0.1", Some("cdn.example:8443"), Some("cdn.example")),
+                ("edge.example", Some("2001:db8::1"), None),
+                ("[2001:db8::1]", None, None),
+                ("edge.example", Some("[::1]:8443"), None),
+            ] {
+                let (port, server) = spawn_sni_server(&cert, &key);
+                let mut node = test_node();
+                node.host = endpoint.into();
+                node.port = port;
+                node.tls_mut().unwrap().enabled = true;
+                let transport = node.transport_mut().unwrap();
+                transport.transport = "ws".into();
+                transport.ws_host = ws_host.map(str::to_owned);
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let stream = maybe_tls_wrap_concrete(&node, Some(tcp), Duration::from_secs(3))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    server.join().unwrap().as_deref(),
+                    expected_sni,
+                    "{endpoint}, {ws_host:?}"
+                );
+                drop(stream);
+            }
+        })
+        .await
+        .unwrap();
+    }
+}

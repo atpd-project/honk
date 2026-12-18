@@ -1,4 +1,7 @@
-use super::{RealityConfig, reality_connect_with_key_shares, reality_fixup_cb, setup_reality_ssl};
+use crate::reality::{
+    RealityConfig, reality_connect, reality_connect_with_key_shares, reality_fixup_cb,
+    setup_reality_ssl,
+};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -744,7 +747,7 @@ async fn targeted_h2_and_raw_reality_profiles_negotiate_and_authenticate() {
                     };
                     let client = async {
                         let result = if !targeted && hybrid {
-                            super::reality_connect(client, &config, chrome).await
+                            reality_connect(client, &config, chrome).await
                         } else {
                             reality_connect_with_key_shares(
                                 client,
@@ -863,7 +866,7 @@ async fn reality_cipher_suites_enforces_negotiated_suite() {
                     let acceptor = acceptor(Reply::Authenticated, &auth_key, None);
                     let _ = tokio_boring::accept(&acceptor, replay).await;
                 };
-                let client = super::reality_connect(client, &config, false);
+                let client = reality_connect(client, &config, false);
                 let (client_res, ()) = tokio::join!(client, server);
                 client_res
             }

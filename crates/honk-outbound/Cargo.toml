@@ -10,6 +10,7 @@ authors.workspace = true
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
+honk-transport.workspace = true
 honk-tailscale = { workspace = true, optional = true }
 tokio.workspace = true
 async-trait.workspace = true
@@ -60,6 +61,7 @@ h3.workspace = true
 h3-quinn.workspace = true
 
 [dev-dependencies]
+honk-transport = { workspace = true, features = ["test-util"] }
 chrono.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
@@ -77,9 +79,9 @@ tailscale = ["dep:honk-tailscale"]
 # VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
 # descriptor facts stay unconditional; normal feature-off builds have neither
 # handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.
-rprx = []
-flow-observation = []
-owned-tasks = []
+rprx = ["honk-transport/rprx"]
+flow-observation = ["honk-transport/flow-observation"]
+owned-tasks = ["honk-transport/owned-tasks"]
 
 [[bench]]
 name = "ss_aead"

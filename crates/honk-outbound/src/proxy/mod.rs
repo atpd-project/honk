@@ -13,7 +13,7 @@ pub mod masque;
 pub(crate) mod mux;
 pub use mux::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
 pub mod naive;
-pub(crate) mod obfs;
+pub(crate) use honk_transport::obfs;
 pub mod shadow_tls;
 pub mod shadowsocks;
 pub mod snell;

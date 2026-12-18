@@ -1,6 +1,6 @@
 //! Synthetic scheduler timing only; this opens no TCP or QUIC connections.
 
-mod runtime {
+mod admission {
     pub async fn admit_physical_dial<T, E, F>(future: F) -> Result<T, E>
     where
         F: std::future::Future<Output = Result<T, E>>,
@@ -10,7 +10,7 @@ mod runtime {
 }
 
 #[allow(dead_code)]
-#[path = "../src/address_race.rs"]
+#[path = "../../honk-transport/src/address_race.rs"]
 mod address_race;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -99,7 +99,7 @@ pub fn set_node_host_resolver(resolver: Option<Arc<dyn NodeHostResolver>>) {
 /// to the system nameserver.
 pub async fn resolve(host: &str) -> io::Result<Vec<IpAddr>> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if crate::runtime::pinned_server_address(bare).is_none() && bare.parse::<IpAddr>().is_err() {
+    if crate::admission::pinned_server_address(bare).is_none() && bare.parse::<IpAddr>().is_err() {
         let resolver = NODE_HOSTS
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -187,7 +187,7 @@ where
     Admission: Future<Output = io::Result<Guard>>,
 {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Some(ip) = crate::runtime::pinned_server_address(host) {
+    if let Some(ip) = crate::admission::pinned_server_address(host) {
         return Ok(ResolvedRecords {
             ips: vec![ip],
             min_ttl: None,
@@ -628,19 +628,17 @@ enum LookupOrigin {
 }
 
 struct LookupObservation {
-    observer: crate::runtime::flow_observation::FlowObserver,
-    data: crate::runtime::flow_observation::DnsLookup,
+    observer: crate::flow_observation::FlowObserver,
+    data: crate::flow_observation::DnsLookup,
     finished: bool,
 }
 
 impl LookupObservation {
     fn start(host: &str, qtype: &str, origin: LookupOrigin) -> Option<Self> {
-        use crate::runtime::flow_observation::{DnsLookup, FlowEvent, current};
+        use crate::flow_observation::{DnsLookup, FlowEvent, current};
         let observer = current()?;
         if host.is_empty() || host.len() > 253 {
-            observer.publish(FlowEvent::Gap(
-                crate::runtime::flow_observation::GapReason::Redacted,
-            ));
+            observer.publish(FlowEvent::Gap(crate::flow_observation::GapReason::Redacted));
             return None;
         }
         let context = observer.context();
@@ -675,14 +673,14 @@ impl LookupObservation {
         })
     }
 
-    fn child(&self) -> crate::runtime::flow_observation::FlowObserver {
+    fn child(&self) -> crate::flow_observation::FlowObserver {
         let mut context = self.observer.context();
         context.lookup_id = Some(self.data.lookup_id);
         self.observer.with_context(context)
     }
 
     fn finish<I: Iterator<Item = IpAddr>>(&mut self, result: Result<I, &io::Error>) {
-        use crate::runtime::flow_observation::FlowEvent;
+        use crate::flow_observation::FlowEvent;
         self.finished = true;
         match result {
             Ok(addresses) => {
@@ -693,7 +691,7 @@ impl LookupObservation {
                     }
                     if self.data.addresses.len() == 32 {
                         self.observer.publish(FlowEvent::Gap(
-                            crate::runtime::flow_observation::GapReason::BufferOverflow,
+                            crate::flow_observation::GapReason::BufferOverflow,
                         ));
                         break;
                     }
@@ -719,15 +717,13 @@ impl Drop for LookupObservation {
             self.data.status = "cancelled";
             self.data.error = Some("cancelled");
             self.observer
-                .publish(crate::runtime::flow_observation::FlowEvent::Dns(
-                    self.data.clone(),
-                ));
+                .publish(crate::flow_observation::FlowEvent::Dns(self.data.clone()));
         }
     }
 }
 
-#[cfg(test)]
-pub(crate) fn run_global_test_in_child(name: &str) -> bool {
+#[cfg(any(test, feature = "test-util"))]
+pub fn run_global_test_in_child(name: &str) -> bool {
     const CHILD: &str = "HONK_GLOBAL_BOOTSTRAP_TEST_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return false;

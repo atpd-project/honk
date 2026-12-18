@@ -1,17 +1,28 @@
+pub fn io_packet_rejection(error: &std::io::Error) -> Option<honk_adapter::PacketRejection> {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = source {
+        if let Some(rejection) = current.downcast_ref::<honk_adapter::PacketRejection>() {
+            return Some(*rejection);
+        }
+        source = current.source();
+    }
+    None
+}
+
 use futures_util::FutureExt as _;
 
 #[derive(Clone, Debug)]
-pub(crate) struct SharedTask {
+pub struct SharedTask {
     abort: tokio::task::AbortHandle,
     join: futures_util::future::Shared<futures_util::future::BoxFuture<'static, bool>>,
 }
 
 impl SharedTask {
-    pub(crate) fn abort(&self) {
+    pub fn abort(&self) {
         self.abort.abort();
     }
 
-    pub(crate) async fn join(&self) -> bool {
+    pub async fn join(&self) -> bool {
         self.join.clone().await
     }
 }
@@ -57,7 +68,7 @@ impl Future for TaskEntry {
 }
 
 /// Both a transport and its enclosing runtime may await the same worker.
-pub(crate) fn spawn_joinable<F>(
+pub fn spawn_joinable<F>(
     owner: Option<&std::sync::Arc<TaskOwner>>,
     future: F,
 ) -> std::io::Result<SharedTask>
@@ -106,7 +117,7 @@ where
 }
 
 /// Spawn a protocol/pool task in its captured runtime, when ownership is enabled.
-pub(crate) fn spawn_owned<F>(future: F) -> Option<tokio::task::AbortHandle>
+pub fn spawn_owned<F>(future: F) -> Option<tokio::task::AbortHandle>
 where
     F: Future<Output = ()> + Send + 'static,
 {
@@ -146,7 +157,7 @@ impl TaskScope {
         self.sync_scope(|| spawn_owned(future))
     }
 
-    pub(crate) fn sync_scope<T>(&self, build: impl FnOnce() -> T) -> T {
+    pub fn sync_scope<T>(&self, build: impl FnOnce() -> T) -> T {
         #[cfg(feature = "owned-tasks")]
         if self.owner.is_some() {
             return OWNER.sync_scope(self.owner.clone(), build);
@@ -170,7 +181,7 @@ impl TaskScope {
 }
 
 #[derive(Clone)]
-pub(crate) struct RuntimeEndpoint {
+pub struct RuntimeEndpoint {
     endpoint: quinn::Endpoint,
     #[cfg(feature = "owned-tasks")]
     _lease: Option<std::sync::Arc<()>>,
@@ -184,7 +195,7 @@ impl std::ops::Deref for RuntimeEndpoint {
     }
 }
 
-pub(crate) fn new_owned_quic_endpoint(
+pub fn new_owned_quic_endpoint(
     build: impl FnOnce() -> std::io::Result<quinn::Endpoint>,
 ) -> std::io::Result<RuntimeEndpoint> {
     #[cfg(feature = "owned-tasks")]
@@ -204,7 +215,7 @@ pub(crate) fn new_owned_quic_endpoint(
             state.capacity_rejected = true;
             drop(state);
             owner.abort();
-            return Err(crate::proxy::PacketRejection::Capacity.into());
+            return Err(honk_adapter::PacketRejection::Capacity.into());
         }
         let endpoint = build()?;
         let lease = std::sync::Arc::new(());
@@ -302,7 +313,7 @@ impl TaskOwner {
 
     fn admission_error(&self) -> std::io::Error {
         if self.state.lock().capacity_rejected {
-            crate::proxy::PacketRejection::Capacity.into()
+            honk_adapter::PacketRejection::Capacity.into()
         } else {
             std::io::ErrorKind::Interrupted.into()
         }
@@ -360,7 +371,7 @@ impl TaskOwner {
         closed.as_mut().enable();
         let error = || {
             if self.state.lock().capacity_rejected {
-                anyhow::Error::new(crate::proxy::PacketRejection::Capacity)
+                anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
             } else {
                 std::io::Error::new(std::io::ErrorKind::Interrupted, "outbound runtime closed")
                     .into()
@@ -415,7 +426,7 @@ impl TaskOwner {
         })
     }
 
-    pub(crate) fn retain_joinable(self: &std::sync::Arc<Self>, task: SharedTask) -> bool {
+    pub fn retain_joinable(self: &std::sync::Arc<Self>, task: SharedTask) -> bool {
         self.register(|_| TaskEntry::Shared(task)).is_some()
     }
 
@@ -618,7 +629,7 @@ mod tests {
     #[tokio::test]
     async fn captured_admission_keeps_factory_owned_outside_initial_scope() {
         let owner = Arc::new(TaskOwner::default());
-        let admission = owner.sync_scope(crate::runtime::capture_dial_admission);
+        let admission = owner.sync_scope(crate::admission::capture_dial_admission);
         let capacity = Arc::new(tokio::sync::Semaphore::new(1));
         let permit = Arc::clone(&capacity).acquire_owned().await.unwrap();
         admission
@@ -769,8 +780,8 @@ mod tests {
         assert!(matches!(
             result
                 .unwrap_err()
-                .downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
+                .downcast_ref::<honk_adapter::PacketRejection>(),
+            Some(honk_adapter::PacketRejection::Capacity)
         ));
         owner.close().await;
         assert!(owner.state.lock().tasks.is_empty());
@@ -807,8 +818,8 @@ mod tests {
             }
             let error = spawn_joinable(Some(&owner), std::future::pending()).unwrap_err();
             assert_eq!(
-                crate::proxy::io_packet_rejection(&error),
-                Some(crate::proxy::PacketRejection::Capacity)
+                crate::tasks::io_packet_rejection(&error),
+                Some(honk_adapter::PacketRejection::Capacity)
             );
         });
         owner.close().await;

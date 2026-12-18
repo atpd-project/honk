@@ -31,9 +31,9 @@ const MAX_CONCURRENT_PIPELINES: usize = 4;
 static ACTIVE_PIPELINES: AtomicUsize = AtomicUsize::new(0);
 
 /// Bulk byte threshold (`>= 16 KiB` writes) before spawning a TX pipeline.
-pub(crate) const PIPELINE_BULK_THRESHOLD: u64 = 256 * 1024;
+pub const PIPELINE_BULK_THRESHOLD: u64 = 256 * 1024;
 /// Minimum single write size counted as bulk traffic (excludes HTTP KeepAlive).
-pub(crate) const PIPELINE_MIN_WRITE: usize = 16 * 1024;
+pub const PIPELINE_MIN_WRITE: usize = 16 * 1024;
 
 struct RingState {
     ready: VecDeque<Vec<u8>>,
@@ -74,7 +74,7 @@ impl Drop for ActiveSlotGuard {
     }
 }
 
-pub(crate) struct TxPipeline {
+pub struct TxPipeline {
     state: Arc<Mutex<RingState>>,
     _slot: ActiveSlotGuard,
 }
@@ -100,7 +100,7 @@ impl TxPipeline {
     /// duplicated fd of `tcp`. Returns `None` if the concurrency cap is full or
     /// `dup`/`from_std` fails.
     #[cfg(unix)]
-    pub(crate) fn try_spawn_from_tcp(tcp: &tokio::net::TcpStream) -> Option<Self> {
+    pub fn try_spawn_from_tcp(tcp: &tokio::net::TcpStream) -> Option<Self> {
         use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
 
         // Claim a slot atomically without exceeding MAX_CONCURRENT_PIPELINES.
@@ -136,7 +136,7 @@ impl TxPipeline {
     }
 
     #[cfg(not(unix))]
-    pub(crate) fn try_spawn_from_tcp(_tcp: &tokio::net::TcpStream) -> Option<Self> {
+    pub fn try_spawn_from_tcp(_tcp: &tokio::net::TcpStream) -> Option<Self> {
         None
     }
 
@@ -230,11 +230,7 @@ impl TxPipeline {
 
     /// Acquire a recycled (or fresh) buffer for sealing if the queue has room.
     #[inline]
-    pub(crate) fn poll_acquire(
-        &self,
-        cx: &mut Context<'_>,
-        cap_hint: usize,
-    ) -> Poll<io::Result<Vec<u8>>> {
+    pub fn poll_acquire(&self, cx: &mut Context<'_>, cap_hint: usize) -> Poll<io::Result<Vec<u8>>> {
         let mut st = self.state.lock();
         if let Some(err) = st.error.take() {
             return Poll::Ready(Err(err));
@@ -260,7 +256,7 @@ impl TxPipeline {
 
     /// Push a sealed ciphertext buffer to the consumer task (strict FIFO).
     #[inline]
-    pub(crate) fn push(&self, buf: Vec<u8>) {
+    pub fn push(&self, buf: Vec<u8>) {
         if buf.is_empty() {
             let mut st = self.state.lock();
             if st.free.len() < MAX_IN_FLIGHT {
@@ -277,7 +273,7 @@ impl TxPipeline {
 
     /// Push a small control record (e.g. TLS 1.3 KeyUpdate) unconditionally
     /// without waiting for a slot so RX-triggered rekeying never deadlocks.
-    pub(crate) fn push_control(&self, buf: Vec<u8>) -> io::Result<()> {
+    pub fn push_control(&self, buf: Vec<u8>) -> io::Result<()> {
         let mut st = self.state.lock();
         if let Some(err) = st.error.take() {
             return Err(err);
@@ -296,7 +292,7 @@ impl TxPipeline {
     }
 
     /// Wait until all queued buffers have been written to the socket.
-    pub(crate) fn poll_flush(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_flush(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut st = self.state.lock();
         if let Some(err) = st.error.take() {
             return Poll::Ready(Err(err));
@@ -319,7 +315,7 @@ impl TxPipeline {
     }
 
     /// Drain all queued buffers and shut down the underlying write half.
-    pub(crate) fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut st = self.state.lock();
         if let Some(err) = st.error.take() {
             return Poll::Ready(Err(err));

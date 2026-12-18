@@ -1425,11 +1425,16 @@ async fn connect_transport(
         .sni
         .clone()
         .unwrap_or_else(|| node.host().to_string());
-    let mut tls = tokio::time::timeout(connect_timeout, connector.connect(&server_name, tcp))
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("AnyTLS TLS handshake timed out after {connect_timeout:?}")
-        })??;
+    let mut tls = tokio::time::timeout(
+        connect_timeout,
+        connector.connect_with_error_retainer(
+            &server_name,
+            tcp,
+            crate::proxy::retain_typed_io_error,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("AnyTLS TLS handshake timed out after {connect_timeout:?}"))??;
     tls.get_mut().activate();
     crate::runtime::flow_observation::milestone(
         crate::runtime::flow_observation::Milestone::TransportReady,

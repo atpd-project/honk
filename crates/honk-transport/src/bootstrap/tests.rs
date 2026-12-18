@@ -43,7 +43,7 @@ async fn test_resolve_literal_ip_skips_lookup() {
 
 #[tokio::test]
 async fn local_answers_bypass_network_admission_even_after_its_deadline() {
-    use crate::proxy::PacketRejection;
+    use honk_adapter::PacketRejection;
 
     let hosts = tokio::fs::read_to_string("/etc/hosts").await.unwrap();
     let localhost = hosts_addresses(&hosts, "localhost");
@@ -65,20 +65,19 @@ async fn local_answers_bypass_network_admission_even_after_its_deadline() {
     }
     #[cfg(feature = "owned-tasks")]
     {
-        let registry = crate::runtime::OutboundRuntimeRegistry::build(&[]).unwrap();
         let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
         let fut = resolve_records_with_admission(None, "pinned.invalid", fam, now, refuse);
-        let resolved = registry
-            .scope_pinned_dials("pinned.invalid", address, fut)
-            .await
-            .unwrap();
+        let resolved =
+            crate::admission::scope_standalone_pinned_dials("pinned.invalid", address, fut)
+                .await
+                .unwrap();
         assert_eq!(resolved.ips, vec![address]);
     }
 }
 
 #[tokio::test]
 async fn configured_admission_refusal_cannot_fall_back_to_hosts() {
-    use crate::proxy::{PacketRejection, packet_rejection};
+    use honk_adapter::PacketRejection;
 
     let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let resolver = BootstrapResolver::parse(&format!("udp://{}", silent.local_addr().unwrap()));
@@ -97,7 +96,7 @@ async fn configured_admission_refusal_cannot_fall_back_to_hosts() {
     .unwrap_err();
     assert_eq!(admissions, 1);
     assert_eq!(
-        packet_rejection(&anyhow::Error::new(error)),
+        crate::tasks::io_packet_rejection(&error),
         Some(PacketRejection::Capacity)
     );
     assert!(
@@ -280,7 +279,7 @@ async fn truncated_udp_answer_retries_over_tcp() {
     let parent = uuid::Uuid::new_v4();
     #[cfg(feature = "flow-observation")]
     let observer = {
-        use crate::runtime::flow_observation::{FlowContext, FlowObserver};
+        use crate::flow_observation::{FlowContext, FlowObserver};
         let events = std::sync::Arc::clone(&events);
         FlowObserver::new(
             FlowContext {
@@ -301,7 +300,7 @@ async fn truncated_udp_answer_retries_over_tcp() {
     assert_eq!(ips, vec![a]);
     #[cfg(feature = "flow-observation")]
     {
-        use crate::runtime::flow_observation::FlowEvent;
+        use crate::flow_observation::FlowEvent;
 
         set_global(Some(resolver));
         let ech = observer.scope(query_ech_config("ech.invalid")).await;
@@ -482,7 +481,7 @@ async fn test_query_ech_config_via_bootstrap_udp() {
 #[cfg(feature = "flow-observation")]
 #[tokio::test]
 async fn observed_bootstrap_lookup_preserves_source_lineage_and_cancellation() {
-    use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
+    use crate::flow_observation::{FlowContext, FlowEvent, FlowObserver};
     use std::sync::Arc;
     let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let captured = Arc::clone(&events);
@@ -516,7 +515,7 @@ async fn observed_bootstrap_lookup_preserves_source_lineage_and_cancellation() {
         server
     });
     let (records, selection) = observer
-        .scope(crate::runtime::flow_observation::observe_resolution(
+        .scope(crate::flow_observation::observe_resolution(
             resolver.query_family(
                 "target.example",
                 1,
@@ -736,7 +735,7 @@ async fn parse_answers_validates_rcodes_cname_ttl_and_nxdomain_fallback() {
 
 #[tokio::test]
 async fn bootstrap_deadlines_bound_tcp_upgrade_and_skip_expired_fallback() {
-    use crate::proxy::{PacketRejection, packet_rejection};
+    use honk_adapter::PacketRejection;
     use tokio::io::AsyncReadExt;
 
     let ms = Duration::from_millis;
@@ -753,7 +752,7 @@ async fn bootstrap_deadlines_bound_tcp_upgrade_and_skip_expired_fallback() {
         .await
         .unwrap_err();
     assert_eq!((n, err.kind()), (1, io::ErrorKind::TimedOut));
-    assert_eq!(packet_rejection(&anyhow::Error::new(err)), None);
+    assert_eq!(crate::tasks::io_packet_rejection(&err), None);
 
     let (tcp, udp) = bind_tcp_udp_pair().await;
     let addr = udp.local_addr().unwrap();

@@ -8,7 +8,7 @@ use super::path_health::{
     elapsed_since_millis, path_now_millis, path_state, should_retire_path,
 };
 use super::*;
-use crate::proxy::QuicSendToken;
+use honk_adapter::QuicSendToken;
 use std::sync::atomic::Ordering;
 
 fn health(last_ack: u64, epoch: u64, waiting: bool) -> QuicPathHealth {

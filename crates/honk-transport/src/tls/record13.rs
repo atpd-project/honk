@@ -27,7 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::transport_quality::tcp::ObservedTcp;
 use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
-pub(crate) trait PipelineTcp {
+pub trait PipelineTcp {
     fn pipeline_tcp(&self) -> Option<&tokio::net::TcpStream> {
         None
     }
@@ -500,7 +500,7 @@ impl<S> std::fmt::Debug for FallbackBoringStream<S> {
 
 impl<S> FallbackBoringStream<S> {
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &S {
+    pub fn get_ref(&self) -> &S {
         self.0
             .get_ref()
             .stream
@@ -508,7 +508,7 @@ impl<S> FallbackBoringStream<S> {
             .expect(FALLBACK_KEEPS_STREAM)
     }
 
-    pub(crate) fn get_mut(&mut self) -> &mut S {
+    pub fn get_mut(&mut self) -> &mut S {
         self.0
             .get_mut()
             .stream
@@ -708,11 +708,11 @@ impl<S> Tls13RecordStream<S> {
     }
 
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &S {
+    pub fn get_ref(&self) -> &S {
         &self.inner
     }
 
-    pub(crate) fn get_mut(&mut self) -> &mut S {
+    pub fn get_mut(&mut self) -> &mut S {
         &mut self.inner
     }
 
@@ -1496,14 +1496,14 @@ pub enum FastTlsStream<S> {
 
 impl<S> FastTlsStream<S> {
     #[cfg(any(unix, test))]
-    pub(crate) fn get_ref(&self) -> &S {
+    pub fn get_ref(&self) -> &S {
         match self {
             Self::Record13(s) => s.get_ref(),
             Self::Boring(s) => s.get_ref(),
         }
     }
 
-    pub(crate) fn get_mut(&mut self) -> &mut S {
+    pub fn get_mut(&mut self) -> &mut S {
         match self {
             Self::Record13(s) => s.get_mut(),
             Self::Boring(s) => s.get_mut(),

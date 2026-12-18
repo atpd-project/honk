@@ -8,15 +8,15 @@ use tokio::net::TcpStream;
 
 /// Low-level socket options shared between [`crate::dialer::OutboundDialer`] and `util`.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SocketDialOptions {
-    pub(crate) mark: Option<u32>,
-    pub(crate) bind_interface: Option<String>,
-    pub(crate) bind_addr_v4: Option<Ipv4Addr>,
-    pub(crate) bind_addr_v6: Option<Ipv6Addr>,
+pub struct SocketDialOptions {
+    pub mark: Option<u32>,
+    pub bind_interface: Option<String>,
+    pub bind_addr_v4: Option<Ipv4Addr>,
+    pub bind_addr_v6: Option<Ipv6Addr>,
     #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
-    pub(crate) tcp_fast_open: bool,
-    pub(crate) tcp_multi_path: bool,
-    pub(crate) udp_fragment: Option<bool>,
+    pub tcp_fast_open: bool,
+    pub tcp_multi_path: bool,
+    pub udp_fragment: Option<bool>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -32,7 +32,7 @@ const EINPROGRESS: i32 = libc::EINPROGRESS;
 /// A failed TCP connect to the proxy endpoint, before any proxy handshake.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(crate) struct ProxyConnectFailure(#[source] io::Error);
+pub struct ProxyConnectFailure(#[source] io::Error);
 
 static BYPASS_MARK: OnceLock<u32> = OnceLock::new();
 
@@ -286,13 +286,13 @@ pub async fn connect_marked_addr(
     connect_addr_with_options(addr, &opts, connect_timeout, false).await
 }
 
-pub(crate) async fn connect_addr_with_options(
+pub async fn connect_addr_with_options(
     addr: SocketAddr,
     opts: &SocketDialOptions,
     connect_timeout: Duration,
     proxy: bool,
 ) -> io::Result<TcpStream> {
-    use crate::runtime::flow_observation::{
+    use crate::flow_observation::{
         ResolutionLocation, TransportAttempt, TransportError, TransportStatus,
     };
     let mut attempt = TransportAttempt::start(Some(addr), ResolutionLocation::Unknown);
@@ -384,7 +384,7 @@ pub async fn connect_marked(
     connect_with_options(addr, &opts, connect_timeout, false).await
 }
 
-pub(crate) async fn connect_with_options(
+pub async fn connect_with_options(
     addr: &str,
     opts: &SocketDialOptions,
     connect_timeout: Duration,
@@ -404,8 +404,7 @@ pub(crate) async fn connect_with_options(
     // wrapper above this one; inert builds keep their unboxed resolver.
     #[cfg(feature = "flow-observation")]
     let resolution = Box::pin(resolution);
-    let (resolution, selection) =
-        crate::runtime::flow_observation::observe_resolution(resolution).await;
+    let (resolution, selection) = crate::flow_observation::observe_resolution(resolution).await;
     let addrs: Vec<_> = resolution?
         .into_iter()
         .map(|ip| SocketAddr::new(ip, port))
@@ -430,7 +429,7 @@ pub(crate) async fn connect_with_options(
     })
 }
 
-pub(crate) async fn connect_addrs_with_options(
+pub async fn connect_addrs_with_options(
     addrs: &[SocketAddr],
     opts: &SocketDialOptions,
     connect_timeout: Duration,
@@ -477,7 +476,7 @@ pub fn marked_udp_socket(bind_addr: SocketAddr) -> io::Result<std::net::UdpSocke
     marked_udp_socket_with_mark(bind_addr, bypass_mark())
 }
 
-pub(crate) fn marked_udp_socket_with_mark(
+pub fn marked_udp_socket_with_mark(
     bind_addr: SocketAddr,
     mark: u32,
 ) -> io::Result<std::net::UdpSocket> {
@@ -488,7 +487,7 @@ pub(crate) fn marked_udp_socket_with_mark(
     marked_udp_socket_with_options(bind_addr, &opts)
 }
 
-pub(crate) fn marked_udp_socket_with_options(
+pub fn marked_udp_socket_with_options(
     bind_addr: SocketAddr,
     opts: &SocketDialOptions,
 ) -> io::Result<std::net::UdpSocket> {

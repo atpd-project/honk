@@ -5,8 +5,6 @@ use std::net::IpAddr;
 use std::sync::{Arc, LazyLock};
 use std::task::Poll;
 
-use super::OutboundRuntimeRegistry;
-
 type ServerPin = (Box<str>, IpAddr);
 
 /// Addresses selected by a probe's captured resolver for its physical entry.
@@ -53,10 +51,13 @@ struct DialAdmission {
 }
 
 impl DialAdmission {
-    fn for_registry(registry: &OutboundRuntimeRegistry) -> Self {
+    fn for_gates(
+        generation: &Arc<tokio::sync::Semaphore>,
+        process: &Arc<tokio::sync::Semaphore>,
+    ) -> Self {
         Self {
-            generation: Arc::clone(&registry.dial_semaphore),
-            process: Arc::clone(&registry.dial_ceiling_semaphore),
+            generation: Arc::clone(generation),
+            process: Arc::clone(process),
             endpoints: PinnedServers::default(),
         }
     }
@@ -65,9 +66,12 @@ impl DialAdmission {
         STANDALONE_DIAL_ADMISSION.clone()
     }
 
-    fn matches_registry(&self, registry: &OutboundRuntimeRegistry) -> bool {
-        Arc::ptr_eq(&self.generation, &registry.dial_semaphore)
-            && Arc::ptr_eq(&self.process, &registry.dial_ceiling_semaphore)
+    fn matches_gates(
+        &self,
+        generation: &Arc<tokio::sync::Semaphore>,
+        process: &Arc<tokio::sync::Semaphore>,
+    ) -> bool {
+        Arc::ptr_eq(&self.generation, generation) && Arc::ptr_eq(&self.process, process)
     }
 
     async fn acquire(self) -> DialPermit {
@@ -222,21 +226,21 @@ pub struct DialPermit {
 /// Captured logical operation state for spawned child work. Clones share
 /// successful permits and the first-dial callback with their parent.
 #[derive(Clone)]
-pub(crate) struct CapturedDialScope(
+pub struct CapturedDialScope(
     Arc<DialScope>,
     Option<super::flow_observation::FlowObserver>,
     #[cfg(feature = "owned-tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
 );
 
 impl CapturedDialScope {
-    pub(crate) fn without_observer(mut self) -> Self {
+    pub fn without_observer(mut self) -> Self {
         self.1 = None;
         self
     }
 
     /// One physical TCP/TLS/H2 setup, with independent retained credits and the
     /// initiating operation's existing cancellation/start feedback.
-    pub(crate) fn physical_setup(&self) -> Self {
+    pub fn physical_setup(&self) -> Self {
         Self(
             Arc::new(DialScope {
                 admission: self.0.admission.clone(),
@@ -249,7 +253,7 @@ impl CapturedDialScope {
         )
     }
 
-    pub(crate) fn is_waiting_for_admission(&self) -> bool {
+    pub fn is_waiting_for_admission(&self) -> bool {
         self.0.is_waiting_for_admission()
     }
 
@@ -262,7 +266,7 @@ impl CapturedDialScope {
         )
     }
 
-    pub(crate) fn scope<F>(self, future: F) -> impl Future<Output = F::Output>
+    pub fn scope<F>(self, future: F) -> impl Future<Output = F::Output>
     where
         F: Future,
     {
@@ -294,7 +298,7 @@ impl CapturedDialScope {
 /// Reusable admission identity for autonomous dial operations. Each scoped
 /// future receives its own permit-holding operation scope.
 #[derive(Clone)]
-pub(crate) struct CapturedDialAdmission(
+pub struct CapturedDialAdmission(
     DialAdmission,
     #[cfg(feature = "owned-tasks")] Option<std::sync::Weak<super::tasks::TaskOwner>>,
 );
@@ -308,7 +312,7 @@ impl CapturedDialAdmission {
         )
     }
 
-    pub(crate) async fn scope<F>(self, future: F) -> F::Output
+    pub async fn scope<F>(self, future: F) -> F::Output
     where
         F: Future,
     {
@@ -321,7 +325,7 @@ impl CapturedDialAdmission {
     }
 }
 
-pub(crate) fn capture_dial_scope() -> CapturedDialScope {
+pub fn capture_dial_scope() -> CapturedDialScope {
     DIAL_SCOPE
         .try_with(|scope| {
             CapturedDialScope(
@@ -334,7 +338,7 @@ pub(crate) fn capture_dial_scope() -> CapturedDialScope {
         .unwrap_or_else(|_| CapturedDialScope::standalone())
 }
 
-pub(crate) fn try_capture_dial_admission() -> Option<CapturedDialAdmission> {
+pub fn try_capture_dial_admission() -> Option<CapturedDialAdmission> {
     DIAL_SCOPE
         .try_with(|scope| {
             CapturedDialAdmission(
@@ -346,11 +350,11 @@ pub(crate) fn try_capture_dial_admission() -> Option<CapturedDialAdmission> {
         .ok()
 }
 
-pub(crate) fn capture_dial_admission() -> CapturedDialAdmission {
+pub fn capture_dial_admission() -> CapturedDialAdmission {
     try_capture_dial_admission().unwrap_or_else(CapturedDialAdmission::standalone)
 }
 
-pub(crate) fn pinned_server_address(host: &str) -> Option<IpAddr> {
+pub fn pinned_server_address(host: &str) -> Option<IpAddr> {
     DIAL_SCOPE
         .try_with(|scope| {
             let (primary, secondary) = scope.admission.endpoints.0.as_deref()?;
@@ -363,7 +367,7 @@ pub(crate) fn pinned_server_address(host: &str) -> Option<IpAddr> {
         .flatten()
 }
 
-pub(crate) async fn admit_physical_dial<T, E, F>(future: F) -> Result<T, E>
+pub async fn admit_physical_dial<T, E, F>(future: F) -> Result<T, E>
 where
     F: Future<Output = Result<T, E>>,
 {
@@ -372,7 +376,7 @@ where
 
 /// Reuse one retained permit only after dropping a socket dialed in this scope.
 /// Supplied sockets must acquire fresh admission even when siblings hold permits.
-pub(crate) async fn admit_replacement_dial<T, E, F>(future: F, reuse_existing: bool) -> Result<T, E>
+pub async fn admit_replacement_dial<T, E, F>(future: F, reuse_existing: bool) -> Result<T, E>
 where
     F: Future<Output = Result<T, E>>,
 {
@@ -406,84 +410,102 @@ where
 ///
 /// Reused sessions and QUIC connections have no new physical admission to
 /// trigger the callback before their logical open can block.
-pub(crate) fn start_scoped_dial() {
+pub fn start_scoped_dial() {
     let _ = DIAL_SCOPE.try_with(|scope| scope.start());
 }
 
-impl OutboundRuntimeRegistry {
-    /// Configured admission ceiling for this immutable generation.
-    pub fn dial_limit(&self) -> usize {
-        self.dial_limit
-    }
+/// Acquire generation-local admission before the shared process gate so
+/// low configured limits cannot hoard process capacity while waiting.
+pub async fn acquire_dial_permit_for_gates(
+    generation: &Arc<tokio::sync::Semaphore>,
+    process: &Arc<tokio::sync::Semaphore>,
+) -> DialPermit {
+    DialAdmission::for_gates(generation, process)
+        .acquire()
+        .await
+}
 
-    /// Acquire generation-local admission before the shared process gate so
-    /// low configured limits cannot hoard process capacity while waiting.
-    pub async fn acquire_dial_permit(&self) -> DialPermit {
-        DialAdmission::for_registry(self).acquire().await
+/// Bind pre-resolved entry addresses to this operation and its session factories.
+#[cfg(feature = "owned-tasks")]
+pub async fn scope_server_pins_for_gates<F>(
+    generation: &Arc<tokio::sync::Semaphore>,
+    process: &Arc<tokio::sync::Semaphore>,
+    pins: PinnedServers,
+    future: F,
+) -> F::Output
+where
+    F: Future,
+{
+    if pins.0.is_none() {
+        return scope_dials_for_gates(generation, process, future).await;
     }
+    let mut admission = DialAdmission::for_gates(generation, process);
+    admission.endpoints = pins;
+    DIAL_SCOPE
+        .scope(DialScope::new(admission, None), future)
+        .await
+}
 
-    /// Pin one configured server while keeping its TLS and request authority.
-    #[cfg(feature = "owned-tasks")]
-    pub async fn scope_pinned_dials<F>(&self, host: &str, ip: IpAddr, future: F) -> F::Output
-    where
-        F: Future,
-    {
-        self.scope_server_pins(PinnedServers::new((host, ip), None), future)
-            .await
-    }
+/// Pin one configured server against the standalone admission gate.
+#[cfg(feature = "owned-tasks")]
+pub async fn scope_standalone_pinned_dials<F>(host: &str, ip: IpAddr, future: F) -> F::Output
+where
+    F: Future,
+{
+    let mut admission = DialAdmission::standalone();
+    admission.endpoints = PinnedServers::new((host, ip), None);
+    DIAL_SCOPE
+        .scope(DialScope::new(admission, None), future)
+        .await
+}
 
-    /// Bind pre-resolved entry addresses to this operation and its session factories.
-    #[cfg(feature = "owned-tasks")]
-    pub async fn scope_server_pins<F>(&self, pins: PinnedServers, future: F) -> F::Output
-    where
-        F: Future,
+/// Bind physical attempts made by `future` to the given generation/process gates.
+pub async fn scope_dials_for_gates<F>(
+    generation: &Arc<tokio::sync::Semaphore>,
+    process: &Arc<tokio::sync::Semaphore>,
+    future: F,
+) -> F::Output
+where
+    F: Future,
+{
+    if DIAL_SCOPE
+        .try_with(|scope| scope.admission.matches_gates(generation, process))
+        .unwrap_or(false)
     {
-        if pins.0.is_none() {
-            return self.scope_dials(future).await;
-        }
-        let mut admission = DialAdmission::for_registry(self);
-        admission.endpoints = pins;
-        DIAL_SCOPE
-            .scope(DialScope::new(admission, None), future)
-            .await
+        return future.await;
     }
-    /// Bind physical attempts made by `future` to this generation's gates.
-    /// Nested dispatch through the same registry keeps the existing scope.
-    pub async fn scope_dials<F>(&self, future: F) -> F::Output
-    where
-        F: Future,
-    {
-        if DIAL_SCOPE
-            .try_with(|scope| scope.admission.matches_registry(self))
-            .unwrap_or(false)
-        {
-            return future.await;
-        }
-        DIAL_SCOPE
-            .scope(
-                DialScope::new(DialAdmission::for_registry(self), None),
-                future,
-            )
-            .await
-    }
+    DIAL_SCOPE
+        .scope(
+            DialScope::new(DialAdmission::for_gates(generation, process), None),
+            future,
+        )
+        .await
+}
 
-    /// Create a logical dial scope whose start callback fires only once.
-    pub fn dial_scope<C>(&self, on_start: C) -> Arc<DialScope>
-    where
-        C: FnOnce() + Send + 'static,
-    {
-        DialScope::new(DialAdmission::for_registry(self), Some(Box::new(on_start)))
-    }
-    /// Rebind autonomous pooled replacement dials after this generation is
-    /// published. Reused pools must stop consulting the predecessor's gate.
-    pub fn activate_background_dial_admission(&self) {
-        let admission = DialAdmission::for_registry(self);
-        for runtime in self.nodes.values() {
-            runtime.bind_dial_admission(&CapturedDialAdmission(
-                admission.clone(),
-                #[cfg(feature = "owned-tasks")]
-                runtime.task_owner.as_ref().map(Arc::downgrade),
-            ));
-        }
-    }
+/// Create a logical dial scope whose start callback fires only once.
+pub fn dial_scope_for_gates<C>(
+    generation: &Arc<tokio::sync::Semaphore>,
+    process: &Arc<tokio::sync::Semaphore>,
+    on_start: C,
+) -> Arc<DialScope>
+where
+    C: FnOnce() + Send + 'static,
+{
+    DialScope::new(
+        DialAdmission::for_gates(generation, process),
+        Some(Box::new(on_start)),
+    )
+}
+
+/// Build a [`CapturedDialAdmission`] bound to the given generation/process gates.
+pub fn captured_dial_admission_for_gates(
+    generation: &Arc<tokio::sync::Semaphore>,
+    process: &Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "owned-tasks")] owner: Option<std::sync::Weak<super::tasks::TaskOwner>>,
+) -> CapturedDialAdmission {
+    CapturedDialAdmission(
+        DialAdmission::for_gates(generation, process),
+        #[cfg(feature = "owned-tasks")]
+        owner,
+    )
 }

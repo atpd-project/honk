@@ -8,10 +8,10 @@ use std::task::{Context, Poll};
 use anyhow::Context as _;
 use boring::ssl::{SslAcceptor, SslMethod, SslVerifyMode, SslVersion};
 use honk_config::inbound::{ClientAuthType, InboundTlsConfig};
-use honk_outbound::quic::boring::{
+use honk_transport::quic::boring::{
     BoringQuicServerConfig, ServerClientAuth, configure_server_pem_and_client_auth,
 };
-use honk_outbound::tls::FastTlsStream;
+use honk_transport::tls::FastTlsStream;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
@@ -116,7 +116,7 @@ impl ServerTlsAcceptor {
 
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
         builder.set_read_ahead(true);
-        builder.set_keylog_callback(honk_outbound::tls::capture_tls13_keylog);
+        builder.set_keylog_callback(honk_transport::tls::capture_tls13_keylog);
         configure_server_pem_and_client_auth(
             &mut builder,
             &cert_pem,
@@ -142,7 +142,7 @@ impl ServerTlsAcceptor {
 
     pub(crate) async fn accept(&self, stream: TcpStream) -> io::Result<Option<AcceptedTlsStream>> {
         match self {
-            Self::Standard(acceptor) => honk_outbound::tls::accept_fast_tcp(acceptor, stream)
+            Self::Standard(acceptor) => honk_transport::tls::accept_fast_tcp(acceptor, stream)
                 .await
                 .map(|s| Some(AcceptedTlsStream::Standard(s))),
             Self::Reality(rcfg) => match reality::accept(stream, rcfg).await? {

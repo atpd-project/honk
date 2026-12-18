@@ -11,11 +11,11 @@
 //! AnyTLS, VLESS H2MUX, and VLESS Mux.Cool own node-local session pools here;
 //! QUIC protocols own their per-node client (and shared connection) here.
 
-mod admission;
+use honk_transport::admission;
 pub mod flow_observation;
 mod pooled;
 mod route;
-mod tasks;
+use honk_transport::tasks;
 pub use route::{MAX_ROUTE_RUNTIMES, RouteRuntime};
 pub use tasks::TaskOwner;
 pub use tasks::TaskScope;
@@ -1403,6 +1403,83 @@ impl OutboundRuntimeRegistry {
                 continue;
             }
             runtime.close().await;
+        }
+    }
+
+    /// Configured admission ceiling for this immutable generation.
+    pub fn dial_limit(&self) -> usize {
+        self.dial_limit
+    }
+
+    /// Acquire generation-local admission before the shared process gate so
+    /// low configured limits cannot hoard process capacity while waiting.
+    pub async fn acquire_dial_permit(&self) -> DialPermit {
+        admission::acquire_dial_permit_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore)
+            .await
+    }
+
+    /// Pin one configured server while keeping its TLS and request authority.
+    #[cfg(feature = "owned-tasks")]
+    pub async fn scope_pinned_dials<F>(
+        &self,
+        host: &str,
+        ip: std::net::IpAddr,
+        future: F,
+    ) -> F::Output
+    where
+        F: Future,
+    {
+        self.scope_server_pins(PinnedServers::new((host, ip), None), future)
+            .await
+    }
+
+    /// Bind pre-resolved entry addresses to this operation and its session factories.
+    #[cfg(feature = "owned-tasks")]
+    pub async fn scope_server_pins<F>(&self, pins: PinnedServers, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_server_pins_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            pins,
+            future,
+        )
+        .await
+    }
+
+    /// Bind physical attempts made by `future` to this generation's gates.
+    /// Nested dispatch through the same registry keeps the existing scope.
+    pub async fn scope_dials<F>(&self, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_dials_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore, future)
+            .await
+    }
+
+    /// Create a logical dial scope whose start callback fires only once.
+    pub fn dial_scope<C>(&self, on_start: C) -> Arc<DialScope>
+    where
+        C: FnOnce() + Send + 'static,
+    {
+        admission::dial_scope_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            on_start,
+        )
+    }
+
+    /// Rebind autonomous pooled replacement dials after this generation is
+    /// published. Reused pools must stop consulting the predecessor's gate.
+    pub(crate) fn activate_background_dial_admission(&self) {
+        for runtime in self.nodes.values() {
+            runtime.bind_dial_admission(&admission::captured_dial_admission_for_gates(
+                &self.dial_semaphore,
+                &self.dial_ceiling_semaphore,
+                #[cfg(feature = "owned-tasks")]
+                runtime.task_owner.as_ref().map(Arc::downgrade),
+            ));
         }
     }
 }

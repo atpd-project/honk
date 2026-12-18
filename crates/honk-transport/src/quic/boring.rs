@@ -548,7 +548,7 @@ pub struct BoringQuicOptions {
     /// Chrome ClientHello fingerprint.
     pub chrome: bool,
     /// Optional explicit uTLS profile (overrides `chrome` when `Some`).
-    pub(crate) utls_profile: Option<crate::tls::UtlsProfile>,
+    pub utls_profile: Option<crate::tls::UtlsProfile>,
     /// Static ECHConfigList; when `chrome` is set, ECH GREASE applies if no
     /// supported ECHConfig is selected.
     pub ech_config_list: Option<Arc<Vec<u8>>>,

@@ -16,6 +16,7 @@ honk-config.workspace = true
 honk-netstack = { workspace = true, features = ["sharded"] }
 honk-outbound.workspace = true
 honk-tailscale.workspace = true
+honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true

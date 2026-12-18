@@ -32,7 +32,7 @@ pub(super) fn path_state(epoch: u64, waiting: bool) -> u64 {
 }
 
 impl QuicPathHealth {
-    pub(crate) fn new(conn: &Connection) -> Arc<Self> {
+    pub fn new(conn: &Connection) -> Arc<Self> {
         let stats = conn.stats();
         let now = path_now_millis();
         let rtt = stats.path.rtt;
@@ -56,19 +56,19 @@ impl QuicPathHealth {
         })
     }
 
-    pub(crate) fn send_timeout(&self) -> Duration {
+    pub fn send_timeout(&self) -> Duration {
         Duration::from_millis(self.send_timeout_ms.load(Ordering::Acquire).max(1))
     }
 
-    pub(crate) fn enable_telemetry(&self) {
+    pub fn enable_telemetry(&self) {
         self.telemetry_enabled.store(true, Ordering::Release);
     }
 
-    pub(crate) fn telemetry_enabled(&self) -> bool {
+    pub fn telemetry_enabled(&self) -> bool {
         self.telemetry_enabled.load(Ordering::Acquire)
     }
 
-    pub(crate) fn record_session_rx_drop(&self) {
+    pub fn record_session_rx_drop(&self) {
         if self.telemetry_enabled() {
             record_quic_session_rx_drop();
         }
@@ -212,16 +212,16 @@ impl QuicPathHealth {
         self.sampled_acked_packets.load(Ordering::Acquire)
     }
 
-    pub(crate) fn record_send_started(&self, conn: &Connection) -> crate::proxy::QuicSendToken {
+    pub fn record_send_started(&self, conn: &Connection) -> honk_adapter::QuicSendToken {
         self.refresh_sample(conn);
         loop {
             if self.path_stalled.load(Ordering::Acquire) {
-                return crate::proxy::QuicSendToken::INACTIVE;
+                return honk_adapter::QuicSendToken::INACTIVE;
             }
             let state = self.ack_state.load(Ordering::Acquire);
             if state & PATH_MUTATING != 0 {
                 if self.path_stalled.load(Ordering::Acquire) {
-                    return crate::proxy::QuicSendToken::INACTIVE;
+                    return honk_adapter::QuicSendToken::INACTIVE;
                 }
                 std::hint::spin_loop();
                 continue;
@@ -231,7 +231,7 @@ impl QuicPathHealth {
                 .sampled_sent_ack_eliciting_packets
                 .load(Ordering::Acquire);
             if state == self.ack_state.load(Ordering::Acquire) {
-                return crate::proxy::QuicSendToken::new(
+                return honk_adapter::QuicSendToken::new(
                     path_epoch(state),
                     ack_baseline,
                     sent_baseline,
@@ -243,7 +243,7 @@ impl QuicPathHealth {
     /// and its packet accounting counts.
     pub(super) fn complete_send(
         &self,
-        token: crate::proxy::QuicSendToken,
+        token: honk_adapter::QuicSendToken,
         observed_acks: u64,
     ) -> bool {
         if !token.is_active() {
@@ -303,18 +303,14 @@ impl QuicPathHealth {
         }
     }
 
-    pub(crate) fn record_send_success(
-        &self,
-        token: crate::proxy::QuicSendToken,
-        conn: &Connection,
-    ) {
+    pub fn record_send_success(&self, token: honk_adapter::QuicSendToken, conn: &Connection) {
         let observed = self.refresh_sample(conn);
         self.complete_send(token, observed);
     }
 
-    pub(crate) fn record_send_timeout(
+    pub fn record_send_timeout(
         &self,
-        token: crate::proxy::QuicSendToken,
+        token: honk_adapter::QuicSendToken,
         conn: &Connection,
     ) -> bool {
         let observed = self.refresh_sample(conn);
@@ -323,7 +319,7 @@ impl QuicPathHealth {
 
     /// A failed or cancelled send yields no path evidence beyond ACKs the
     /// sampler already published.
-    pub(crate) fn record_send_failure(&self, token: crate::proxy::QuicSendToken) {
+    pub fn record_send_failure(&self, token: honk_adapter::QuicSendToken) {
         if token.is_active() {
             self.note_ack_progress(self.sampled_acked_packets.load(Ordering::Acquire));
         }
@@ -398,7 +394,7 @@ impl QuicPathHealth {
         Duration::from_millis(self.path_stall_timeout_ms.load(Ordering::Acquire).max(1))
     }
 
-    pub(crate) fn is_stalled(&self) -> bool {
+    pub fn is_stalled(&self) -> bool {
         self.path_stalled.load(Ordering::Acquire)
     }
 }
@@ -439,8 +435,8 @@ fn quic_path_stall_timeout_from_rtt(rtt: Duration) -> Duration {
 /// local send deadline is congestion queueing, not path evidence: Quinn
 /// parks the send until congestion control frees capacity. Any new packet
 /// acknowledgement clears the clock.
-pub(crate) fn spawn_quic_path_watchdog(conn: Connection, health: Arc<QuicPathHealth>) {
-    let _ = crate::runtime::spawn_owned(async move {
+pub fn spawn_quic_path_watchdog(conn: Connection, health: Arc<QuicPathHealth>) {
+    let _ = crate::tasks::spawn_owned(async move {
         let mut ticker = tokio::time::interval_at(
             tokio::time::Instant::now() + PATH_WATCH_INTERVAL,
             PATH_WATCH_INTERVAL,

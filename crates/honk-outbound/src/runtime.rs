@@ -441,7 +441,7 @@ where
 }
 
 impl NodeRuntime {
-    pub(crate) fn matches_config(&self, node: &Node) -> bool {
+    pub fn matches_config(&self, node: &Node) -> bool {
         same_node_config(&self.node, node)
     }
 

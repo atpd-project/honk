@@ -592,6 +592,35 @@ define_dns_server! {
     }
 }
 
+/// Predefined entry value for a `hosts` DNS server (single IP, IP list, or domain name).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HostsDnsPredefinedValue {
+    Address(std::net::IpAddr),
+    Domain(String),
+    Addresses(Vec<std::net::IpAddr>),
+}
+
+fn deserialize_hosts_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<StringOrVec>::deserialize(d)?
+        .map(StringOrVec::into_vec)
+        .unwrap_or_default())
+}
+
+define_dns_server! {
+    /// Static hosts DNS server (`"type": "hosts"`).
+    pub struct HostsDnsServer {
+        #[serde(
+            default,
+            deserialize_with = "deserialize_hosts_path",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        pub path: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub predefined: BTreeMap<String, HostsDnsPredefinedValue>,
+    }
+}
+
 /// Typed `sing-box` 1.12+ DNS server entry (`dns.servers[]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -610,6 +639,7 @@ pub enum DnsServer {
     Group(GroupDnsServer),
     Rcode(RcodeDnsServer),
     FakeIp(DnsFakeIpConfig),
+    Hosts(HostsDnsServer),
 }
 
 fn deserialize_dns_server_headers<'de, D: serde::Deserializer<'de>>(
@@ -830,7 +860,7 @@ impl DnsServer {
 
     pub fn to_upstream(&self) -> Option<DnsUpstream> {
         match self {
-            DnsServer::Rcode(_) | DnsServer::FakeIp(_) => None,
+            DnsServer::Rcode(_) | DnsServer::FakeIp(_) | DnsServer::Hosts(_) => None,
             DnsServer::Local(w) => Some(DnsUpstream {
                 name: if w.tag.trim().is_empty() {
                     "local".to_owned()
@@ -1103,9 +1133,12 @@ impl DnsConfig {
 
     /// Return whether any non-synthetic DNS upstream server is configured.
     pub fn has_upstreams(&self) -> bool {
-        self.servers
-            .iter()
-            .any(|s| !matches!(s, DnsServer::Rcode(_) | DnsServer::FakeIp(_)))
+        self.servers.iter().any(|s| {
+            !matches!(
+                s,
+                DnsServer::Rcode(_) | DnsServer::FakeIp(_) | DnsServer::Hosts(_)
+            )
+        })
     }
 
     /// Return the configured FakeIP server, if any.
@@ -2261,5 +2294,44 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn hosts_server_roundtrip_and_deserialization() {
+        let json = r#"{
+            "servers": [
+                {
+                    "tag": "hosts",
+                    "type": "hosts",
+                    "path": ["/etc/hosts", "/etc/hosts.local"],
+                    "predefined": {
+                        "single.example": "127.0.0.1",
+                        "multi.example": ["127.0.0.1", "::1"],
+                        "alias.example": "target.example"
+                    }
+                }
+            ]
+        }"#;
+        let cfg: DnsConfig = serde_json::from_str(json).expect("parse hosts dns config");
+        assert!(!cfg.has_upstreams());
+        let rt: DnsConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(rt, cfg);
+
+        let single_path: DnsServer =
+            serde_json::from_str(r#"{"tag":"h","type":"hosts","path":"/etc/hosts"}"#)
+                .expect("parse single path");
+        assert_eq!(
+            single_path,
+            DnsServer::Hosts(HostsDnsServer {
+                tag: "h".to_owned(),
+                path: vec!["/etc/hosts".to_owned()],
+                predefined: BTreeMap::new(),
+            })
+        );
+
+        assert!(
+            serde_json::from_str::<DnsServer>(r#"{"tag":"h","type":"hosts","unknown":true}"#)
+                .is_err()
+        );
     }
 }

@@ -166,15 +166,26 @@ pub async fn handle_clash_command_with_native(
 
     let cmd = cli.command.as_ref().expect("subcommand required");
     let read_config = || -> anyhow::Result<Config> {
+        let parse_strict = |text: &str| -> anyhow::Result<Config> {
+            let mut diagnostics = Vec::new();
+            let result = Config::check_sing_box_strict_with_diagnostics(text, &mut diagnostics);
+            for d in diagnostics.iter().filter(|d| !d.terminal) {
+                tracing::warn!(code = d.code, setting = %d.setting, "{}", d.message);
+            }
+            Ok(result.map_err(|e| e.into_legacy())?)
+        };
         match cli.store {
-            ConfigStore::File => Ok(Config::from_file(cli.config.to_str().unwrap())?),
+            ConfigStore::File => {
+                let text = std::fs::read_to_string(&cli.config)?;
+                parse_strict(&text)
+            }
             #[cfg(feature = "native-api")]
             ConfigStore::Db => {
                 let bridge = native_bridge.ok_or_else(|| {
                     anyhow::anyhow!("--store db requires a registered native-api bridge")
                 })?;
                 let text = bridge.export_db(&cli.data_dir, true)?;
-                Ok(Config::from_json_str(&text)?)
+                parse_strict(&text)
             }
             #[cfg(not(feature = "native-api"))]
             ConfigStore::Db => anyhow::bail!("--store db needs the native-api feature"),

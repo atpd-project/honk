@@ -17,11 +17,7 @@ async fn successful_offer_releases_reusable_admission_permit() {
         .await;
     pool_a.set_dial_admission(admission);
 
-    let offer_admission = pool_a
-        .dial_admission
-        .read()
-        .clone()
-        .expect("test pool admission bound");
+    let offer_admission = pool_a.dial_admission().expect("test pool admission bound");
     offer_admission
         .scope(pool_a.offer(|| async {
             crate::runtime::admit_physical_dial(async {

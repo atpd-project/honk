@@ -68,12 +68,8 @@ async fn detached_capacity_refusal_is_health_neutral_and_rolls_back() {
     let held = session.try_reserve().unwrap();
     let error = reservation.attach(&session).unwrap_err();
     assert_eq!(
-        crate::proxy::packet_rejection(&error),
-        Some(crate::proxy::PacketRejection::Capacity)
-    );
-    assert_eq!(
-        crate::ScoreOutcome::from_error(&error),
-        crate::ScoreOutcome::Rejected
+        crate::error::packet_rejection(&error),
+        Some(honk_adapter::PacketRejection::Capacity)
     );
 
     drop(reservation);

@@ -27,7 +27,7 @@ mod reality_wire_tests;
 pub mod runtime;
 mod score_outcome;
 pub(crate) mod session;
-pub mod shared_error;
+pub use honk_transport::shared_error;
 #[cfg(test)]
 mod test_support;
 

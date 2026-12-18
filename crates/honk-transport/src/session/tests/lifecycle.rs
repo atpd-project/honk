@@ -10,7 +10,7 @@ async fn caller_cancel_does_not_stop_shared_dial() {
     let events = Arc::new(Mutex::new(Vec::new()));
     #[cfg(feature = "flow-observation")]
     let observer = {
-        use crate::runtime::flow_observation::{FlowContext, FlowObserver};
+        use crate::flow_observation::{FlowContext, FlowObserver};
         let events = Arc::clone(&events);
         FlowObserver::new(
             FlowContext {
@@ -39,8 +39,8 @@ async fn caller_cancel_does_not_stop_shared_dial() {
     #[cfg(feature = "flow-observation")]
     assert!(matches!(
         events.lock().as_slice(),
-        [crate::runtime::flow_observation::FlowEvent::Gap(
-            crate::runtime::flow_observation::GapReason::SharedDialContinuesAfterWaiter
+        [crate::flow_observation::FlowEvent::Gap(
+            crate::flow_observation::GapReason::SharedDialContinuesAfterWaiter
         )]
     ));
     let dials = Arc::new(AtomicUsize::new(0));
@@ -73,7 +73,7 @@ async fn caller_cancel_does_not_stop_shared_dial() {
 #[cfg(feature = "flow-observation")]
 #[tokio::test]
 async fn shared_physical_setup_survives_creator_cancellation_without_reparenting() {
-    use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
+    use crate::flow_observation::{FlowContext, FlowEvent, FlowObserver};
     let events = Arc::new(Mutex::new(Vec::new()));
     let observe = |flow_id| {
         let events = Arc::clone(&events);
@@ -142,9 +142,7 @@ async fn shared_physical_setup_survives_creator_cancellation_without_reparenting
         context.flow_id == creator_id
             && matches!(
                 event,
-                FlowEvent::Gap(
-                    crate::runtime::flow_observation::GapReason::SharedDialContinuesAfterWaiter
-                )
+                FlowEvent::Gap(crate::flow_observation::GapReason::SharedDialContinuesAfterWaiter)
             )
     }));
     assert!(
@@ -165,7 +163,7 @@ async fn shared_dial_waiters_preserve_typed_capacity_rejection() {
         leader_pool
             .offer(move || async move {
                 blocked.await.unwrap();
-                Err(anyhow::Error::new(crate::proxy::PacketRejection::Capacity))
+                Err(anyhow::Error::new(honk_adapter::PacketRejection::Capacity))
             })
             .await
     });
@@ -182,8 +180,8 @@ async fn shared_dial_waiters_preserve_typed_capacity_rejection() {
     for result in [leader.await.unwrap(), waiter.await.unwrap()] {
         let error = result.unwrap_err();
         assert!(error.chain().any(|cause| matches!(
-            cause.downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
+            cause.downcast_ref::<honk_adapter::PacketRejection>(),
+            Some(honk_adapter::PacketRejection::Capacity)
         )));
     }
     assert_eq!(pool.pool.lock().dial_failures, 0);
@@ -322,7 +320,7 @@ async fn shutdown_before_ensure_does_not_register_janitor_or_prewarm() {
 #[cfg(feature = "owned-tasks")]
 #[tokio::test]
 async fn refused_janitor_spawn_does_not_register_a_running_worker() {
-    let owner = Arc::new(crate::runtime::TaskOwner::default());
+    let owner = Arc::new(crate::tasks::TaskOwner::default());
     let mut pool = pool(SessionPoolConfig::default());
     pool.task_scope = owner.task_scope();
     owner.abort();
@@ -786,7 +784,7 @@ async fn dead_on_arrival_session_engages_the_breaker() {
 #[cfg(feature = "owned-tasks")]
 #[tokio::test(start_paused = true)]
 async fn refused_dial_spawn_leaves_no_phantom_dial() {
-    let owner = Arc::new(crate::runtime::TaskOwner::default());
+    let owner = Arc::new(crate::tasks::TaskOwner::default());
     let mut pool = pool(SessionPoolConfig::default());
     pool.task_scope = owner.task_scope();
     owner.abort();
@@ -802,7 +800,7 @@ async fn refused_dial_spawn_leaves_no_phantom_dial() {
     assert_eq!(pool.pool.lock().dial_failures, 1);
 
     // A fresh scope isolates registration cleanup from the terminal owner.
-    pool.task_scope = crate::runtime::TaskScope::default();
+    pool.task_scope = crate::tasks::TaskScope::default();
     tokio::time::advance(pool.config.dial_backoff).await;
     let session = tokio::time::timeout(
         Duration::from_secs(5),
@@ -883,7 +881,7 @@ async fn retirement_rejects_new_work_but_drains_live_sessions() {
 #[cfg(feature = "owned-tasks")]
 #[tokio::test]
 async fn refused_retirement_spawn_closes_sessions_without_a_worker() {
-    let owner = Arc::new(crate::runtime::TaskOwner::default());
+    let owner = Arc::new(crate::tasks::TaskOwner::default());
     let mut pool = pool(SessionPoolConfig::default());
     pool.task_scope = owner.task_scope();
     let session = TestSession::new();

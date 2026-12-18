@@ -83,14 +83,12 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
             match step {
                 Step::Closed => return Err(Self::pool_closed_err()),
                 Step::Shared(session, permit) => {
-                    if let Some(observer) = crate::runtime::flow_observation::current() {
-                        observer.publish(
-                            crate::runtime::flow_observation::FlowEvent::TransportAttached {
-                                server_addr: None,
-                                resolution_location:
-                                    crate::runtime::flow_observation::ResolutionLocation::Unknown,
-                            },
-                        );
+                    if let Some(observer) = crate::flow_observation::current() {
+                        observer.publish(crate::flow_observation::FlowEvent::TransportAttached {
+                            server_addr: None,
+                            resolution_location:
+                                crate::flow_observation::ResolutionLocation::Unknown,
+                        });
                     }
                     return Ok(SpeculativeCheckout::Shared { session, permit });
                 }
@@ -170,7 +168,7 @@ impl<S: ManagedSession + 'static> DetachedSessionReservation<S> {
         };
         if attached {
             self.pool.try_reserve(session).ok_or_else(|| {
-                anyhow::Error::new(crate::proxy::PacketRejection::Capacity)
+                anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                     .context("detached session has no stream capacity")
             })
         } else {
@@ -221,7 +219,7 @@ impl<S: ManagedSession + 'static> DetachedSessionReservation<S> {
     /// Publish one winner's physical sessions, which may span pools, while holding
     /// every owning pool lock. Every reservation is validated before any session
     /// becomes reusable.
-    pub(crate) fn commit_all(mut reservations: Vec<Self>) -> anyhow::Result<()> {
+    pub fn commit_all(mut reservations: Vec<Self>) -> anyhow::Result<()> {
         let mut owners: Vec<Arc<SessionPool<S>>> = Vec::new();
         for reservation in &reservations {
             if !owners

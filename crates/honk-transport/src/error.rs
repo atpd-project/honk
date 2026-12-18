@@ -17,6 +17,38 @@ pub struct TargetFailure(#[source] pub anyhow::Error);
 #[error("{0}")]
 pub struct NodeFailure(#[source] pub anyhow::Error);
 
+fn find_packet_rejection(
+    mut source: Option<&(dyn std::error::Error + 'static)>,
+) -> Option<PacketRejection> {
+    while let Some(current) = source {
+        if let Some(rejection) = current.downcast_ref::<PacketRejection>() {
+            return Some(*rejection);
+        }
+        if let Some(io_err) = current.downcast_ref::<io::Error>()
+            && let Some(inner) = io_err.get_ref()
+        {
+            source = Some(inner);
+            continue;
+        }
+        if let Some(arc_io) = current.downcast_ref::<std::sync::Arc<io::Error>>() {
+            source = Some(arc_io.as_ref());
+            continue;
+        }
+        source = current.source();
+    }
+    None
+}
+
+/// Recover local refusal details without losing them through error wrappers.
+pub fn packet_rejection(error: &anyhow::Error) -> Option<PacketRejection> {
+    find_packet_rejection(Some(error.as_ref()))
+}
+
+/// Whether an error contains a terminal, health-neutral local refusal.
+pub fn is_packet_rejection(error: &anyhow::Error) -> bool {
+    packet_rejection(error).is_some()
+}
+
 #[cfg(unix)]
 const EMSGSIZE_OS_CODE: i32 = libc::EMSGSIZE;
 #[cfg(windows)]

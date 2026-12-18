@@ -46,7 +46,7 @@ impl TransportPreparation {
     }
 }
 
-#[cfg(any(feature = "rprx", test))]
+#[cfg(any(feature = "rprx", all(test, feature = "flow-observation")))]
 pub(crate) use honk_transport::stream::write_request;
 
 /// Connect if needed, then apply TLS and `node.transport` wrapping.

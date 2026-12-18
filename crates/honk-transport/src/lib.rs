@@ -13,6 +13,8 @@ pub mod h3_wire;
 pub mod obfs;
 pub mod quic;
 pub mod reality;
+pub mod session;
+pub mod shared_error;
 pub mod stream;
 pub mod tasks;
 #[cfg(test)]
@@ -21,10 +23,12 @@ pub mod tls;
 pub mod transport;
 pub mod transport_quality;
 pub mod tx_pipeline;
+pub mod uot;
 pub mod util;
 
 pub use dialer::{Dialer, OutboundDialer};
 pub use quic::boring as quic_boring;
+pub use shared_error::SharedError;
 pub use stream::{
     FramePoison, FrameWrite, Http1Head, PrependStream, ProxyStream, network_allows_udp,
     read_http1_head,

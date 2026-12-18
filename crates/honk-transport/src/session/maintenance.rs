@@ -111,8 +111,8 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_warm_retained(&self) -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn is_warm_retained(&self) -> bool {
         self.pool.lock().warm_retained
     }
 
@@ -228,7 +228,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
             if current < min_idle {
                 let admission = self
                     .dial_admission()
-                    .unwrap_or_else(crate::runtime::capture_dial_admission);
+                    .unwrap_or_else(crate::admission::capture_dial_admission);
                 if let Ok(s) = admission
                     .scope(self.replenish({
                         let prewarm = prewarm.clone();
@@ -242,23 +242,23 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
         }
     }
 
-    pub(crate) fn dial_admission(&self) -> Option<crate::runtime::CapturedDialAdmission> {
+    pub fn dial_admission(&self) -> Option<crate::admission::CapturedDialAdmission> {
         self.dial_admission.read().clone()
     }
 
-    pub(crate) fn clear_dial_admission(&self) {
+    pub fn clear_dial_admission(&self) {
         self.dial_admission.write().take();
     }
 
-    pub(crate) fn set_dial_admission(&self, admission: crate::runtime::CapturedDialAdmission) {
+    pub fn set_dial_admission(&self, admission: crate::admission::CapturedDialAdmission) {
         let mut current = self.dial_admission.write();
         if self.state() == PoolState::Running {
             *current = Some(admission);
         }
     }
 
-    pub(crate) fn bind_current_dial_admission_if_unbound(&self) {
-        let Some(admission) = crate::runtime::try_capture_dial_admission() else {
+    pub fn bind_current_dial_admission_if_unbound(&self) {
+        let Some(admission) = crate::admission::try_capture_dial_admission() else {
             return;
         };
         let mut current = self.dial_admission.write();

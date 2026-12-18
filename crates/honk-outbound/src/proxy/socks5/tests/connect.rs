@@ -215,6 +215,7 @@ mod request_observation {
     use super::*;
     use crate::proxy::request_observation_support::{DeferringCarrier, milestones, observed};
     use crate::runtime::flow_observation::{FlowEvent, Milestone};
+    use honk_config::node::SocksVersion;
 
     #[tokio::test]
     async fn direct_handshake_publishes_request_sent_once() {

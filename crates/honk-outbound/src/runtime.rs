@@ -27,9 +27,9 @@ mod vless;
 
 #[cfg(feature = "owned-tasks")]
 pub use admission::PinnedServers;
-#[cfg(test)]
-pub(crate) use admission::admit_physical_dial;
 pub use admission::{CapturedDialAdmission, DialPermit, DialScope, capture_dial_admission};
+#[cfg(test)]
+pub(crate) use admission::{admit_physical_dial, admit_replacement_dial};
 pub(crate) use admission::{capture_dial_scope, start_scoped_dial};
 #[cfg(any(feature = "rprx", test))]
 pub use vless::VlessRuntime;

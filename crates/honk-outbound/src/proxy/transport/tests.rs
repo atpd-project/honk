@@ -236,7 +236,7 @@ async fn ws_upgrade_target_and_host(node: &Node) -> (String, String) {
         Ok::<_, anyhow::Error>(seen.unwrap())
     };
     let (_stream, seen) =
-        tokio::try_join!(wrap_ws(node, Box::new(client), false), receive).unwrap();
+        tokio::try_join!(wrap_ws(node, Box::new(client), false, RETAINER), receive).unwrap();
     seen
 }
 
@@ -1019,7 +1019,9 @@ async fn ws_early_data_sends_prefix_in_header_and_remainder_in_frames() {
         };
 
         let client_fut = async move {
-            let mut ws = wrap_ws(&node, Box::new(client), false).await.unwrap();
+            let mut ws = wrap_ws(&node, Box::new(client), false, RETAINER)
+                .await
+                .unwrap();
             ws.write_all(payload).await.unwrap();
             ws.flush().await.unwrap();
             let mut reply = [0u8; 4];

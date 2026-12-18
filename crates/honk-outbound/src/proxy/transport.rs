@@ -17,7 +17,7 @@ pub(crate) use inner::TransportPreparation;
 pub(super) use inner::WsPeerEnd;
 #[cfg(any(feature = "rprx", test))]
 pub(crate) use inner::{MaybeFastTls, MaybeTls};
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(super) use inner::{RelayTask, UploadEnd, relay_upload};
 
 fn keep_owned_io_error(error: &io::Error) -> bool {

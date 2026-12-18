@@ -5,14 +5,14 @@ use bytes::Bytes;
 
 use super::addr;
 
+#[cfg(any(feature = "rprx", test))]
+pub(crate) use honk_transport::uot::MAX_ADDR_LEN;
 use honk_transport::uot::UotFramingError;
 pub(crate) use honk_transport::uot::{
     AddrDecoder, AddrFraming, MAGIC_ADDRESS, MAX_PACKET_SIZE, request, validate_packet_len,
 };
 #[cfg(feature = "rprx")]
-pub(crate) use honk_transport::uot::{
-    Decoder, MAX_ADDR_LEN, PACKETADDR_MAGIC_ADDRESS, encode_packet,
-};
+pub(crate) use honk_transport::uot::{Decoder, PACKETADDR_MAGIC_ADDRESS, encode_packet};
 
 pub(in crate::proxy) use stream::StreamUotTransport;
 

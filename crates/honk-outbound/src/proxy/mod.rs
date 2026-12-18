@@ -35,6 +35,7 @@ mod packet;
 mod registry;
 
 pub use direct::DirectMark;
+pub(crate) use error::quic_carrier_error;
 pub use error::{
     ChainHopFailure, DialFailureScope, FrameInterrupted, MissingProtocolHandler, NodeFailure,
     PacketErrorClass, PacketRejection, TargetFailure, TunnelUnsupported, dial_failure_scope,
@@ -42,7 +43,6 @@ pub use error::{
     node_failure, node_failure_cause, node_failure_episode, packet_error_class, packet_rejection,
     retain_typed_io_error, shared_failure_cause, target_failure, tunnel_unsupported,
 };
-pub(crate) use error::{quic_carrier_error, quic_carrier_io_error};
 pub use outbound::{
     PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmOutcome, WarmRequirement, WarmableOutbound,

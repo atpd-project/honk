@@ -354,14 +354,6 @@ pub(crate) fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-pub(crate) fn quic_carrier_io_error(error: std::io::Error) -> std::io::Error {
-    if !io_node_failure(&error) && find_cause::<quinn::ConnectionError>(&error).is_some() {
-        std::io::Error::new(error.kind(), NodeFailure(error.into()))
-    } else {
-        error
-    }
-}
-
 /// Whether an I/O error reports a stream already torn by an earlier frame.
 pub fn is_frame_interrupted(error: &std::io::Error) -> bool {
     find_cause::<FrameInterrupted>(error).is_some()

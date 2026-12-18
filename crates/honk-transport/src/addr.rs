@@ -40,7 +40,6 @@ pub const ATYP_SOCKS5: AtypScheme = AtypScheme {
 };
 
 /// V2Ray numbering used by VMess.
-#[cfg(feature = "rprx")]
 pub const ATYP_VMESS: AtypScheme = AtypScheme {
     ipv4: 0x01,
     domain: 0x02,

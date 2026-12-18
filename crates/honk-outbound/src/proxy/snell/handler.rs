@@ -21,17 +21,6 @@ impl SnellHandler {
         Self
     }
 
-    #[cfg(test)]
-    pub(crate) fn build_snell(
-        node: &Node,
-        stream: Box<dyn crate::proxy::AsyncReadWrite>,
-    ) -> anyhow::Result<(
-        honk_proto_snell::Snell<Box<dyn crate::proxy::AsyncReadWrite>>,
-        SnellVersion,
-    )> {
-        honk_proto_snell::build_snell(node, stream)
-    }
-
     async fn dial_udp_stream(
         node: &Node,
         target: SocketAddr,

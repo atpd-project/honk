@@ -181,18 +181,6 @@ fn vless_source_id_normalizes_client_and_partitions_scope() {
     );
 }
 
-fn cold_probe_vless_node(name: &str) -> Node {
-    let limit = std::num::NonZeroU16::new(8).unwrap();
-    vless_node(
-        name,
-        honk_config::node::VlessMultiplex::Xray {
-            tcp: Some(limit),
-            udp: honk_config::node::VlessUdpMux::Separate(limit),
-            udp443: honk_config::node::Udp443Policy::Reject,
-        },
-    )
-}
-
 #[test]
 fn reload_and_dns_share_the_startup_vless_carrier_ceiling() {
     let first_node = vless_node("carrier-first", honk_config::node::VlessMultiplex::Off);

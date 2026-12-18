@@ -87,15 +87,15 @@ pub async fn dial_udp_transport(
 
 /// Framed Shadowsocks UDP transport.
 pub struct SsUdpTransport {
-    socket: tokio::net::UdpSocket,
+    pub socket: tokio::net::UdpSocket,
     pub crypto: SsUdpCrypto,
-    send_buf: tokio::sync::Mutex<Vec<u8>>,
-    recv_buf: tokio::sync::Mutex<Option<Vec<u8>>>,
+    pub send_buf: tokio::sync::Mutex<Vec<u8>>,
+    pub recv_buf: tokio::sync::Mutex<Option<Vec<u8>>>,
     /// Pre-encoded address of the default `target`.
-    socks: Vec<u8>,
-    target: SocketAddr,
-    target_domain: Option<Box<str>>,
-    server_addr: SocketAddr,
+    pub socks: Vec<u8>,
+    pub target: SocketAddr,
+    pub target_domain: Option<Box<str>>,
+    pub server_addr: SocketAddr,
 }
 
 impl fmt::Debug for SsUdpTransport {

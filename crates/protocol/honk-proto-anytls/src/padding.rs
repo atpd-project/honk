@@ -22,7 +22,7 @@ pub struct PaddingScheme {
 
 #[derive(Debug)]
 pub struct PaddingState {
-    current: parking_lot::RwLock<Arc<PaddingScheme>>,
+    pub current: parking_lot::RwLock<Arc<PaddingScheme>>,
 }
 
 impl PaddingScheme {

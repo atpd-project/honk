@@ -558,6 +558,7 @@ fn users_empty_and_duplicate_credentials_rejected() {
     let naive_empty = NaiveInboundConfig {
         tag: "n1".into(),
         listen: Some("0.0.0.0:443".into()),
+        listen_port: None,
         users: empty_user.clone(),
         tls: valid_tls(),
     };
@@ -638,6 +639,7 @@ fn anytls_naive_and_trojan_require_tls_fail_closed() {
     let mut naive = NaiveInboundConfig {
         tag: "naive-in".into(),
         listen: Some("0.0.0.0:443".into()),
+        listen_port: None,
         users: vec![InboundUser {
             name: "alice".into(),
             credential: "pw".into(),

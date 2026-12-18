@@ -103,11 +103,7 @@ impl VmessPacketTransport {
 }
 
 pub(super) fn packet_security(security: VmessSecurity) -> VmessSecurity {
-    match security {
-        // Native CMD_UDP=2 relies on chunk boundaries per datagram.
-        VmessSecurity::Zero => VmessSecurity::None,
-        other => other,
-    }
+    security.packet_security()
 }
 
 #[async_trait]

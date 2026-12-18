@@ -2,7 +2,7 @@
 
 pub(crate) mod cool;
 #[cfg(feature = "rprx")]
-mod encryption;
+pub(crate) use honk_proto_vless::encryption;
 #[cfg(feature = "rprx")]
 mod handler;
 pub(crate) mod mux;

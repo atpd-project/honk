@@ -72,6 +72,8 @@ honk-proto-socks = { path = "crates/protocol/honk-proto-socks" }
 honk-proto-tailscale = { path = "crates/protocol/honk-proto-tailscale" }
 honk-proto-trojan = { path = "crates/protocol/honk-proto-trojan" }
 honk-proto-tuic = { path = "crates/protocol/honk-proto-tuic" }
+honk-proto-vless = { path = "crates/protocol/honk-proto-vless" }
+honk-proto-vmess = { path = "crates/protocol/honk-proto-vmess" }
 honk-proto-wireguard = { path = "crates/protocol/honk-proto-wireguard" }
 honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }

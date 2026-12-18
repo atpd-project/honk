@@ -16,8 +16,7 @@ use tokio::net::TcpStream;
 use super::super::encryption::EncryptedStream;
 use crate::proxy::{AsyncReadWrite, ProxyStream};
 
-mod tls;
-use tls::{InnerTls, Terminal};
+use honk_proto_vless::vision_tls::{InnerTls, Terminal};
 
 /// Paths a Vision Direct command selects for one direction.
 ///

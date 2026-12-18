@@ -1,20 +1,30 @@
-use super::{
-    AsyncRead, AsyncReadExt, Bytes, BytesMut, IpAddr, Ipv4Addr, Ipv6Addr, MAX_METADATA,
-    MAX_MUX_XUDP_PACKET_SIZE, MAX_SINGLE_XUDP_PACKET_SIZE, SocketAddr, io,
-};
+//! Mux.Cool / XUDP wire framing codec.
 
-pub(super) const STATUS_NEW: u8 = 0x01;
-pub(super) const STATUS_KEEP: u8 = 0x02;
-pub(super) const STATUS_END: u8 = 0x03;
-pub(super) const STATUS_KEEPALIVE: u8 = 0x04;
-pub(super) const OPTION_DATA: u8 = 0x01;
-pub(super) const OPTION_ERROR: u8 = 0x02;
-pub(super) const NETWORK_TCP: u8 = 0x01;
-pub(super) const NETWORK_UDP: u8 = 0x02;
-pub(super) const ATYP_IPV4: u8 = 0x01;
-pub(super) const ATYP_DOMAIN: u8 = 0x02;
-pub(super) const ATYP_IPV6: u8 = 0x03;
-pub(super) fn encode_address(
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use bytes::{Bytes, BytesMut};
+use honk_adapter::PacketRejection;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+pub const VLESS_MUX_COMMAND: u8 = 0x03;
+pub const MAX_METADATA: usize = 512;
+pub const MAX_SINGLE_XUDP_PACKET_SIZE: usize = 7526;
+pub const MAX_MUX_XUDP_PACKET_SIZE: usize = 8 * 1024;
+
+pub const STATUS_NEW: u8 = 0x01;
+pub const STATUS_KEEP: u8 = 0x02;
+pub const STATUS_END: u8 = 0x03;
+pub const STATUS_KEEPALIVE: u8 = 0x04;
+pub const OPTION_DATA: u8 = 0x01;
+pub const OPTION_ERROR: u8 = 0x02;
+pub const NETWORK_TCP: u8 = 0x01;
+pub const NETWORK_UDP: u8 = 0x02;
+pub const ATYP_IPV4: u8 = 0x01;
+pub const ATYP_DOMAIN: u8 = 0x02;
+pub const ATYP_IPV6: u8 = 0x03;
+
+pub fn encode_address(
     output: &mut BytesMut,
     target: SocketAddr,
     target_domain: Option<&str>,
@@ -44,7 +54,7 @@ pub(super) fn encode_address(
     Ok(())
 }
 
-pub(super) fn metadata_frame(metadata: BytesMut, payload: Option<&[u8]>) -> io::Result<Bytes> {
+pub fn metadata_frame(metadata: BytesMut, payload: Option<&[u8]>) -> io::Result<Bytes> {
     if !(4..=MAX_METADATA).contains(&metadata.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -68,14 +78,14 @@ pub(super) fn metadata_frame(metadata: BytesMut, payload: Option<&[u8]>) -> io::
     Ok(frame.freeze())
 }
 
-pub(super) fn base_metadata(id: u16, status: u8, options: u8) -> BytesMut {
+pub fn base_metadata(id: u16, status: u8, options: u8) -> BytesMut {
     let mut metadata = BytesMut::with_capacity(32);
     metadata.extend_from_slice(&id.to_be_bytes());
     metadata.extend_from_slice(&[status, options]);
     metadata
 }
 
-pub(super) fn new_tcp_frame(
+pub fn new_tcp_frame(
     id: u16,
     target: SocketAddr,
     target_domain: Option<&str>,
@@ -86,16 +96,16 @@ pub(super) fn new_tcp_frame(
     metadata_frame(metadata, None)
 }
 
-pub(super) fn keep_tcp_frame(id: u16, payload: &[u8]) -> io::Result<Bytes> {
+pub fn keep_tcp_frame(id: u16, payload: &[u8]) -> io::Result<Bytes> {
     metadata_frame(base_metadata(id, STATUS_KEEP, OPTION_DATA), Some(payload))
 }
 
-pub(super) fn end_frame(id: u16) -> Bytes {
+pub fn end_frame(id: u16) -> Bytes {
     metadata_frame(base_metadata(id, STATUS_END, 0), None)
         .expect("fixed Mux.Cool END metadata is valid")
 }
 
-pub(super) fn udp_frame(
+pub fn udp_frame(
     id: u16,
     first: bool,
     target: SocketAddr,
@@ -109,7 +119,7 @@ pub(super) fn udp_frame(
         MAX_MUX_XUDP_PACKET_SIZE
     };
     if payload.is_empty() || payload.len() > max_packet_size {
-        return Err(crate::proxy::PacketRejection::InvalidSize.into());
+        return Err(PacketRejection::InvalidSize.into());
     }
     let mut metadata = base_metadata(
         id,
@@ -124,15 +134,15 @@ pub(super) fn udp_frame(
     metadata_frame(metadata, Some(payload))
 }
 
-pub(super) struct IncomingFrame {
-    pub(super) metadata: Bytes,
-    pub(super) id: u16,
-    pub(super) status: u8,
-    pub(super) options: u8,
-    pub(super) payload: Option<Bytes>,
+pub struct IncomingFrame {
+    pub metadata: Bytes,
+    pub id: u16,
+    pub status: u8,
+    pub options: u8,
+    pub payload: Option<Bytes>,
 }
 
-pub(super) async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<IncomingFrame> {
+pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<IncomingFrame> {
     let metadata_len = reader.read_u16().await? as usize;
     if !(4..=MAX_METADATA).contains(&metadata_len) {
         return Err(io::Error::new(
@@ -162,7 +172,7 @@ pub(super) async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Resu
     })
 }
 
-pub(super) fn parse_keep_peer(
+pub fn parse_keep_peer(
     metadata: &[u8],
     fallback: SocketAddr,
     expected_domain: Option<&str>,
@@ -208,5 +218,79 @@ pub(super) fn parse_keep_peer(
             io::ErrorKind::InvalidData,
             "XUDP KEEP metadata has a truncated or unknown address",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn udp_target() -> SocketAddr {
+        SocketAddr::from(([1, 2, 3, 4], 53))
+    }
+
+    #[test]
+    fn documented_xudp_new_vector_is_exact() {
+        let frame = udp_frame(
+            1,
+            true,
+            udp_target(),
+            None,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            b"abc",
+        )
+        .unwrap();
+        assert_eq!(
+            &frame[..],
+            &[
+                0x00, 0x14, 0x00, 0x01, 0x01, 0x01, 0x02, 0x00, 0x35, 0x01, 0x01, 0x02, 0x03, 0x04,
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x00, 0x03, b'a', b'b', b'c',
+            ]
+        );
+    }
+
+    #[test]
+    fn xudp_packet_caps_match_carrier_modes() {
+        let rejected = |result: io::Result<Bytes>| {
+            result
+                .unwrap_err()
+                .get_ref()
+                .is_some_and(|cause| cause.is::<PacketRejection>())
+        };
+        assert!(rejected(udp_frame(
+            0,
+            true,
+            udp_target(),
+            None,
+            [0; 8],
+            &[],
+        )));
+        assert!(rejected(udp_frame(
+            0,
+            true,
+            udp_target(),
+            None,
+            [0; 8],
+            &vec![0; MAX_SINGLE_XUDP_PACKET_SIZE + 1],
+        )));
+        assert!(
+            udp_frame(
+                1,
+                true,
+                udp_target(),
+                None,
+                [0; 8],
+                &vec![0; MAX_MUX_XUDP_PACKET_SIZE],
+            )
+            .is_ok()
+        );
+        assert!(rejected(udp_frame(
+            1,
+            true,
+            udp_target(),
+            None,
+            [0; 8],
+            &vec![0; MAX_MUX_XUDP_PACKET_SIZE + 1],
+        )));
     }
 }

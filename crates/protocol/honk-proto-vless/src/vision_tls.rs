@@ -25,7 +25,7 @@ const MAX_FRAME_CONTENT: usize = 8170;
 /// How one uplink Vision frame ends; the discriminant is its wire command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum Terminal {
+pub enum Terminal {
     /// More padded frames follow.
     Continue = 0,
     /// Padding ends; later bytes keep the outer codec.
@@ -36,14 +36,14 @@ pub(super) enum Terminal {
 
 /// The next uplink frame: its content length and command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct UplinkFrame {
-    pub(super) take: usize,
-    pub(super) terminal: Terminal,
-    pub(super) long_padding: bool,
+pub struct UplinkFrame {
+    pub take: usize,
+    pub terminal: Terminal,
+    pub long_padding: bool,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct InnerTls {
+pub struct InnerTls {
     uplink: Records,
     client: ClientKind,
     uplink_inspected: usize,
@@ -63,7 +63,7 @@ impl InnerTls {
     ///
     /// Application-data termination ends at its complete record boundary;
     /// classification and inspection-budget fallbacks use End instead.
-    pub(super) fn plan_uplink(&mut self, data: &[u8], direct_capable: bool) -> UplinkFrame {
+    pub fn plan_uplink(&mut self, data: &[u8], direct_capable: bool) -> UplinkFrame {
         let data = &data[..data.len().min(MAX_FRAME_CONTENT)];
         let end = |take, long_padding| UplinkFrame {
             take,
@@ -126,13 +126,13 @@ impl InnerTls {
     }
 
     /// True while downlink plaintext still needs ServerHello inspection.
-    pub(super) fn needs_downlink(&self) -> bool {
+    pub fn needs_downlink(&self) -> bool {
         self.server.verdict == Verdict::Pending
     }
 
     /// Observes plaintext delivered downstream until the ServerHello decides
     /// whether a client-side Direct switch is allowed.
-    pub(super) fn observe_downlink(&mut self, data: &[u8]) {
+    pub fn observe_downlink(&mut self, data: &[u8]) {
         self.server.observe(data);
     }
 }

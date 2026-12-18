@@ -5,7 +5,7 @@
 use super::*;
 
 /// The server end of a ready client [`EncryptedStream`].
-pub(in crate::proxy::vless) struct ScriptedServer {
+pub struct ScriptedServer {
     io: tokio::io::DuplexStream,
     recv: StreamAead,
     send: StreamAead,
@@ -15,9 +15,7 @@ pub(in crate::proxy::vless) struct ScriptedServer {
 
 /// `random_xor_iv` selects random mode: header XOR keystreams whose IVs the
 /// server would have announced.
-pub(in crate::proxy::vless) fn scripted_pair(
-    random_xor_iv: Option<[u8; IV_LEN]>,
-) -> (EncryptedStream, ScriptedServer) {
+pub fn scripted_pair(random_xor_iv: Option<[u8; IV_LEN]>) -> (EncryptedStream, ScriptedServer) {
     let key = vec![31_u8; 96];
     // The downlink keystream must differ from the uplink one.
     let downlink_iv = random_xor_iv.map(|iv| iv.map(|byte| byte ^ 0xff));
@@ -48,7 +46,7 @@ pub(in crate::proxy::vless) fn scripted_pair(
 
 impl ScriptedServer {
     /// One authenticated client frame's plaintext.
-    pub(in crate::proxy::vless) async fn read_frame(&mut self) -> Vec<u8> {
+    pub async fn read_frame(&mut self) -> Vec<u8> {
         let mut header = [0; FRAME_HEADER_LEN];
         self.io.read_exact(&mut header).await.unwrap();
         if let Some(xor) = self.recv_xor.as_mut() {
@@ -62,7 +60,7 @@ impl ScriptedServer {
         body
     }
 
-    pub(in crate::proxy::vless) async fn write_frame(&mut self, plaintext: &[u8]) {
+    pub async fn write_frame(&mut self, plaintext: &[u8]) {
         let mut header = [23, 3, 3, 0, 0];
         header[3..].copy_from_slice(&encode_length(plaintext.len() + TAG_LEN));
         let mut body = Vec::new();
@@ -78,10 +76,7 @@ impl ScriptedServer {
     /// command and returns `(wire, decoded)`. As in Xray `XorConn`, only each
     /// record's 5-byte header is XORed, continuing the keystream where the
     /// last framed header left it; bodies travel untouched.
-    pub(in crate::proxy::vless) async fn read_direct_records(
-        &mut self,
-        count: usize,
-    ) -> (Vec<u8>, Vec<u8>) {
+    pub async fn read_direct_records(&mut self, count: usize) -> (Vec<u8>, Vec<u8>) {
         let (mut wire, mut decoded) = (Vec::new(), Vec::new());
         for _ in 0..count {
             let mut header = [0; FRAME_HEADER_LEN];

@@ -21,8 +21,8 @@ use parking_lot::RwLock;
 use rand::{Rng as _, RngExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use crate::proxy::AsyncReadWrite;
-use crate::proxy::shadowsocks::AeadCipher;
+use honk_adapter::AsyncReadWrite;
+use honk_proto_shadowsocks::AeadCipher;
 
 const X25519_KEY_LEN: usize = 32;
 const MLKEM_PUBLIC_KEY_LEN: usize = 1184;
@@ -73,7 +73,7 @@ enum AuthKey {
         hash: [u8; 32],
     },
     MlKem {
-        public: MlKemPublicKey,
+        public: Box<MlKemPublicKey>,
         hash: [u8; 32],
     },
 }
@@ -121,7 +121,7 @@ struct SessionTicket {
     expires_at: Instant,
 }
 
-pub(crate) struct ClientConfig {
+pub struct ClientConfig {
     auth_keys: Vec<AuthKey>,
     relays_len: usize,
     mode: XorMode,
@@ -142,7 +142,7 @@ impl fmt::Debug for ClientConfig {
 }
 
 impl ClientConfig {
-    pub(crate) fn parse(value: &str) -> anyhow::Result<Arc<Self>> {
+    pub fn parse(value: &str) -> anyhow::Result<Arc<Self>> {
         let mut parts = value.split('.');
         let protocol = parts.next().unwrap_or_default();
         anyhow::ensure!(
@@ -174,8 +174,10 @@ impl ClientConfig {
                     hash,
                 }),
                 MLKEM_PUBLIC_KEY_LEN => auth_keys.push(AuthKey::MlKem {
-                    public: MlKemPublicKey::from_slice(MlKemAlgorithm::MlKem768, &raw)
-                        .context("invalid ML-KEM-768 public key")?,
+                    public: Box::new(
+                        MlKemPublicKey::from_slice(MlKemAlgorithm::MlKem768, &raw)
+                            .context("invalid ML-KEM-768 public key")?,
+                    ),
                     hash,
                 }),
                 len => anyhow::bail!(
@@ -201,11 +203,11 @@ impl ClientConfig {
         }))
     }
 
-    pub(crate) async fn connect(
+    pub async fn connect(
         self: &Arc<Self>,
         mut stream: Box<dyn AsyncReadWrite>,
     ) -> anyhow::Result<EncryptedStream> {
-        let use_aes = crate::proxy::aes_gcm_hardware_available();
+        let use_aes = crate::aes_gcm_hardware_available();
         let mut iv = [0u8; IV_LEN];
         rand::rng().fill_bytes(&mut iv);
         let (relays, nfs_key) = self.build_relays(&iv)?;
@@ -244,7 +246,7 @@ impl ClientConfig {
                 Some(prewrite),
                 PeerInit::ServerRandom,
                 Some(TicketUse {
-                    config: self.clone(),
+                    config: Arc::clone(self),
                     pfs_key: ticket.pfs_key,
                 }),
                 self.mode == XorMode::Random,
@@ -647,7 +649,7 @@ enum PeerInit {
     Ready,
 }
 
-pub(crate) struct EncryptedStream {
+pub struct EncryptedStream {
     inner: Box<dyn AsyncReadWrite>,
     united_key: Vec<u8>,
     use_aes: bool,
@@ -1023,5 +1025,5 @@ mod raw_blake3;
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(in crate::proxy::vless) mod testutil;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testutil;

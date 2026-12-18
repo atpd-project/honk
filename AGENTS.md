@@ -50,19 +50,28 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 ├── doc/                      # en/ + zh/ doc trees: guide, design/, reference/, operations/; migration/{en,zh}/<tag>.md
 ├── ci/                       # musl-builder.Dockerfile + build-musl.sh (alpine:3.24 static musl builds), fetch-doona.sh, CI gates and smoke scripts
 ├── .github/workflows/        # release.yml: tag-triggered test + native x86_64/aarch64 builds + GitHub Release
-└── crates/                   # 15 workspace members + honk-ebpf (excluded)
+└── crates/                   # Workspace crates + crates/protocol/* (16 single-protocol crates) + honk-ebpf (excluded)
     ├── honk-box              # Unified cross-platform CLI entrypoint binary: run/check/format/merge/schema/rule-set/generate/geoip/geosite/api/tools
-    ├── honk-core             # Gateway/userspace engine library (eBPF/NFQUEUE runtime, control plane, DNS, APIs); no standalone binary
+    ├── honk-core             # Gateway/userspace engine library (control plane, orchestration); no standalone binary
     ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links
     ├── honk-router           # Routing rule compilation and matching
-    ├── honk-outbound         # Proxy handlers, groups, health checks
+    ├── honk-dns              # DNS engine, transports, fake-IP, caching
+    ├── honk-transport        # Shared dialer, TLS/REALITY, stream transports, QUIC primitives, address framing
+    ├── protocol/             # 16 independent single-protocol crates (`honk-proto-{anytls,direct,http,hysteria2,masque,naive,shadowsocks,shadowtls,snell,socks,tailscale,trojan,tuic,vless,vmess,wireguard}`)
+    ├── honk-outbound         # Thin proxy registry/runtime adapters, session pools, QUIC clients, mux/UoT carriers
+    ├── honk-group            # Outbound policy groups, Score, health checks, URLTest
     ├── honk-inbound          # Multi-protocol proxy server inbounds
     ├── honk-endpoint         # WireGuard / MASQUE / Tailscale L3 endpoints
+    ├── honk-provider         # Outbound/rule-set subscription providers
+    ├── honk-service          # Pluggable system/ecosystem services (DERP, ACME, SSMAPI, resolved)
+    ├── honk-clash-api        # Clash-compatible HTTP/WebSocket control API
+    ├── honk-native-api       # Native HTTP/1.1 control API and embedded UI
     ├── honk-tun              # Cross-platform TUN devices (Linux/Android, Windows Wintun), routes, stack driver
     ├── honk-netstack         # Userspace TCP/IP stack
     ├── honk-adapter          # sing-box/adapter-style lifecycle and service interfaces
     ├── honk-platform         # Platform helpers: interface detection, instance lock, runtime dirs, Android constraints
     ├── honk-ebpf-common      # no_std shared eBPF/userspace types
+    ├── honk-ebpf-runtime     # Userspace eBPF loader and map management
     ├── honk-nfqueue          # Raw-netlink NFQUEUE 320 + owned nftables table/chain
     ├── honk-tailscale        # Pure-Rust Tailscale/Headscale client engine
     ├── honk-mcp              # MCP stdio server for diagnosing/controlling instances

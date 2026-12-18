@@ -1,0 +1,30 @@
+[package]
+name = "honk-proto-vmess"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+test-util = []
+
+[dependencies]
+honk-transport.workspace = true
+aes-gcm.workspace = true
+anyhow.workspace = true
+boring.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+rand.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+shake.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+
+[lints]
+workspace = true

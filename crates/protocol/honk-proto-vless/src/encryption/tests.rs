@@ -1,7 +1,7 @@
 use stats_alloc::Region;
 
 use super::*;
-use crate::test_support::ALLOCATOR as GLOBAL;
+use crate::ALLOCATOR as GLOBAL;
 
 const FRAME_ALLOCATION_CHILD: &str = "HONK_ENCRYPTION_FRAME_ALLOCATION_CHILD";
 
@@ -178,15 +178,16 @@ async fn frame_buffers_are_reused_while_flowing_and_released_when_idle() {
         return;
     }
 
-    let output = std::process::Command::new(std::env::current_exe().expect("current test executable"))
-        .args([
-            "--exact",
-            "proxy::vless::encryption::tests::frame_buffers_are_reused_while_flowing_and_released_when_idle",
-            "--nocapture",
-        ])
-        .env(FRAME_ALLOCATION_CHILD, "1")
-        .output()
-        .expect("isolated allocation test");
+    let output =
+        std::process::Command::new(std::env::current_exe().expect("current test executable"))
+            .args([
+                "--exact",
+                "encryption::tests::frame_buffers_are_reused_while_flowing_and_released_when_idle",
+                "--nocapture",
+            ])
+            .env(FRAME_ALLOCATION_CHILD, "1")
+            .output()
+            .expect("isolated allocation test");
     assert!(
         output.status.success(),
         "{}{}",
@@ -442,56 +443,4 @@ async fn direct_write_refuses_before_the_first_frame() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-}
-
-#[tokio::test]
-#[ignore = "requires HONK_VLESS_ENCRYPTION_SERVER and an Xray VLESS Encryption server"]
-async fn xray_interop_covers_1rtt_then_0rtt() {
-    use honk_config::node::Node;
-
-    use crate::proxy::TcpOutbound as _;
-
-    let server: std::net::SocketAddr = std::env::var("HONK_VLESS_ENCRYPTION_SERVER")
-        .expect("HONK_VLESS_ENCRYPTION_SERVER")
-        .parse()
-        .unwrap();
-    let target: std::net::SocketAddr = std::env::var("HONK_VLESS_ENCRYPTION_TARGET")
-        .expect("HONK_VLESS_ENCRYPTION_TARGET")
-        .parse()
-        .unwrap();
-    let encryption =
-        std::env::var("HONK_VLESS_ENCRYPTION_CONFIG").expect("HONK_VLESS_ENCRYPTION_CONFIG");
-    let node = Node {
-        name: "xray-vless-encryption".into(),
-        address: server.to_string(),
-        host: server.ip().to_string(),
-        port: server.port(),
-        outbound: honk_config::node::OutboundConfig::Vless(honk_config::node::VlessConfig {
-            uuid: Some("b5bc10a6-5c72-4fd0-9f62-15c2b9f8a7d3".into()),
-            encryption: Some(encryption),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let handler = crate::proxy::vless::VLessHandler::new();
-    for payload in [b"first-1rtt".as_slice(), b"second-0rtt".as_slice()] {
-        let mut stream = tokio::time::timeout(
-            Duration::from_secs(10),
-            handler.dial(&node, target, None, Duration::from_secs(3)),
-        )
-        .await
-        .expect("VLESS Encryption dial timed out")
-        .unwrap();
-        let echoed = tokio::time::timeout(Duration::from_secs(10), async {
-            stream.stream.write_all(payload).await?;
-            stream.stream.flush().await?;
-            let mut echoed = vec![0; payload.len()];
-            stream.stream.read_exact(&mut echoed).await?;
-            Ok::<_, io::Error>(echoed)
-        })
-        .await
-        .expect("VLESS Encryption relay timed out")
-        .unwrap();
-        assert_eq!(echoed, payload);
-    }
 }

@@ -1,0 +1,31 @@
+[package]
+name = "honk-proto-vless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+test-util = []
+
+[dependencies]
+honk-adapter.workspace = true
+honk-proto-shadowsocks.workspace = true
+aes.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+blake3.workspace = true
+boring.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+stats_alloc = "0.1.10"
+
+[lints]
+workspace = true

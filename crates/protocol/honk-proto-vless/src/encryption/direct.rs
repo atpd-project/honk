@@ -63,7 +63,7 @@ impl EncryptedStream {
     /// Bypass Encryption framing after an authenticated Vision Direct command.
     /// Pending authenticated plaintext remains ahead of the underlying outer
     /// transport.
-    pub(crate) fn poll_direct_read(
+    pub fn poll_direct_read(
         &mut self,
         cx: &mut Context<'_>,
         output: &mut ReadBuf<'_>,
@@ -95,7 +95,7 @@ impl EncryptedStream {
 
     /// Bypass Encryption framing after this side sent its Vision Direct
     /// command; the command frame must already have left the codec.
-    pub(crate) fn poll_direct_write(
+    pub fn poll_direct_write(
         &mut self,
         cx: &mut Context<'_>,
         input: &[u8],
@@ -135,7 +135,7 @@ impl EncryptedStream {
     }
 
     /// Authenticated plaintext still queued ahead of the outer transport.
-    pub(crate) fn has_buffered_plaintext(&self) -> bool {
+    pub fn has_buffered_plaintext(&self) -> bool {
         self.read_plaintext_offset < self.read_plaintext.len()
     }
 }

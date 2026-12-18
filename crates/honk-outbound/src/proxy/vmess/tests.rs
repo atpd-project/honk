@@ -2,123 +2,11 @@ use super::test_support::{HEADER_WIRE, fixed_session, hex};
 use super::*;
 use futures_util::FutureExt;
 use std::io;
+use tokio::io::AsyncReadExt;
 
-// Byte-level regression vectors produced by running the actual
-// Xray-core/sing-vmess Go code (aead/kdf.go, aead/authid.go,
-// aead/encrypt.go, encoding/auth.go semantics) with these fixed inputs.
 const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
-const CMD_KEY: &str = "b50d916ac0cec067981af8e5f38a758f";
-const AUTH_ID_KEY: &str = "1415ba74ca8b3d041a8f583fb4116315";
-const AUTH_ID: &str = "7997d3314952dc37e0b284331b6bb2e7"; // ts=1700000000, rand=deadbeef
-const HEADER_PLAIN: &str = "0122222222222222222222222222222222111111111111111111111111111111115a053300010050015db8d822aabbcc15eba2f4";
-const CHUNK0: &str = "cce0f4cf6e664ef12db2501e5fc2333f0d54118144ce186c4913a9a33a";
-const CHUNK1: &str = "821e7f5df60be7f0159bdf89de3bda5c55c920d471fda4d17d24ddb5fd";
-const CHUNK_TERM: &str = "f25f875b48011300760c657294fca053c869";
 const RESP_HEADER_WIRE: &str =
     "1ed5e218e618e8c5350363b980c93de5efa06015b5dc7a63f67ab72353ff9aa4f47a9ee044da";
-const RCHUNK0: &str = "a519478d162a2f176b9d3e71216983fc910451176407bbc97aa4daccb61c4740c0";
-const RCHUNK1: &str = "7baab45ea2ec0a90ad19bc5cacb263341906c9224a32ff3ce1dd65f2c0f7817120";
-
-fn fixed_cmd_key() -> [u8; 16] {
-    hex(CMD_KEY).try_into().unwrap()
-}
-
-#[test]
-fn test_derive_cmd_key_vector() {
-    let uuid = uuid::Uuid::parse_str(UUID).unwrap();
-    assert_eq!(
-        VmessHandler::derive_cmd_key(uuid.as_bytes()),
-        fixed_cmd_key()
-    );
-}
-
-#[test]
-fn test_kdf_auth_id_key_vector() {
-    assert_eq!(
-        kdf16(&fixed_cmd_key(), KDF_SALT_AUTH_ID, &[]).to_vec(),
-        hex(AUTH_ID_KEY)
-    );
-}
-
-#[test]
-fn test_auth_id_vector() {
-    let auth_id =
-        VmessHandler::create_auth_id(&fixed_cmd_key(), 1_700_000_000, [0xde, 0xad, 0xbe, 0xef]);
-    assert_eq!(auth_id.to_vec(), hex(AUTH_ID));
-}
-
-#[test]
-fn test_request_header_plain_vector() {
-    let session = fixed_session();
-    let target: SocketAddr = "93.184.216.34:80".parse().unwrap();
-    let plain =
-        VmessHandler::build_header_plain(&session, 3, &[0xaa, 0xbb, 0xcc], target, None).unwrap();
-    assert_eq!(plain, hex(HEADER_PLAIN));
-}
-
-#[test]
-fn test_request_header_wire_vector() {
-    let session = fixed_session();
-    let target: SocketAddr = "93.184.216.34:80".parse().unwrap();
-    let plain =
-        VmessHandler::build_header_plain(&session, 3, &[0xaa, 0xbb, 0xcc], target, None).unwrap();
-    let wire = VmessHandler::seal_request_header(
-        &fixed_cmd_key(),
-        &hex(AUTH_ID).try_into().unwrap(),
-        &[1, 2, 3, 4, 5, 6, 7, 8],
-        &plain,
-    );
-    assert_eq!(wire, hex(HEADER_WIRE));
-}
-
-#[test]
-fn test_body_chunk_vectors() {
-    let session = fixed_session();
-    let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    let c0 = body.seal_chunk(b"hello vmess").unwrap();
-    let c1 = body.seal_chunk(b"hello vmess").unwrap();
-    let term = body.seal_chunk(b"").unwrap();
-    assert_eq!(c0, hex(CHUNK0));
-    assert_eq!(c1, hex(CHUNK1));
-    assert_eq!(term, hex(CHUNK_TERM));
-}
-
-/// Feed the exact bytes a Go (Xray-semantics) server would send and
-/// check the response header + body chunk decode end to end.
-#[tokio::test]
-async fn test_response_decode_vectors() {
-    let session = fixed_session();
-    let mut wire = hex(RESP_HEADER_WIRE);
-    wire.extend_from_slice(&hex(RCHUNK0));
-    wire.extend_from_slice(&hex(RCHUNK1));
-
-    let mut cursor: &[u8] = &wire;
-    read_response_header(&mut cursor, &session).await.unwrap();
-
-    let mut body = BodyChunks::new(&session.resp_key, &session.resp_iv).unwrap();
-    let mut out = Vec::new();
-    for _ in 0..2 {
-        let mut len_buf = [0u8; 2];
-        cursor.read_exact(&mut len_buf).await.unwrap();
-        let chunk_len = body.decode_len(len_buf) as usize;
-        out.extend(body.read_chunk(&mut cursor, chunk_len).await.unwrap());
-    }
-    assert_eq!(out, b"HTTP/1.1 200 OKHTTP/1.1 200 OK");
-    assert!(cursor.is_empty());
-}
-
-/// The same wire bytes with a tampered response-header byte must fail
-/// the response-header equality check, not silently relay.
-#[tokio::test]
-async fn test_response_header_mismatch_fails() {
-    let session = Session {
-        resp_header: 0x5b,
-        ..fixed_session()
-    };
-    let wire = hex(RESP_HEADER_WIRE);
-    let mut cursor: &[u8] = &wire;
-    assert!(read_response_header(&mut cursor, &session).await.is_err());
-}
 
 #[tokio::test]
 async fn a_truncated_vmess_response_does_not_identify_a_tunneled_group_hop() {
@@ -140,49 +28,12 @@ async fn a_truncated_vmess_response_does_not_identify_a_tunneled_group_hop() {
     }
 }
 
-#[test]
-fn test_crc32_ieee() {
-    // crc32.ChecksumIEEE("123456789") = 0xCBF43926 (classic vector).
-    assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
-}
-
-#[test]
-fn test_fnv1a32() {
-    // fnv.New32a("hello") = 0x4f9f2cab.
-    assert_eq!(fnv1a32(b"hello"), 0x4F9F_2CAB);
-}
-
-#[test]
-fn test_chunk_nonce_layout() {
-    let iv = [0x22; 16];
-    let nonce = chunk_nonce(&iv, 0x0102);
-    assert_eq!(nonce[..2], [0x01, 0x02]);
-    assert_eq!(nonce[2..], [0x22; 10]);
-}
-
-#[tokio::test]
-async fn test_body_chunk_roundtrip() {
-    let session = fixed_session();
-    let mut tx = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    let mut rx = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    for payload in [&b"hello vmess aead"[..], &vec![0xAB; CHUNK_MAX_LEN][..]] {
-        let wire = tx.seal_chunk(payload).unwrap();
-        let len = rx.decode_len([wire[0], wire[1]]) as usize;
-        assert_eq!(len, payload.len() + GCM_TAG_LEN);
-        let plain = rx.read_chunk(&mut &wire[2..], len).await.unwrap();
-        assert_eq!(plain, payload);
-    }
-}
-
 #[tokio::test]
 async fn vmess_last_nonce_covers_data_and_termination_without_reuse() {
     let session = fixed_session();
     let last = || {
         let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-        match &mut body.cipher {
-            BodyCipher::Encrypted { next, .. } => *next = Some(u16::MAX),
-            BodyCipher::Plain => unreachable!(),
-        }
+        body.set_next_nonce(Some(u16::MAX));
         body
     };
     let mut tx = last();

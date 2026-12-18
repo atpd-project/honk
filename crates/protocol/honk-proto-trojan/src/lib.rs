@@ -15,6 +15,11 @@ pub const CRLF: &[u8] = b"\r\n";
 pub const CMD_TCP: u8 = 0x01;
 pub const CMD_UDP: u8 = 0x03;
 
+/// Callback invoked when UDP exit framing encounters an I/O error on a chained hop.
+pub type ExitFramingCallback = fn(usize, std::io::Error) -> std::io::Error;
+/// Exit-hop index paired with its framing error mapper.
+pub type ExitFraming = (usize, ExitFramingCallback);
+
 /// Compute the lowercase hex encoding of SHA224(password).
 pub fn hex_sha224(password: &str) -> String {
     let hash = Sha224::digest(password.as_bytes());
@@ -85,7 +90,7 @@ pub async fn finish_udp_stream(
     target_domain: Option<&str>,
     mut control: Box<dyn AsyncReadWrite>,
     tls_handoff: Option<bool>,
-    exit_framing: Option<(usize, fn(usize, std::io::Error) -> std::io::Error)>,
+    exit_framing: Option<ExitFraming>,
 ) -> anyhow::Result<Arc<TrojanUdpTransport>> {
     let trojan = node.trojan().unwrap();
     let password = trojan.password.as_deref().unwrap_or("");
@@ -136,7 +141,7 @@ pub struct TrojanUdpTransport {
     domain: Option<Box<str>>,
     relay_addr: SocketAddr,
     tls_handoff: Option<bool>,
-    exit_framing: Option<(usize, fn(usize, std::io::Error) -> std::io::Error)>,
+    exit_framing: Option<ExitFraming>,
 }
 
 impl std::fmt::Debug for TrojanUdpTransport {

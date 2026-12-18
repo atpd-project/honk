@@ -1,6 +1,7 @@
 use super::udp::{VmessPacketTransport, packet_security};
 use super::{
-    CMD_MUX, CMD_UDP, Session, VmessChunkOptions, VmessHandler, VmessStream, uuid_and_security,
+    CMD_MUX, CMD_UDP, Session, VmessHandler, VmessStream, chunk_options_from_node,
+    uuid_and_security,
 };
 use crate::proxy::uot::{self, PACKETADDR_MAGIC_ADDRESS, PacketAddrTransport, StreamUotTransport};
 use crate::proxy::{
@@ -50,7 +51,7 @@ impl VmessHandler {
             Some(uot::MAGIC_ADDRESS),
             security,
             ambiguous_header_io,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )
     }
 
@@ -100,7 +101,7 @@ impl VmessHandler {
             domain,
             packet_security(security),
             false,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )?;
         let (carrier, preparation) =
             transport::prepare_transport(node, runtime, None, timeout).await?;
@@ -140,7 +141,7 @@ impl VmessHandler {
             Some(PACKETADDR_MAGIC_ADDRESS),
             packet_security(security),
             false,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )?;
         let (carrier, preparation) =
             transport::prepare_transport(node, runtime, None, timeout).await?;
@@ -173,7 +174,7 @@ impl VmessHandler {
             None,
             security,
             false,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )?;
         let (carrier, preparation) =
             transport::prepare_transport(node, runtime, None, timeout).await?;
@@ -284,7 +285,7 @@ impl VmessHandler {
             domain,
             packet_security(security),
             true,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )?;
         let carrier = transport::wrap_tunnel(node, carrier, options).await?;
         let carrier = chain::locate_udp_exit_stream(carrier);
@@ -319,7 +320,7 @@ impl VmessHandler {
             Some(PACKETADDR_MAGIC_ADDRESS),
             packet_security(security),
             true,
-            VmessChunkOptions::from_node(node),
+            chunk_options_from_node(node),
         )?;
         let carrier = transport::wrap_tunnel(node, carrier, options).await?;
         let carrier = chain::locate_udp_exit_stream(carrier);

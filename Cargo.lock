@@ -2354,6 +2354,8 @@ dependencies = [
  "honk-proto-tailscale",
  "honk-proto-trojan",
  "honk-proto-tuic",
+ "honk-proto-vless",
+ "honk-proto-vmess",
  "honk-proto-wireguard",
  "honk-transport",
  "http",
@@ -2623,6 +2625,43 @@ dependencies = [
  "anyhow",
  "honk-transport",
  "quinn",
+]
+
+[[package]]
+name = "honk-proto-vless"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64 0.23.1",
+ "blake3",
+ "boring",
+ "bytes",
+ "honk-adapter",
+ "honk-proto-shadowsocks",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "stats_alloc",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "honk-proto-vmess"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "boring",
+ "hmac 0.13.0",
+ "honk-transport",
+ "md-5",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "sha3",
+ "shake",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

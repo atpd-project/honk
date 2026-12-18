@@ -379,3 +379,276 @@ fn phase_2_1b_hysteria2_shadowtls_and_snell_roundtrip_and_validation() {
     wild_all.wildcard_sni = WildcardSni::All;
     assert!(wild_all.validate().is_ok());
 }
+
+#[test]
+fn mixed_half_credentials_and_users_validation() {
+    let valid_single = MixedInboundConfig {
+        tag: "m1".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        username: Some("alice".into()),
+        password: Some("secret".into()),
+        ..Default::default()
+    };
+    assert!(valid_single.validate().is_ok());
+    assert_eq!(valid_single.effective_users().len(), 1);
+    assert_eq!(valid_single.effective_users()[0].name, "alice");
+
+    let valid_multi = MixedInboundConfig {
+        tag: "m2".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        users: vec![
+            InboundUser {
+                name: "alice".into(),
+                credential: "pw1".into(),
+                flow: None,
+            },
+            InboundUser {
+                name: "bob".into(),
+                credential: "pw2".into(),
+                flow: None,
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(valid_multi.validate().is_ok());
+    assert_eq!(valid_multi.effective_users().len(), 2);
+
+    // Half-credentials and whitespace credentials must fail closed.
+    let only_user = MixedInboundConfig {
+        tag: "m-half-u".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        username: Some("alice".into()),
+        ..Default::default()
+    };
+    assert!(only_user.validate().is_err());
+
+    let only_pass = MixedInboundConfig {
+        tag: "m-half-p".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        password: Some("secret".into()),
+        ..Default::default()
+    };
+    assert!(only_pass.validate().is_err());
+
+    let blank_pass = MixedInboundConfig {
+        tag: "m-blank-p".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        username: Some("alice".into()),
+        password: Some("   ".into()),
+        ..Default::default()
+    };
+    assert!(blank_pass.validate().is_err());
+
+    let empty_user_cred = MixedInboundConfig {
+        tag: "m-empty-cred".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        users: vec![InboundUser {
+            name: "alice".into(),
+            credential: "  ".into(),
+            flow: None,
+        }],
+        ..Default::default()
+    };
+    assert!(empty_user_cred.validate().is_err());
+
+    let empty_user_name = MixedInboundConfig {
+        tag: "m-empty-name".into(),
+        listen: Some("127.0.0.1:7890".into()),
+        users: vec![InboundUser {
+            name: " ".into(),
+            credential: "pw1".into(),
+            flow: None,
+        }],
+        ..Default::default()
+    };
+    assert!(empty_user_name.validate().is_err());
+}
+
+#[test]
+fn users_empty_and_duplicate_credentials_rejected() {
+    let valid_tls = || {
+        Some(InboundTlsConfig {
+            enabled: Some(true),
+            certificate: vec!["CERT".into()],
+            key: vec!["KEY".into()],
+            ..Default::default()
+        })
+    };
+    let empty_user = vec![InboundUser {
+        name: "u1".into(),
+        credential: "   ".into(),
+        flow: None,
+    }];
+    let dup_users = vec![
+        InboundUser {
+            name: "u1".into(),
+            credential: "same-secret".into(),
+            flow: None,
+        },
+        InboundUser {
+            name: "u2".into(),
+            credential: "same-secret".into(),
+            flow: None,
+        },
+    ];
+
+    // Trojan
+    let trojan_empty = TrojanInboundConfig {
+        tag: "t1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        tls: valid_tls(),
+        ..Default::default()
+    };
+    assert!(trojan_empty.validate().is_err());
+    let trojan_dup = TrojanInboundConfig {
+        users: dup_users.clone(),
+        ..trojan_empty.clone()
+    };
+    assert!(trojan_dup.validate().is_err());
+
+    // Hysteria2
+    let hy2_empty = Hysteria2InboundConfig {
+        tag: "h1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        tls: valid_tls(),
+        ..Default::default()
+    };
+    assert!(hy2_empty.validate().is_err());
+
+    // AnyTLS
+    let anytls_empty = AnyTlsInboundConfig {
+        tag: "a1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        tls: valid_tls(),
+        ..Default::default()
+    };
+    assert!(anytls_empty.validate().is_err());
+
+    // ShadowTLS
+    let st_empty = ShadowTlsInboundConfig {
+        tag: "s1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        version: Some(3),
+        users: empty_user.clone(),
+        handshake_dest: Some("cloudflare.com:443".into()),
+        inner_dest: Some("127.0.0.1:8388".into()),
+        ..Default::default()
+    };
+    assert!(st_empty.validate().is_err());
+
+    // Naive
+    let naive_empty = NaiveInboundConfig {
+        tag: "n1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        tls: valid_tls(),
+    };
+    assert!(naive_empty.validate().is_err());
+
+    // VLESS & VMess
+    let vless_empty = VlessInboundConfig {
+        tag: "vl1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        ..Default::default()
+    };
+    assert!(vless_empty.validate().is_err());
+    let vmess_empty = VmessInboundConfig {
+        tag: "vm1".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: empty_user.clone(),
+        ..Default::default()
+    };
+    assert!(vmess_empty.validate().is_err());
+
+    // Snell
+    let snell_empty = SnellInboundConfig {
+        tag: "sn1".into(),
+        listen: Some("0.0.0.0:9000".into()),
+        password: Some("psk".into()),
+        users: empty_user,
+        ..Default::default()
+    };
+    assert!(snell_empty.validate().is_err());
+}
+
+#[test]
+fn anytls_naive_and_trojan_require_tls_fail_closed() {
+    let cert_tls = Some(InboundTlsConfig {
+        enabled: Some(true),
+        certificate: vec!["CERT".into()],
+        key: vec!["KEY".into()],
+        ..Default::default()
+    });
+    let disabled_tls = Some(InboundTlsConfig {
+        enabled: Some(false),
+        certificate: vec!["CERT".into()],
+        key: vec!["KEY".into()],
+        ..Default::default()
+    });
+    let reality_tls = Some(InboundTlsConfig {
+        enabled: Some(true),
+        reality: Some(InboundRealityConfig {
+            enabled: true,
+            handshake: Some(InboundRealityHandshakeConfig {
+                server: Some("www.example.com".into()),
+                server_port: Some(443),
+            }),
+            private_key: Some("priv-key".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
+    // AnyTLS: missing or disabled TLS rejected; cert or REALITY accepted.
+    let mut anytls = AnyTlsInboundConfig {
+        tag: "anytls-in".into(),
+        listen: Some("0.0.0.0:443".into()),
+        password: Some("pw".into()),
+        tls: None,
+        ..Default::default()
+    };
+    assert!(anytls.validate().is_err());
+    anytls.tls = disabled_tls.clone();
+    assert!(anytls.validate().is_err());
+    anytls.tls = cert_tls.clone();
+    assert!(anytls.validate().is_ok());
+    anytls.tls = reality_tls.clone();
+    assert!(anytls.validate().is_ok());
+
+    // Naive: missing or disabled TLS rejected; cert TLS accepted.
+    let mut naive = NaiveInboundConfig {
+        tag: "naive-in".into(),
+        listen: Some("0.0.0.0:443".into()),
+        users: vec![InboundUser {
+            name: "alice".into(),
+            credential: "pw".into(),
+            flow: None,
+        }],
+        tls: None,
+    };
+    assert!(naive.validate().is_err());
+    naive.tls = disabled_tls.clone();
+    assert!(naive.validate().is_err());
+    naive.tls = cert_tls.clone();
+    assert!(naive.validate().is_ok());
+
+    // Trojan: plain TCP without TLS rejected; cert or REALITY accepted.
+    let mut trojan = TrojanInboundConfig {
+        tag: "trojan-in".into(),
+        listen: Some("0.0.0.0:443".into()),
+        password: Some("pw".into()),
+        tls: None,
+        ..Default::default()
+    };
+    assert!(trojan.validate().is_err());
+    trojan.tls = disabled_tls;
+    assert!(trojan.validate().is_err());
+    trojan.tls = cert_tls;
+    assert!(trojan.validate().is_ok());
+    trojan.tls = reality_tls;
+    assert!(trojan.validate().is_ok());
+}

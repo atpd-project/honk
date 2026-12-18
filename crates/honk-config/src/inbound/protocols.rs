@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     InboundTlsConfig, InboundUser, default_udp, effective_users_from, is_false, is_true,
-    resolve_listen_addr, validate_opt_tls, validate_tag,
+    resolve_listen_addr, validate_opt_tls_required, validate_tag, validate_users,
 };
 
 /// ShadowTLS upstream TLS handshake target (`handshake` / `handshake_for_server_name`).
@@ -100,13 +100,14 @@ impl AnyTlsInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
-        validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
+        validate_opt_tls_required(self.tls.as_ref(), &self.tag, true)?;
         if self.effective_users().is_empty() {
             return Err(format!(
                 "inbound '{}': anytls requires password or users",
                 self.tag
             ));
         }
+        validate_users(&self.tag, "anytls", &self.users, false)?;
         Ok(())
     }
 }
@@ -139,10 +140,11 @@ impl NaiveInboundConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
-        validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
+        validate_opt_tls_required(self.tls.as_ref(), &self.tag, false)?;
         if self.users.is_empty() {
             return Err(format!("inbound '{}': naive requires users", self.tag));
         }
+        validate_users(&self.tag, "naive", &self.users, true)?;
         Ok(())
     }
 }
@@ -217,6 +219,7 @@ impl SnellInboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "snell", &self.users, false)?;
         let ver = self.version.unwrap_or(4);
         if !matches!(ver, 4..=6) {
             return Err(format!(
@@ -334,6 +337,7 @@ impl ShadowTlsInboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "shadowtls", &self.users, false)?;
         if let Some(ver) = self.version
             && ver != 3
         {

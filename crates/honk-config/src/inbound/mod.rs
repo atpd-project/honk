@@ -34,7 +34,7 @@ pub use transparent::{
     VpnServerBypass, VpnServerBypassConfig, parse_cloudflared_token,
 };
 
-use tls::validate_opt_tls;
+use tls::{validate_opt_tls, validate_opt_tls_required};
 
 /// Supported server inbound protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -451,6 +451,38 @@ fn effective_users_from(
     } else {
         Vec::new()
     }
+}
+
+fn validate_users(
+    inbound_name: &str,
+    protocol: &str,
+    users: &[InboundUser],
+    require_name: bool,
+) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::with_capacity(users.len());
+    for (idx, u) in users.iter().enumerate() {
+        if require_name && u.name.trim().is_empty() {
+            return Err(format!(
+                "inbound '{inbound_name}': {protocol} users[{idx}] username must not be empty"
+            ));
+        }
+        if u.credential.trim().is_empty() {
+            return Err(format!(
+                "inbound '{inbound_name}': {protocol} users[{idx}] credential must not be empty"
+            ));
+        }
+        let key = if require_name {
+            (Some(u.name.as_str()), u.credential.as_str())
+        } else {
+            (None, u.credential.as_str())
+        };
+        if !seen.insert(key) {
+            return Err(format!(
+                "inbound '{inbound_name}': {protocol} users[{idx}] has duplicate credential"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_listen_addr(

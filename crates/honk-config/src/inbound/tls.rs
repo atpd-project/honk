@@ -328,6 +328,35 @@ pub(super) fn validate_opt_tls(
     }
 }
 
+pub(super) fn validate_opt_tls_required(
+    tls: Option<&InboundTlsConfig>,
+    inbound_name: &str,
+    allow_reality: bool,
+) -> Result<(), String> {
+    if !allow_reality {
+        return validate_opt_tls(tls, inbound_name, true);
+    }
+    match tls {
+        Some(t) => {
+            t.validate(inbound_name, false)?;
+            if !t.is_active() {
+                return Err(format!(
+                    "inbound '{inbound_name}': requires TLS (certificate/key or reality)"
+                ));
+            }
+            if !t.is_reality() && (!t.has_certificate() || !t.has_key()) {
+                return Err(format!(
+                    "inbound '{inbound_name}': requires TLS certificate and key (or reality)"
+                ));
+            }
+            Ok(())
+        }
+        None => Err(format!(
+            "inbound '{inbound_name}': requires TLS (certificate/key or reality)"
+        )),
+    }
+}
+
 fn parse_tls_version_opt(
     raw: Option<&str>,
     inbound_name: &str,

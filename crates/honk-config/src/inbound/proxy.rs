@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     InboundMultiplexConfig, InboundTlsConfig, InboundUser, default_udp, deser_listable_strings,
     effective_users_from, is_false, is_true, is_valid_uuid_str, resolve_listen_addr,
-    validate_inbound_network, validate_opt_tls, validate_opt_transport, validate_tag,
+    validate_inbound_network, validate_opt_tls, validate_opt_tls_required, validate_opt_transport,
+    validate_tag, validate_users,
 };
 
 /// Combined SOCKS5 + HTTP proxy inbound (`mixed` / `socks` / `socks5` / `http`).
@@ -68,10 +69,38 @@ impl MixedInboundConfig {
         resolve_listen_addr(&self.tag, self.listen.as_deref(), self.listen_port)
     }
 
+    pub fn effective_users(&self) -> Vec<InboundUser> {
+        if !self.users.is_empty() {
+            return self.users.clone();
+        }
+        match (
+            self.username.as_deref().filter(|s| !s.trim().is_empty()),
+            self.password.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(u), Some(p)) => vec![InboundUser {
+                name: u.to_owned(),
+                credential: p.to_owned(),
+                flow: None,
+            }],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
-        validate_opt_tls(self.tls.as_ref(), &self.tag, false)
+        validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
+        match (&self.username, &self.password) {
+            (None, None) => {}
+            (Some(u), Some(p)) if !u.trim().is_empty() && !p.trim().is_empty() => {}
+            _ => {
+                return Err(format!(
+                    "inbound '{}': mixed username and password must both be non-empty or both omitted",
+                    self.tag
+                ));
+            }
+        }
+        validate_users(&self.tag, "mixed", &self.users, true)
     }
 }
 
@@ -206,6 +235,7 @@ impl SsInboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "ss", &self.users, false)?;
         Ok(())
     }
 }
@@ -301,6 +331,7 @@ impl VlessInboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "vless", &self.users, false)?;
         for u in &users {
             if !is_valid_uuid_str(&u.credential) {
                 return Err(format!(
@@ -408,6 +439,7 @@ impl VmessInboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "vmess", &self.users, false)?;
         Ok(())
     }
 }
@@ -486,13 +518,18 @@ impl TrojanInboundConfig {
         validate_tag(&self.tag)?;
         self.listen_addr()?;
         validate_opt_transport(self.transport.as_ref(), &self.tag)?;
-        validate_opt_tls(self.tls.as_ref(), &self.tag, self.transport.is_none())?;
+        if self.transport.is_none() {
+            validate_opt_tls_required(self.tls.as_ref(), &self.tag, true)?;
+        } else {
+            validate_opt_tls(self.tls.as_ref(), &self.tag, false)?;
+        }
         if self.effective_users().is_empty() {
             return Err(format!(
                 "inbound '{}': trojan requires password or users",
                 self.tag
             ));
         }
+        validate_users(&self.tag, "trojan", &self.users, false)?;
         Ok(())
     }
 }

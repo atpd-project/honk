@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     InboundTlsConfig, InboundUser, TuicUser, effective_users_from, is_false, resolve_listen_addr,
-    validate_opt_tls, validate_tag,
+    validate_opt_tls, validate_tag, validate_users,
 };
 
 /// Hysteria2 QUIC UDP obfuscation settings.
@@ -199,6 +199,7 @@ impl Hysteria2InboundConfig {
                 self.tag
             ));
         }
+        validate_users(&self.tag, "hysteria2", &self.users, false)?;
         if let Some(obfs) = &self.obfs {
             let is_salamander = obfs.kind.eq_ignore_ascii_case("salamander");
             let is_gecko = obfs.kind.eq_ignore_ascii_case("gecko");
@@ -334,6 +335,21 @@ impl TuicInboundConfig {
                 "inbound '{}': tuic requires uuid or users",
                 self.tag
             ));
+        }
+        let mut seen_uuids = std::collections::HashSet::with_capacity(self.users.len());
+        for (idx, u) in self.users.iter().enumerate() {
+            if u.uuid.trim().is_empty() {
+                return Err(format!(
+                    "inbound '{}': tuic users[{idx}] uuid must not be empty",
+                    self.tag
+                ));
+            }
+            if !seen_uuids.insert(u.uuid.as_str()) {
+                return Err(format!(
+                    "inbound '{}': tuic users[{idx}] has duplicate uuid",
+                    self.tag
+                ));
+            }
         }
         Ok(())
     }

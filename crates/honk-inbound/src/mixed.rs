@@ -24,13 +24,17 @@ pub async fn spawn(
     if cfg.tls.as_ref().is_some_and(|t| t.is_active()) {
         anyhow::bail!("mixed inbound does not support TLS listener yet");
     }
+    if cfg.username.is_some() != cfg.password.is_some() {
+        anyhow::bail!("mixed inbound username and password must both be set or both omitted");
+    }
     let listener = crate::bind_tcp_listener(listen).await?;
     let name = cfg.tag.clone();
-    let creds = cfg
-        .username
-        .as_deref()
-        .zip(cfg.password.as_deref())
-        .map(|(u, p)| (u.to_owned(), p.to_owned()));
+    let users: Arc<Vec<(String, String)>> = Arc::new(
+        cfg.effective_users()
+            .into_iter()
+            .map(|u| (u.name, u.credential))
+            .collect(),
+    );
 
     Ok(tokio::spawn(async move {
         loop {
@@ -40,10 +44,9 @@ pub async fn spawn(
             let _ = stream.set_nodelay(true);
             let router = Arc::clone(&router);
             let name = name.clone();
-            let creds = creds.clone();
+            let users = Arc::clone(&users);
             tokio::spawn(async move {
-                if let Err(err) = handle_conn(stream, src_addr, &name, creds.as_ref(), router).await
-                {
+                if let Err(err) = handle_conn(stream, src_addr, &name, &users, router).await {
                     debug!(inbound = %name, %src_addr, error = %err, "mixed inbound error");
                 }
             });
@@ -51,19 +54,55 @@ pub async fn spawn(
     }))
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn authenticate_user_pass(users: &[(String, String)], user: &[u8], pass: &[u8]) -> Option<String> {
+    let mut matched: Option<String> = None;
+    for (want_u, want_p) in users {
+        let ok =
+            constant_time_eq(user, want_u.as_bytes()) & constant_time_eq(pass, want_p.as_bytes());
+        if ok && matched.is_none() {
+            matched = Some(want_u.clone());
+        }
+    }
+    matched
+}
+
+fn parse_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let trimmed = header_val.trim();
+    let (scheme, encoded) = trimmed.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let sep = decoded.iter().position(|&b| b == b':')?;
+    Some((decoded[..sep].to_vec(), decoded[sep + 1..].to_vec()))
+}
+
 async fn handle_conn(
     stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
-    creds: Option<&(String, String)>,
+    users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let mut first = [0u8; 1];
     stream.peek(&mut first).await?;
     match first[0] {
-        0x05 => handle_socks5(stream, src_addr, name, creds, router).await,
-        0x04 => handle_socks4(stream, src_addr, name, creds, router).await,
-        _ => handle_http(stream, src_addr, name, creds, router).await,
+        0x05 => handle_socks5(stream, src_addr, name, users, router).await,
+        0x04 => handle_socks4(stream, src_addr, name, users, router).await,
+        _ => handle_http(stream, src_addr, name, users, router).await,
     }
 }
 
@@ -89,7 +128,7 @@ async fn handle_socks4(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
-    creds: Option<&(String, String)>,
+    users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let mut hdr = [0u8; 8];
@@ -111,15 +150,18 @@ async fn handle_socks4(
         ));
     }
 
-    if let Some((want_u, want_p)) = creds
-        && (!want_p.is_empty() || userid != *want_u)
-    {
-        stream.write_all(&[0x00, 0x5D, 0, 0, 0, 0, 0, 0]).await?;
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "SOCKS4 auth failed",
-        ));
-    }
+    let auth_user = if !users.is_empty() {
+        let Some(matched) = authenticate_user_pass(users, userid.as_bytes(), b"") else {
+            stream.write_all(&[0x00, 0x5D, 0, 0, 0, 0, 0, 0]).await?;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "SOCKS4 auth failed",
+            ));
+        };
+        Some(matched)
+    } else {
+        None
+    };
 
     let port = u16::from_be_bytes([port_hi, port_lo]);
     let target = match domain {
@@ -140,7 +182,7 @@ async fn handle_socks4(
         inbound_name: name.to_owned(),
         inbound_type: "mixed",
         protocol: if is_4a { "socks4a" } else { "socks4" },
-        auth_user: None,
+        auth_user,
         src_addr,
     };
     let upstream = match router.open_tcp(&meta, &target).await {
@@ -159,7 +201,7 @@ async fn handle_socks5(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
-    creds: Option<&(String, String)>,
+    users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let ver = stream.read_u8().await?;
@@ -170,7 +212,7 @@ async fn handle_socks5(
     let mut methods = vec![0u8; nmethods];
     stream.read_exact(&mut methods).await?;
 
-    if let Some((want_u, want_p)) = creds {
+    let auth_user = if !users.is_empty() {
         if !methods.contains(&0x02) {
             stream.write_all(&[0x05, 0xFF]).await?;
             return Err(io::Error::new(
@@ -186,17 +228,24 @@ async fn handle_socks5(
         let plen = stream.read_u8().await? as usize;
         let mut pbuf = vec![0u8; plen];
         stream.read_exact(&mut pbuf).await?;
-        if auth_ver != 0x01 || ubuf != want_u.as_bytes() || pbuf != want_p.as_bytes() {
+        let matched = if auth_ver == 0x01 {
+            authenticate_user_pass(users, &ubuf, &pbuf)
+        } else {
+            None
+        };
+        let Some(matched) = matched else {
             stream.write_all(&[0x01, 0x01]).await?;
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "SOCKS5 bad credentials",
             ));
-        }
+        };
         stream.write_all(&[0x01, 0x00]).await?;
+        Some(matched)
     } else {
         stream.write_all(&[0x05, 0x00]).await?;
-    }
+        None
+    };
 
     let mut hdr = [0u8; 3];
     stream.read_exact(&mut hdr).await?;
@@ -216,7 +265,7 @@ async fn handle_socks5(
                 inbound_name: name.to_owned(),
                 inbound_type: "mixed",
                 protocol: "socks5",
-                auth_user: creds.map(|(u, _)| u.clone()),
+                auth_user,
                 src_addr,
             };
             let upstream = match router.open_tcp(&meta, &target).await {
@@ -234,16 +283,7 @@ async fn handle_socks5(
             relay_bidirectional(stream, upstream, name).await;
             Ok(())
         }
-        0x03 => {
-            handle_socks5_udp_associate(
-                stream,
-                src_addr,
-                name,
-                creds.map(|(u, _)| u.clone()),
-                router,
-            )
-            .await
-        }
+        0x03 => handle_socks5_udp_associate(stream, src_addr, name, auth_user, router).await,
         _ => {
             stream
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -343,7 +383,7 @@ async fn handle_http(
     mut stream: TcpStream,
     src_addr: SocketAddr,
     name: &str,
-    creds: Option<&(String, String)>,
+    users: &[(String, String)],
     router: Arc<dyn InboundRouter>,
 ) -> io::Result<()> {
     let mut buf = Vec::with_capacity(1024);
@@ -375,17 +415,19 @@ async fn handle_http(
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
 
-    if let Some((want_u, want_p)) = creds {
-        let expected = format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(format!("{want_u}:{want_p}"))
-        );
-        let authorized = head.lines().any(|line| {
-            line.split_once(':').is_some_and(|(k, v)| {
-                k.eq_ignore_ascii_case("proxy-authorization") && v.trim() == expected
-            })
-        });
-        if !authorized {
+    let auth_user = if !users.is_empty() {
+        let mut matched = None;
+        for line in head.lines() {
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("proxy-authorization")
+                && let Some((u, p)) = parse_basic_auth(v)
+                && let Some(user) = authenticate_user_pass(users, &u, &p)
+            {
+                matched = Some(user);
+                break;
+            }
+        }
+        let Some(matched) = matched else {
             stream
                 .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\nContent-Length: 0\r\n\r\n")
                 .await?;
@@ -393,14 +435,17 @@ async fn handle_http(
                 io::ErrorKind::PermissionDenied,
                 "HTTP proxy auth failed",
             ));
-        }
-    }
+        };
+        Some(matched)
+    } else {
+        None
+    };
 
     let meta = InboundMeta {
         inbound_name: name.to_owned(),
         inbound_type: "mixed",
         protocol: "http",
-        auth_user: creds.map(|(u, _)| u.clone()),
+        auth_user,
         src_addr,
     };
 
@@ -464,5 +509,218 @@ fn parse_authority(authority: &str, default_port: u16) -> io::Result<TargetAddr>
             io::ErrorKind::InvalidData,
             "empty target host",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
+    use tokio::net::TcpListener;
+
+    struct RecordingRouter {
+        last_user: Mutex<Option<String>>,
+    }
+
+    impl RecordingRouter {
+        fn new() -> Self {
+            Self {
+                last_user: Mutex::new(None),
+            }
+        }
+
+        fn take_user(&self) -> Option<String> {
+            self.last_user.lock().take()
+        }
+    }
+
+    #[async_trait]
+    impl InboundRouter for RecordingRouter {
+        async fn open_tcp(
+            &self,
+            meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            *self.last_user.lock() = meta.auth_user.clone();
+            let (client, mut server) = tokio::io::duplex(4096);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                while let Ok(n) = server.read(&mut buf).await {
+                    if n == 0 || server.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(Box::new(client))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+    }
+
+    #[test]
+    fn constant_time_and_basic_auth_helpers() {
+        let users = vec![
+            ("alice".to_owned(), "pw1".to_owned()),
+            ("bob".to_owned(), "pw2:colon".to_owned()),
+        ];
+        assert_eq!(
+            authenticate_user_pass(&users, b"alice", b"pw1").as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            authenticate_user_pass(&users, b"bob", b"pw2:colon").as_deref(),
+            Some("bob")
+        );
+        assert!(authenticate_user_pass(&users, b"alice", b"wrong").is_none());
+        assert!(authenticate_user_pass(&users, b"alice", b"").is_none());
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"bob:pw2:colon");
+        let parsed = parse_basic_auth(&format!("basic {encoded}")).expect("parse basic auth");
+        assert_eq!(parsed, (b"bob".to_vec(), b"pw2:colon".to_vec()));
+        assert!(parse_basic_auth("Bearer token").is_none());
+    }
+
+    #[tokio::test]
+    async fn spawn_rejects_half_credentials() {
+        let router: Arc<dyn InboundRouter> = Arc::new(RecordingRouter::new());
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+
+        let only_user = MixedInboundConfig {
+            tag: "mixed-half-u".into(),
+            listen: Some("127.0.0.1:0".into()),
+            username: Some("alice".into()),
+            ..Default::default()
+        };
+        assert!(spawn(only_user, listen, Arc::clone(&router)).await.is_err());
+
+        let only_pass = MixedInboundConfig {
+            tag: "mixed-half-p".into(),
+            listen: Some("127.0.0.1:0".into()),
+            password: Some("secret".into()),
+            ..Default::default()
+        };
+        assert!(spawn(only_pass, listen, router).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mixed_socks5_multi_user_auth_success_and_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Arc::new(RecordingRouter::new());
+        let users = Arc::new(vec![
+            ("alice".to_owned(), "pw1".to_owned()),
+            ("bob".to_owned(), "pw2".to_owned()),
+        ]);
+
+        // 1. Valid user ("bob") succeeds and populates auth_user.
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_users = Arc::clone(&users);
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let _ = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            listener
+        });
+
+        let mut cli = TcpStream::connect(addr).await.unwrap();
+        cli.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+        let mut resp = [0u8; 2];
+        cli.read_exact(&mut resp).await.unwrap();
+        assert_eq!(resp, [0x05, 0x02]);
+
+        cli.write_all(&[0x01, 3, b'b', b'o', b'b', 3, b'p', b'w', b'2'])
+            .await
+            .unwrap();
+        cli.read_exact(&mut resp).await.unwrap();
+        assert_eq!(resp, [0x01, 0x00]);
+
+        // CONNECT 127.0.0.1:80
+        cli.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0, 80])
+            .await
+            .unwrap();
+        let mut connect_resp = [0u8; 10];
+        cli.read_exact(&mut connect_resp).await.unwrap();
+        assert_eq!(connect_resp[1], 0x00);
+        assert_eq!(router.take_user().as_deref(), Some("bob"));
+        drop(cli);
+        let listener = srv.await.unwrap();
+
+        // 2. Wrong password is rejected with status 0x01.
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_users = Arc::clone(&users);
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let res = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            assert!(res.is_err());
+        });
+
+        let mut cli = TcpStream::connect(addr).await.unwrap();
+        cli.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+        cli.read_exact(&mut resp).await.unwrap();
+        assert_eq!(resp, [0x05, 0x02]);
+        cli.write_all(&[0x01, 3, b'b', b'o', b'b', 3, b'b', b'a', b'd'])
+            .await
+            .unwrap();
+        cli.read_exact(&mut resp).await.unwrap();
+        assert_eq!(resp, [0x01, 0x01]);
+        assert!(router.take_user().is_none());
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mixed_http_connect_multi_user_auth_success_and_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Arc::new(RecordingRouter::new());
+        let users = Arc::new(vec![
+            ("alice".to_owned(), "pw1".to_owned()),
+            ("bob".to_owned(), "pw2".to_owned()),
+        ]);
+
+        // 1. Valid user ("alice") succeeds and populates auth_user.
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_users = Arc::clone(&users);
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let _ = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            listener
+        });
+
+        let mut cli = TcpStream::connect(addr).await.unwrap();
+        let token = base64::engine::general_purpose::STANDARD.encode(b"alice:pw1");
+        let req = format!(
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic {token}\r\n\r\n"
+        );
+        cli.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = [0u8; 64];
+        let n = cli.read(&mut resp).await.unwrap();
+        assert!(std::str::from_utf8(&resp[..n]).unwrap().contains("200"));
+        assert_eq!(router.take_user().as_deref(), Some("alice"));
+        drop(cli);
+        let listener = srv.await.unwrap();
+
+        // 2. Missing/bad credentials receives 407.
+        let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
+        let srv_users = Arc::clone(&users);
+        let srv = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let res = handle_conn(s, peer, "mixed-test", &srv_users, srv_router).await;
+            assert!(res.is_err());
+        });
+
+        let mut cli = TcpStream::connect(addr).await.unwrap();
+        cli.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let n = cli.read(&mut resp).await.unwrap();
+        assert!(std::str::from_utf8(&resp[..n]).unwrap().contains("407"));
+        assert!(router.take_user().is_none());
+        srv.await.unwrap();
     }
 }

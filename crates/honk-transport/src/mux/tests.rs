@@ -180,7 +180,6 @@ async fn h2_smux_yamux_tcp_and_udp_round_trip_with_and_without_padding() {
                 let session = pool
                     .offer(move || {
                         let c = client_cell.lock().unwrap().take().unwrap();
-                        let options = options.clone();
                         async move { connect(Box::new(c), &options).await }
                     })
                     .await

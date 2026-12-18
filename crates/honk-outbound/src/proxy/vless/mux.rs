@@ -638,7 +638,7 @@ impl MuxResponse {
     }
 }
 
-pub(crate) struct VlessMuxStream {
+pub struct VlessMuxStream {
     send: MuxSendStream,
     response: MuxResponse,
     _permit: SessionPermit<VlessMuxSession>,
@@ -694,7 +694,7 @@ struct MuxUdpReader {
 /// so one stream serves all destinations of a client source and replies keep
 /// their real source. The open-time target is the default for ordinary sends
 /// and the only domain a reply source may project back to.
-pub(crate) struct VlessMuxUdpTransport {
+pub struct VlessMuxUdpTransport {
     writer: tokio::sync::Mutex<MuxUdpWriter>,
     poison: crate::proxy::FramePoison,
     reader: tokio::sync::Mutex<MuxUdpReader>,

@@ -156,25 +156,25 @@ impl PooledLifecycle for XhttpRuntime {
 
 impl PooledLifecycle for MuxRuntime {
     fn sync_warm_retention(&self, retention: u8, _: bool) {
-        self.set_warm_retained(retention != 0);
+        (**self).set_warm_retained(retention != 0);
     }
     fn retire(&self) {
-        self.retire();
+        (**self).retire();
     }
     fn shutdown(&self) {
-        self.shutdown();
+        (**self).shutdown();
     }
     fn reap_unretained_idle(&self) -> usize {
-        self.reap_unretained_idle()
+        (**self).reap_unretained_idle()
     }
     fn live_session_count(&self) -> usize {
-        self.live_session_count()
+        (**self).live_session_count()
     }
     fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
-        self.has_usable_session()
+        (**self).has_usable_session()
     }
     fn bind_dial_admission(&self, admission: &CapturedDialAdmission) {
-        self.set_dial_admission(admission.clone());
+        (**self).set_dial_admission(admission.clone());
     }
 }
 

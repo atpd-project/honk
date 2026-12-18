@@ -4,6 +4,7 @@ use crate::proxy::{DirectMark, ProxyStream, TcpOutbound};
 use crate::util::{bypass_mark, connect_outbound, init_bypass_mark, marked_udp_socket};
 use honk_config::node::Node;
 use honk_ebpf_common::DAE_BYPASS_MARK;
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};

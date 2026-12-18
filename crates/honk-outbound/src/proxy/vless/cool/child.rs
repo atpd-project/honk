@@ -22,7 +22,7 @@ pub(super) enum StreamOperation {
     Shutdown(IoFuture),
 }
 
-pub(crate) struct VlessCoolStream {
+pub struct VlessCoolStream {
     session: Arc<VlessCoolSession>,
     id: u16,
     writer: CarrierWriter,

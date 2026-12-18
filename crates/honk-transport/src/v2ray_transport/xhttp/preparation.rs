@@ -5,8 +5,7 @@ use parking_lot::Mutex;
 use tokio::{net::TcpStream, sync::Notify};
 
 use super::runtime::{Peer, Phase};
-use super::{MAX_CARRIERS, XhttpRuntime, XhttpSession};
-use crate::runtime::NodeRuntime;
+use super::{MAX_CARRIERS, XhttpHost, XhttpRuntime, XhttpSession};
 use crate::session::{
     DetachedSessionReservation, ManagedSession, SessionPermit, SessionState, SpeculativeCheckout,
 };
@@ -31,7 +30,7 @@ struct State {
 }
 
 /// One candidate's unpublished physical sessions for one peer. Shared sessions remain pool-owned.
-pub(super) struct PreparationState {
+pub struct PreparationState {
     transport: Arc<XhttpRuntime>,
     pub(super) peer: Peer,
     state: Mutex<State>,
@@ -39,7 +38,7 @@ pub(super) struct PreparationState {
 }
 
 impl PreparationState {
-    pub(super) fn new(transport: Arc<XhttpRuntime>, peer: Peer) -> Arc<Self> {
+    pub fn new(transport: Arc<XhttpRuntime>, peer: Peer) -> Arc<Self> {
         Arc::new(Self {
             transport,
             peer,
@@ -77,9 +76,19 @@ impl PreparationState {
         anyhow::anyhow!("XHTTP preparation cancelled")
     }
 
-    pub(super) async fn reserve(
+    pub async fn reserve<H: XhttpHost>(
         self: &Arc<Self>,
-        runtime: &Arc<NodeRuntime>,
+        runtime: &Arc<H>,
+        tcp: Arc<Mutex<Option<TcpStream>>>,
+        timeout: Duration,
+    ) -> anyhow::Result<(Arc<XhttpSession>, SessionPermit<XhttpSession>)> {
+        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        self.reserve_dyn(&host, tcp, timeout).await
+    }
+
+    pub(super) async fn reserve_dyn(
+        self: &Arc<Self>,
+        runtime: &Arc<dyn XhttpHost>,
         tcp: Arc<Mutex<Option<TcpStream>>>,
         timeout: Duration,
     ) -> anyhow::Result<(Arc<XhttpSession>, SessionPermit<XhttpSession>)> {
@@ -104,7 +113,7 @@ impl PreparationState {
                         state
                             .sessions
                             .get(index)
-                            .map(|(session, _)| session.clone())
+                            .map(|(session, _)| Arc::clone(session))
                     });
                 (committed, sessions, closed)
             };
@@ -126,7 +135,7 @@ impl PreparationState {
                 if session.state() == SessionState::Active
                     && let Some(permit) = self.peer.pool.try_reserve(session)
                 {
-                    return Ok((session.clone(), permit));
+                    return Ok((Arc::clone(session), permit));
                 }
             }
             let checkout = tokio::select! {
@@ -142,7 +151,7 @@ impl PreparationState {
                 }
                 SpeculativeCheckout::Detached(mut reservation) => {
                     let session = tokio::select! {
-                        result = XhttpRuntime::dial(runtime.clone(), self.peer.node.clone(), tcp.clone(), timeout) => result?,
+                        result = XhttpRuntime::dial(Arc::clone(runtime), Arc::clone(&self.peer.node), Arc::clone(&tcp), timeout) => result?,
                         _ = reservation.cancelled() => anyhow::bail!("XHTTP pool retired during preparation"),
                         error = self.cancellation_error() => return Err(error),
                     };
@@ -154,7 +163,7 @@ impl PreparationState {
                         DetachedSessionReservation::commit_all(vec![reservation])?;
                     } else {
                         anyhow::ensure!(!lifecycle.is_retired(), "XHTTP runtime retired");
-                        state.sessions.push((session.clone(), reservation));
+                        state.sessions.push((Arc::clone(&session), reservation));
                     }
                     self.changed.notify_waiters();
                     return Ok((session, permit));
@@ -178,17 +187,17 @@ impl PreparationState {
 }
 
 /// Winner-only publication guard. Dropping a loser closes only its private sessions.
-pub(crate) struct XhttpPreparation {
+pub struct XhttpPreparation {
     transport: Arc<XhttpRuntime>,
     states: Vec<Arc<PreparationState>>,
 }
 
 impl XhttpPreparation {
     /// Each state publishes into its own peer's pool.
-    pub(super) fn new(transport: Arc<XhttpRuntime>, states: Vec<Arc<PreparationState>>) -> Self {
+    pub fn new(transport: Arc<XhttpRuntime>, states: Vec<Arc<PreparationState>>) -> Self {
         Self { transport, states }
     }
-    pub(crate) fn commit(self) -> anyhow::Result<()> {
+    pub fn commit(self) -> anyhow::Result<()> {
         // The lifecycle lock fences publication against retirement and shutdown.
         let lifecycle = self.transport.lifecycle.lock();
         anyhow::ensure!(!lifecycle.is_retired(), "XHTTP runtime retired");

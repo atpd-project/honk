@@ -1,5 +1,5 @@
-use super::AsyncReadWrite;
 use bytes::{Buf, Bytes};
+use honk_adapter::AsyncReadWrite;
 use std::{
     io,
     pin::Pin,

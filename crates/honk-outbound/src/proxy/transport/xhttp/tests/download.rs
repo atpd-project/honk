@@ -69,7 +69,7 @@ async fn warm_retire_and_shutdown_reach_the_download_peer() {
         for retire in [false, true] {
             let (owner, transport) = split(&upload_peer, &download_peer, XhttpMode::PacketUp);
             let runtime = owner.runtime();
-            XhttpRuntime::warm(&runtime, DEADLINE).await.unwrap();
+            super::super::warm(&runtime, DEADLINE).await.unwrap();
             for pool in transport.pools() {
                 assert_eq!(pool.live_session_count(), 1);
                 assert!(pool.has_usable_session());

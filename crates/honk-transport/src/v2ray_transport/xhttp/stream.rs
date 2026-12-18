@@ -1,6 +1,5 @@
-use super::XhttpRuntime;
 use super::response::{ResponseReader, clone_error};
-use crate::runtime::NodeRuntime;
+use super::{XhttpHost, XhttpRuntime};
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::task::{ArcWake, AtomicWaker, waker_ref};
 use parking_lot::Mutex;
@@ -23,7 +22,7 @@ pub(super) struct WriteState {
     pub(super) finished: bool,
     pub(super) error: Option<Arc<io::Error>>,
 }
-pub(super) struct Flow {
+pub struct Flow {
     pub(super) state: Mutex<WriteState>,
     pub(super) changed: Notify,
     pub(super) write: AtomicWaker,
@@ -37,7 +36,7 @@ impl ArcWake for Flow {
     }
 }
 impl Flow {
-    pub(super) fn new(limit: usize) -> Arc<Self> {
+    pub fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(WriteState {
                 bytes: BytesMut::new(),
@@ -73,9 +72,9 @@ impl Flow {
         self.write.wake();
     }
 }
-pub(super) struct FlowPermit {
-    pub(super) permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    pub(super) transport: Arc<XhttpRuntime>,
+pub struct FlowPermit {
+    pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    pub transport: Arc<XhttpRuntime>,
 }
 impl Drop for FlowPermit {
     fn drop(&mut self) {
@@ -84,20 +83,20 @@ impl Drop for FlowPermit {
     }
 }
 
-pub(super) struct FlushBarriers {
+pub struct FlushBarriers {
     pub(super) remaining: u8,
     pub(super) settled_prefix: u64,
 }
 
-pub(super) struct XhttpStream {
-    pub(super) download: ResponseReader,
-    pub(super) flow: Arc<Flow>,
-    pub(super) packet_flush_barriers: Option<FlushBarriers>,
-    pub(super) driver: tokio::task::AbortHandle,
-    pub(super) _runtime: Arc<NodeRuntime>,
-    pub(super) _flow_permit: FlowPermit,
-    pub(super) read_result: Option<Result<(), Arc<io::Error>>>,
-    pub(super) payload: Bytes,
+pub struct XhttpStream {
+    pub download: ResponseReader,
+    pub flow: Arc<Flow>,
+    pub packet_flush_barriers: Option<FlushBarriers>,
+    pub driver: tokio::task::AbortHandle,
+    pub _runtime: Arc<dyn XhttpHost>,
+    pub _flow_permit: FlowPermit,
+    pub read_result: Option<Result<(), Arc<io::Error>>>,
+    pub payload: Bytes,
 }
 impl XhttpStream {
     pub(super) fn poll_control(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
@@ -144,7 +143,7 @@ impl AsyncRead for XhttpStream {
                 return Poll::Ready(result.as_ref().map(|_| ()).map_err(clone_error));
             }
             // Poll received DATA first: an upload failure cannot discard already buffered RX.
-            let flow = self.flow.clone();
+            let flow = Arc::clone(&self.flow);
             let wake = waker_ref(&flow);
             let stable = &mut Context::from_waker(&wake);
             match self.download.poll_data(stable) {
@@ -166,7 +165,7 @@ impl AsyncRead for XhttpStream {
                 Poll::Pending => {
                     if let Some(error) = self.flow.error() {
                         let error = Arc::new(error);
-                        self.read_result = Some(Err(error.clone()));
+                        self.read_result = Some(Err(Arc::clone(&error)));
                         return Poll::Ready(Err(clone_error(&error)));
                     }
                     return Poll::Pending;

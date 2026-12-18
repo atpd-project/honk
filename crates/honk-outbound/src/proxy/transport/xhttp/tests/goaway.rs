@@ -127,7 +127,7 @@ async fn packet_up_replacement_obeys_the_published_successor_admission() {
         first.activate_background_dial_admission();
         let runtime = first.get(&node.id).unwrap();
         first
-            .scope_dials(XhttpRuntime::warm(&runtime, DEADLINE))
+            .scope_dials(super::super::warm(&runtime, DEADLINE))
             .await
             .unwrap();
         peer.wait_settings(&runtime).await;

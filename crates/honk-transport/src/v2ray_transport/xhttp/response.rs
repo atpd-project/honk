@@ -12,12 +12,12 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-pub(super) struct ResponseReader {
+pub struct ResponseReader {
     response: Option<ResponseFutureKind>,
     recv: Option<RecvBodyKind>,
-    pub(super) session: Arc<XhttpSession>,
+    pub session: Arc<XhttpSession>,
     reset: Option<SendStreamKind>,
-    pub(super) permit: Option<RequestOwner>,
+    pub permit: Option<RequestOwner>,
     error: Option<Arc<io::Error>>,
     eof: bool,
 }
@@ -48,13 +48,13 @@ impl ResponseReader {
             ResponseFutureKind::H2(fut) => match Pin::new(fut).poll(cx) {
                 Poll::Pending if self.session.is_closed() => {
                     let error = Arc::new(self.session.stopped());
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
                     let error = Arc::new(self.session.error(error));
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Ready(Ok(response)) => {
@@ -64,13 +64,13 @@ impl ResponseReader {
             ResponseFutureKind::H1(fut) => match fut.as_mut().poll(cx) {
                 Poll::Pending if self.session.is_closed() => {
                     let error = Arc::new(self.session.stopped());
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
                     let error = Arc::new(self.session.h1_error(error));
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Ready(Ok(response)) => {
@@ -80,13 +80,13 @@ impl ResponseReader {
             ResponseFutureKind::H3(fut) => match fut.as_mut().poll(cx) {
                 Poll::Pending if self.session.is_closed() => {
                     let error = Arc::new(self.session.stopped());
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready((_recv, Err(error))) => {
                     let error = Arc::new(self.session.h3_stream_error(error));
-                    self.error = Some(error.clone());
+                    self.error = Some(Arc::clone(&error));
                     return Poll::Ready(Err(clone_error(&error)));
                 }
                 Poll::Ready((recv, Ok(response))) => (response.status(), RecvBodyKind::H3(recv)),
@@ -101,7 +101,7 @@ impl ResponseReader {
                 io::ErrorKind::ConnectionRefused,
                 StatusFailure(status.as_u16()),
             ));
-            self.error = Some(error.clone());
+            self.error = Some(Arc::clone(&error));
             return Poll::Ready(Err(clone_error(&error)));
         }
         self.recv = Some(recv);
@@ -213,7 +213,7 @@ impl Drop for ResponseReader {
 
 #[derive(Debug, thiserror::Error)]
 #[error("XHTTP peer answered HTTP {0}")]
-pub(super) struct StatusFailure(u16);
+pub struct StatusFailure(pub u16);
 
 #[derive(Debug)]
 pub(super) struct RetainedError(Arc<io::Error>);
@@ -236,5 +236,5 @@ impl std::error::Error for RetainedError {
 }
 
 pub(super) fn clone_error(error: &Arc<io::Error>) -> io::Error {
-    io::Error::new(error.kind(), RetainedError(error.clone()))
+    io::Error::new(error.kind(), RetainedError(Arc::clone(error)))
 }

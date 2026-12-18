@@ -194,7 +194,7 @@ async fn ready_stream_upload_refusal_precedes_shutdown_completion() {
                 flow: flow.clone(),
                 packet_flush_barriers: None,
                 driver: driver.abort_handle(),
-                _runtime: runtime.clone(),
+                _runtime: Arc::clone(&runtime) as Arc<dyn XhttpHost>,
                 _flow_permit: FlowPermit {
                     permit: None,
                     transport: runtime.xhttp.as_ref().unwrap().clone(),

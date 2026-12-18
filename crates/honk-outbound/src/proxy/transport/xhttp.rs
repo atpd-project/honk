@@ -1,24 +1,24 @@
-//! H2 XHTTP: a node-owned carrier pool and bounded, cancellation-owned logical streams.
+//! Thin `NodeRuntime`-binding re-exports over [`honk_transport::v2ray_transport::xhttp`].
 
-const MAX_CARRIERS: usize = 2;
-const MAX_REQUESTS: usize = 128;
-const MAX_PIPELINE: usize = 8;
-const STREAM_WRITE: usize = 16 * 1024;
-const RECEIVE_WINDOW: u32 = 256 * 1024;
-const CONNECTION_WINDOW: u32 = 4 * 1024 * 1024;
+use std::sync::Arc;
+use std::time::Duration;
 
-mod browser;
-mod preparation;
-pub(crate) use preparation::XhttpPreparation;
+pub(crate) use honk_transport::v2ray_transport::xhttp::XhttpRuntime;
+#[cfg(test)]
+pub(crate) use honk_transport::v2ray_transport::xhttp::{
+    XhttpHost, XhttpPreparation, XhttpSession, browser, preparation, request, response, session,
+    stream, upload,
+};
 
-mod runtime;
-pub(crate) use runtime::XhttpRuntime;
-mod request;
-mod session;
-pub(crate) use session::XhttpSession;
-mod response;
-mod stream;
-mod upload;
+use crate::runtime::NodeRuntime;
+
+pub(crate) async fn warm(runtime: &Arc<NodeRuntime>, timeout: Duration) -> anyhow::Result<()> {
+    let transport = runtime
+        .xhttp
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no XHTTP runtime"))?;
+    transport.warm(runtime, timeout).await
+}
 
 #[cfg(test)]
 mod tests;

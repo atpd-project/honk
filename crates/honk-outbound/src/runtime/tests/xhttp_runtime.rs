@@ -115,7 +115,7 @@ async fn xhttp_physical_warm_retention_maintenance_and_shutdown() {
     for attempt in 0..2 {
         tokio::time::timeout(
             Duration::from_secs(3),
-            crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2)),
+            crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2)),
         )
         .await
         .unwrap()
@@ -135,19 +135,19 @@ async fn xhttp_physical_warm_retention_maintenance_and_shutdown() {
     assert_eq!(runtime.warm_counts().sessions, 0);
     assert!(!runtime.is_warm_or_stateless_for(WarmRequirement::Session));
 
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     assert_eq!(registry.reap_idle_resources(), 1);
     assert_eq!(runtime.warm_counts().sessions, 0);
     runtime.retain_warm(WarmRetention::Udp).await.commit();
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     registry.shutdown().await;
     assert_eq!(runtime.warm_counts().sessions, 0);
     assert!(
-        crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+        crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
             .await
             .is_err()
     );
@@ -619,7 +619,7 @@ async fn losing_xhttp_udp_preparation_preserves_shared_warm_carrier() {
     let registry = OutboundRuntimeRegistry::build(std::slice::from_ref(&node)).unwrap();
     let runtime = registry.get(&node.id).unwrap();
     runtime.retain_warm(WarmRetention::Selector).await.commit();
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), opened.recv())

@@ -562,8 +562,7 @@ impl WarmableOutbound for VLessHandler {
                 },
             };
             if runtime.xhttp.is_some() {
-                crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, connect_timeout)
-                    .await?;
+                crate::proxy::transport::xhttp::warm(&runtime, connect_timeout).await?;
             } else {
                 anyhow::ensure!(
                     path.is_some(),

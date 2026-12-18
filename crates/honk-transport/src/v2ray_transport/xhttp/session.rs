@@ -1,9 +1,10 @@
 use super::super::h2_io::{DataProgress, FlushProgress};
 use super::upload::UploadLane;
 use super::{CONNECTION_WINDOW, MAX_REQUESTS, RECEIVE_WINDOW, STREAM_WRITE};
-use crate::proxy::AsyncReadWrite;
+use crate::error::NodeFailure;
 use crate::session::{IdleClock, ManagedSession, OpenError, SessionPermit, SessionState};
 use bytes::{Buf, Bytes};
+use honk_adapter::{AsyncReadWrite, PacketRejection};
 use parking_lot::Mutex;
 use std::{
     future::{Future, poll_fn},
@@ -90,9 +91,9 @@ impl DataProgress for QueueProgress {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct CarrierSettings {
-    pub(super) max_requests: Option<usize>,
-    pub(super) keep_alive_period: Option<Duration>,
+pub struct CarrierSettings {
+    pub max_requests: Option<usize>,
+    pub keep_alive_period: Option<Duration>,
 }
 
 pub(super) type H3Send = h3::client::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
@@ -246,7 +247,7 @@ enum CarrierSender {
     H3(Mutex<h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>>),
 }
 
-pub(crate) struct XhttpSession {
+pub struct XhttpSession {
     state: AtomicU8,
     created: Instant,
     idle: IdleClock,
@@ -272,8 +273,8 @@ impl XhttpSession {
     fn terminal_state(&self) -> TerminalState {
         TerminalState::from_raw(self.state.load(Ordering::Acquire))
     }
-    #[cfg(test)]
-    pub(super) fn is_clean_end(&self) -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn is_clean_end(&self) -> bool {
         self.terminal_state() == TerminalState::CleanEnd
     }
     pub(super) fn is_failed_terminal(&self) -> bool {
@@ -308,9 +309,9 @@ impl XhttpSession {
             .map(io::Error::kind)
             .unwrap_or(io::ErrorKind::ConnectionReset);
         if error.is_io() || (error.is_go_away() && error.reason() != Some(h2::Reason::NO_ERROR)) {
-            let failure = self.failure.get_or_init(|| {
-                crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
-            });
+            let failure = self
+                .failure
+                .get_or_init(|| crate::SharedError::fanout(NodeFailure(error.into()).into()));
             io::Error::new(kind, failure.clone())
         } else {
             io::Error::new(kind, error)
@@ -322,15 +323,15 @@ impl XhttpSession {
         } else {
             io::ErrorKind::Other
         };
-        let failure = self.failure.get_or_init(|| {
-            crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
-        });
+        let failure = self
+            .failure
+            .get_or_init(|| crate::SharedError::fanout(NodeFailure(error.into()).into()));
         io::Error::new(kind, failure.clone())
     }
     pub(super) fn h3_stream_error(&self, error: h3::error::StreamError) -> io::Error {
-        let failure = self.failure.get_or_init(|| {
-            crate::SharedError::fanout(crate::proxy::NodeFailure(error.into()).into())
-        });
+        let failure = self
+            .failure
+            .get_or_init(|| crate::SharedError::fanout(NodeFailure(error.into()).into()));
         io::Error::new(io::ErrorKind::ConnectionReset, failure.clone())
     }
     pub(super) fn stopped(&self) -> io::Error {
@@ -345,7 +346,7 @@ impl XhttpSession {
             self.begin_drain();
         }
     }
-    pub(super) async fn request(
+    pub async fn request(
         self: Arc<Self>,
         permit: RequestOwner,
         request: &mut Option<http::Request<()>>,
@@ -365,10 +366,10 @@ impl XhttpSession {
                 }
                 if !self.reservation_fits(sender.current_max_send_streams()) {
                     return Err(OpenError::Draining(anyhow::Error::new(
-                        crate::proxy::PacketRejection::Capacity,
+                        PacketRejection::Capacity,
                     )));
                 }
-                crate::runtime::start_scoped_dial();
+                crate::admission::start_scoped_dial();
                 self.progress.flushed.store(false, Ordering::Release);
                 // Once h2 accepts HEADERS we never authorize SessionPool to replay this request.
                 let (response, send) = sender
@@ -403,9 +404,9 @@ impl XhttpSession {
                 let h1_send = H1SendStream {
                     tx: (!end).then_some(tx),
                     finished: end,
-                    session: self.clone(),
+                    session: Arc::clone(&self),
                 };
-                crate::runtime::start_scoped_dial();
+                crate::admission::start_scoped_dial();
                 self.progress.flushed.store(false, Ordering::Release);
                 let response = Box::pin(sender.send_request(req.map(|_| H1Body { rx })));
                 drop(sender);
@@ -435,7 +436,7 @@ impl XhttpSession {
                     }
                 };
                 let _ = request.take();
-                crate::runtime::start_scoped_dial();
+                crate::admission::start_scoped_dial();
                 let (mut send, mut recv) = stream.split();
                 if end && let Err(error) = send.finish().await {
                     return Err(OpenError::Refused(self.h3_stream_error(error).into()));
@@ -540,9 +541,9 @@ impl ManagedSession for XhttpSession {
         if !self.admits_more() {
             return None;
         }
-        let permit = self.capacity.clone().try_acquire_owned().ok()?;
+        let permit = Arc::clone(&self.capacity).try_acquire_owned().ok()?;
         self.idle.stream_opened();
-        let permit = SessionPermit::new(self.clone(), permit);
+        let permit = SessionPermit::new(Arc::clone(self), permit);
         if !self.reserved_lane_usable() {
             return None;
         }
@@ -557,12 +558,12 @@ impl Drop for XhttpSession {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn connect(inner: Box<dyn AsyncReadWrite>) -> anyhow::Result<Arc<XhttpSession>> {
+#[cfg(any(test, feature = "test-util"))]
+pub async fn connect(inner: Box<dyn AsyncReadWrite>) -> anyhow::Result<Arc<XhttpSession>> {
     connect_h2_with_settings(inner, CarrierSettings::default()).await
 }
 
-pub(super) async fn connect_h2_with_settings(
+pub async fn connect_h2_with_settings(
     inner: Box<dyn AsyncReadWrite>,
     settings: CarrierSettings,
 ) -> anyhow::Result<Arc<XhttpSession>> {
@@ -579,7 +580,7 @@ pub(super) async fn connect_h2_with_settings(
         .initial_connection_window_size(CONNECTION_WINDOW)
         .handshake(TrackedIo {
             inner,
-            progress: progress.clone(),
+            progress: Arc::clone(&progress),
         })
         .await?;
     let mut ping_pong = settings
@@ -605,7 +606,7 @@ pub(super) async fn connect_h2_with_settings(
     });
     let weak = Arc::downgrade(&session);
     let mut ping_inflight = false;
-    let driver = crate::runtime::spawn_owned(async move {
+    let driver = crate::tasks::spawn_owned(async move {
         let result = poll_fn(|cx| {
             let result = Pin::new(&mut connection).poll(cx);
             if let (Some(pp), Some(timer)) = (&mut ping_pong, &mut ping_timer) {
@@ -642,12 +643,7 @@ pub(super) async fn connect_h2_with_settings(
         })
         .await;
         if let Some(session) = weak.upgrade() {
-            finish_driver(
-                &session,
-                result
-                    .err()
-                    .map(|e| crate::proxy::NodeFailure(e.into()).into()),
-            );
+            finish_driver(&session, result.err().map(|e| NodeFailure(e.into()).into()));
         }
     });
     *session.driver.lock() = driver;
@@ -661,7 +657,7 @@ pub(super) async fn connect_h1_with_settings(
     let progress = Arc::new(IoProgress::default());
     let io = hyper_util::rt::TokioIo::new(TrackedIo {
         inner,
-        progress: progress.clone(),
+        progress: Arc::clone(&progress),
     });
     let (sender, connection) = hyper::client::conn::http1::handshake(io).await?;
     let session = Arc::new(XhttpSession {
@@ -680,15 +676,10 @@ pub(super) async fn connect_h1_with_settings(
         progress,
     });
     let weak = Arc::downgrade(&session);
-    let driver = crate::runtime::spawn_owned(async move {
+    let driver = crate::tasks::spawn_owned(async move {
         let result = connection.await;
         if let Some(session) = weak.upgrade() {
-            finish_driver(
-                &session,
-                result
-                    .err()
-                    .map(|e| crate::proxy::NodeFailure(e.into()).into()),
-            );
+            finish_driver(&session, result.err().map(|e| NodeFailure(e.into()).into()));
         }
     });
     *session.driver.lock() = driver;
@@ -697,7 +688,7 @@ pub(super) async fn connect_h1_with_settings(
 
 pub(super) async fn connect_h3_with_settings(
     connection: quinn::Connection,
-    _endpoint: crate::runtime::RuntimeEndpoint,
+    _endpoint: crate::tasks::RuntimeEndpoint,
     carrier_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     settings: CarrierSettings,
 ) -> anyhow::Result<Arc<XhttpSession>> {
@@ -720,13 +711,12 @@ pub(super) async fn connect_h3_with_settings(
         progress,
     });
     let weak = Arc::downgrade(&session);
-    let driver = crate::runtime::spawn_owned(async move {
+    let driver = crate::tasks::spawn_owned(async move {
         let _keep_endpoint = _endpoint;
         let _keep_permit = carrier_permit;
         let error = poll_fn(|cx| h3_driver.poll_close(cx)).await;
         if let Some(session) = weak.upgrade() {
-            let failure =
-                (!error.is_h3_no_error()).then(|| crate::proxy::NodeFailure(error.into()).into());
+            let failure = (!error.is_h3_no_error()).then(|| NodeFailure(error.into()).into());
             finish_driver(&session, failure);
         }
     });
@@ -758,7 +748,7 @@ fn finish_driver(session: &XhttpSession, failure: Option<anyhow::Error>) {
     session.wake();
 }
 
-pub(super) enum RequestOwner {
+pub enum RequestOwner {
     Pool {
         _permit: SessionPermit<XhttpSession>,
     },
@@ -768,9 +758,9 @@ pub(super) enum RequestOwner {
     },
 }
 
-pub(super) struct Request {
-    pub(super) response: ResponseFutureKind,
-    pub(super) send: SendStreamKind,
-    pub(super) permit: RequestOwner,
-    pub(super) session: Arc<XhttpSession>,
+pub struct Request {
+    pub response: ResponseFutureKind,
+    pub send: SendStreamKind,
+    pub permit: RequestOwner,
+    pub session: Arc<XhttpSession>,
 }

@@ -457,7 +457,7 @@ impl WarmableOutbound for TrojanHandler {
                 .warm(&runtime, connect_timeout, Self::dial_mux_carrier)
                 .await;
         }
-        super::transport::xhttp::XhttpRuntime::warm(&runtime, connect_timeout).await
+        super::transport::xhttp::warm(&runtime, connect_timeout).await
     }
 }
 

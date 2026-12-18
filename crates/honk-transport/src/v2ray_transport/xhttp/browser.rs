@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use http::{HeaderMap, HeaderName, HeaderValue, header};
 
 /// Match Xray `common/utils/browser.go` at 836a6fed385b902e437dde43ee9adc82d23a5303.
-pub(super) fn chrome_major_at(unix_secs: u64, r: f64) -> i64 {
+pub fn chrome_major_at(unix_secs: u64, r: f64) -> i64 {
     const CHROME_144_DAY: i64 = 1_768_262_400 / 86_400;
     let day = (unix_secs / 86_400) as i64;
     let random_delay = (r * r * 105.0).floor() as i64;
@@ -18,7 +18,7 @@ fn chrome_major(unix_secs: u64) -> i64 {
 }
 
 /// Chromium's brand GREASE, as Xray's `getGreasedChUa(major, "chrome")`.
-pub(super) fn sec_ch_ua(major: i64) -> String {
+pub fn sec_ch_ua(major: i64) -> String {
     const GREASE: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
     const VERSIONS: [&str; 3] = ["8", "99", "24"];
     const ORDERS: [[usize; 3]; 6] = [

@@ -1,7 +1,7 @@
 //! gRPC gun framing over a connection-owned HTTP/2 client.
 
-use super::AsyncReadWrite;
 use super::h2_io::{DataProgress, FlushProgress};
+use honk_adapter::AsyncReadWrite;
 type TrackedIo = super::h2_io::TrackedIo<IoProgress>;
 type QueuedData = super::h2_io::QueuedData<Arc<IoProgress>>;
 use bytes::{Buf, Bytes, BytesMut};
@@ -20,9 +20,17 @@ const MAX_WRITE: usize = 16 * 1024;
 const RECEIVE_WINDOW: u32 = 0x7fff_ffff;
 const MIN_ENVELOPE: usize = 7;
 
-pub(super) async fn wrap_grpc(
+pub async fn wrap_grpc(
     node: &Node,
     inner: Box<dyn AsyncReadWrite>,
+) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+    wrap_grpc_with_retainer(node, inner, |_| None).await
+}
+
+pub async fn wrap_grpc_with_retainer(
+    node: &Node,
+    inner: Box<dyn AsyncReadWrite>,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let service = node
         .transport()
@@ -52,7 +60,7 @@ pub(super) async fn wrap_grpc(
         .header("te", "trailers")
         .header("user-agent", "grpc-go/1.48.0")
         .body(())?;
-    let progress = Arc::new(IoProgress::default());
+    let progress = Arc::new(IoProgress::new(retain_error));
     let (mut sender, connection) = h2::client::Builder::new()
         .enable_push(false)
         .max_local_error_reset_streams(Some(0))
@@ -62,7 +70,7 @@ pub(super) async fn wrap_grpc(
         .initial_connection_window_size(RECEIVE_WINDOW)
         .handshake(TrackedIo {
             inner,
-            progress: progress.clone(),
+            progress: Arc::clone(&progress),
         })
         .await?;
     poll_fn(|cx| sender.poll_ready(cx)).await?;
@@ -84,12 +92,12 @@ pub(super) async fn wrap_grpc(
         #[cfg(feature = "rprx")]
         terminal_data: false,
         failure: None,
-        request: crate::runtime::flow_observation::DriverRequest::new(),
+        request: crate::flow_observation::DriverRequest::new(),
     };
     // The protocol request body may be needed before the peer sends response headers.
     poll_fn(|cx| {
         stream.progress.write.register(cx.waker());
-        let progress = stream.progress.clone();
+        let progress = Arc::clone(&stream.progress);
         let waker = waker_ref(&progress);
         let cx = &mut Context::from_waker(&waker);
         stream.poll_connection(cx);
@@ -107,13 +115,27 @@ const RELEASED: u8 = 0;
 const QUEUED: u8 = 1;
 const DISCARDED: u8 = 2;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct IoProgress {
     data: AtomicU8,
     flushed: AtomicBool,
     read: AtomicWaker,
     write: AtomicWaker,
     carrier_error: OnceLock<Option<Arc<io::Error>>>,
+    retain_error: fn(&io::Error) -> Option<io::Error>,
+}
+
+impl IoProgress {
+    fn new(retain_error: fn(&io::Error) -> Option<io::Error>) -> Self {
+        Self {
+            data: AtomicU8::new(0),
+            flushed: AtomicBool::new(false),
+            read: AtomicWaker::new(),
+            write: AtomicWaker::new(),
+            carrier_error: OnceLock::new(),
+            retain_error,
+        }
+    }
 }
 
 impl ArcWake for IoProgress {
@@ -137,7 +159,7 @@ impl FlushProgress for IoProgress {
         // h2's connection driver reduces custom I/O errors to text.
         let _ = self
             .carrier_error
-            .get_or_init(|| crate::proxy::retain_typed_io_error(error).map(Arc::new));
+            .get_or_init(|| (self.retain_error)(error).map(Arc::new));
     }
 }
 
@@ -173,7 +195,7 @@ struct GrpcStream {
     failure: Option<Arc<io::Error>>,
     // Either side of a split stream may drive the connection that writes
     // queued DATA.
-    request: crate::runtime::flow_observation::DriverRequest,
+    request: crate::flow_observation::DriverRequest,
 }
 
 impl std::fmt::Debug for GrpcStream {
@@ -186,7 +208,7 @@ impl GrpcStream {
     fn failure_error(&self) -> Option<io::Error> {
         self.failure
             .as_ref()
-            .map(|error| io::Error::new(error.kind(), error.clone()))
+            .map(|error| io::Error::new(error.kind(), Arc::clone(error)))
     }
 
     fn fail(&mut self, error: io::Error) -> io::Error {
@@ -196,14 +218,14 @@ impl GrpcStream {
         }
         self.request.discard();
         let error = self.failure.get_or_insert_with(|| Arc::new(error));
-        io::Error::new(error.kind(), error.clone())
+        io::Error::new(error.kind(), Arc::clone(error))
     }
 
     fn io_error(&self, error: h2::Error) -> io::Error {
         if error.is_io()
             && let Some(cause) = &self.connection_error
         {
-            return io::Error::new(cause.kind(), cause.clone());
+            return io::Error::new(cause.kind(), Arc::clone(cause));
         }
         h2_error(error)
     }
@@ -272,7 +294,7 @@ impl GrpcStream {
                         "grpc: HTTP/2 connection stopped",
                     )
                 },
-                |error| io::Error::new(error.kind(), error.clone()),
+                |error| io::Error::new(error.kind(), Arc::clone(error)),
             );
             Poll::Ready(Err(self.fail(error)))
         }
@@ -334,7 +356,7 @@ impl GrpcStream {
             Poll::Pending => {}
         }
         if let Some(error) = &self.connection_error {
-            let error = io::Error::new(error.kind(), error.clone());
+            let error = io::Error::new(error.kind(), Arc::clone(error));
             return Err(self.fail(error));
         }
         Ok(())
@@ -367,7 +389,7 @@ impl GrpcStream {
             .send_data(
                 QueuedData {
                     bytes,
-                    progress: self.progress.clone(),
+                    progress: Arc::clone(&self.progress),
                 },
                 end_stream,
             )
@@ -417,7 +439,7 @@ impl GrpcStream {
             if let Some(result) = &self.read_result {
                 return Poll::Ready(match result {
                     Ok(()) => Ok(()),
-                    Err(error) => Err(io::Error::new(error.kind(), error.clone())),
+                    Err(error) => Err(io::Error::new(error.kind(), Arc::clone(error))),
                 });
             }
             if self.recv.is_none() {
@@ -489,15 +511,13 @@ impl AsyncRead for GrpcStream {
         }
         let this = self.get_mut();
         this.progress.read.register(cx.waker());
-        let progress = this.progress.clone();
+        let progress = Arc::clone(&this.progress);
         let waker = waker_ref(&progress);
         let result = this.poll_read_inner(&mut Context::from_waker(&waker), buf);
         if matches!(result, Poll::Ready(Err(_))) {
-            this.read_result = Some(Err(this
-                .failure
-                .as_ref()
-                .expect("read errors are recorded")
-                .clone()));
+            this.read_result = Some(Err(Arc::clone(
+                this.failure.as_ref().expect("read errors are recorded"),
+            )));
         }
         result
     }
@@ -514,7 +534,7 @@ impl AsyncWrite for GrpcStream {
         }
         let this = self.get_mut();
         this.progress.write.register(cx.waker());
-        let progress = this.progress.clone();
+        let progress = Arc::clone(&this.progress);
         let waker = waker_ref(&progress);
         let cx = &mut Context::from_waker(&waker);
         this.poll_control(cx)?;
@@ -559,7 +579,7 @@ impl AsyncWrite for GrpcStream {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         this.progress.write.register(cx.waker());
-        let progress = this.progress.clone();
+        let progress = Arc::clone(&this.progress);
         let waker = waker_ref(&progress);
         let cx = &mut Context::from_waker(&waker);
         this.poll_control(cx)?;
@@ -569,7 +589,7 @@ impl AsyncWrite for GrpcStream {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         this.progress.write.register(cx.waker());
-        let progress = this.progress.clone();
+        let progress = Arc::clone(&this.progress);
         let waker = waker_ref(&progress);
         let cx = &mut Context::from_waker(&waker);
         this.poll_control(cx)?;

@@ -10,25 +10,25 @@ use tokio::sync::oneshot;
 
 tokio::task_local! { static TERMINATOR: bool; }
 
-pub(in crate::proxy) fn scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
+pub fn scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
     TERMINATOR.scope(true, future)
 }
 
-pub(super) fn is_terminator() -> bool {
+pub fn is_terminator() -> bool {
     TERMINATOR.try_with(|marked| *marked).unwrap_or(false)
 }
 
 #[cfg(feature = "rprx")]
-pub(super) fn drive<T>(marked: bool, poll: impl FnOnce() -> T) -> T {
+pub fn drive<T>(marked: bool, poll: impl FnOnce() -> T) -> T {
     TERMINATOR.sync_scope(marked, poll)
 }
 
 type Marker = (u64, oneshot::Sender<()>);
-pub(super) type MarkerSlot = OnceLock<parking_lot::Mutex<Option<Marker>>>;
+pub type MarkerSlot = OnceLock<parking_lot::Mutex<Option<Marker>>>;
 
 #[derive(Debug)]
-pub(in crate::proxy) struct Reader {
-    request: crate::runtime::flow_observation::RelayedPipe,
+pub struct Reader {
+    request: crate::flow_observation::RelayedPipe,
     marker: Option<Arc<MarkerSlot>>,
 }
 
@@ -41,7 +41,7 @@ impl Reader {
         marker.take().map(|(_, ack)| ack)
     }
 
-    pub(in crate::proxy) async fn forward<E, F: Future<Output = Result<(), E>>>(
+    pub async fn forward<E, F: Future<Output = Result<(), E>>>(
         &self,
         through: u64,
         frame: impl FnOnce(bool) -> F,
@@ -66,15 +66,15 @@ impl Reader {
 }
 
 #[derive(Debug)]
-pub(in crate::proxy) struct Writer {
-    request: crate::runtime::flow_observation::RelayedPipe,
+pub struct Writer {
+    request: crate::flow_observation::RelayedPipe,
     marker: Weak<MarkerSlot>,
     accepted: u64,
     pending: Option<oneshot::Receiver<()>>,
 }
 
-pub(in crate::proxy) fn pipe() -> (Writer, Reader) {
-    let request = crate::runtime::flow_observation::RelayedPipe::new();
+pub fn pipe() -> (Writer, Reader) {
+    let request = crate::flow_observation::RelayedPipe::new();
     // Only VMess (rprx) emits these writes. The worker owns the marker so
     // aborting it fails any outstanding acknowledgment even if the pipe lives.
     let marker = cfg!(feature = "rprx").then(Arc::<MarkerSlot>::default);
@@ -89,16 +89,16 @@ pub(in crate::proxy) fn pipe() -> (Writer, Reader) {
 
 impl Writer {
     #[cfg(feature = "rprx")]
-    pub(super) fn owner(&self) -> Weak<MarkerSlot> {
-        self.marker.clone()
+    pub fn owner(&self) -> Weak<MarkerSlot> {
+        Weak::clone(&self.marker)
     }
 
     #[cfg(feature = "rprx")]
-    pub(super) fn unforwarded(&self, forwarded: u64) -> Option<u64> {
+    pub fn unforwarded(&self, forwarded: u64) -> Option<u64> {
         self.accepted.checked_sub(forwarded)
     }
 
-    pub(in crate::proxy) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Some(rx) = &mut self.pending {
             if rx.is_terminated() || ready!(Pin::new(rx).poll(cx)).is_err() {
                 return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
@@ -108,7 +108,7 @@ impl Writer {
         Poll::Ready(Ok(()))
     }
 
-    pub(in crate::proxy) fn poll_write(
+    pub fn poll_write(
         &mut self,
         cx: &mut Context<'_>,
         write: impl FnOnce(&mut Context<'_>) -> Poll<io::Result<usize>>,

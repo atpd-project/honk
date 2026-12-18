@@ -1,3 +1,4 @@
+use super::super::{MaybeTls, maybe_tls_wrap_concrete};
 use super::preparation::PreparationState;
 use super::request::{RequestTemplate, ResolvedMode, sample};
 use super::session::{
@@ -8,15 +9,11 @@ use super::upload::{
     RequestContext, Upload, UploadLane, UploadRequest, carrier_closed, packet_upload,
     streaming_upload,
 };
-use super::{MAX_CARRIERS, MAX_REQUESTS, STREAM_WRITE, XhttpPreparation, XhttpSession};
-use crate::proxy::{
-    AsyncReadWrite,
-    transport::{MaybeTls, maybe_tls_wrap_concrete},
-};
-use crate::runtime::NodeRuntime;
+use super::{MAX_CARRIERS, MAX_REQUESTS, STREAM_WRITE, XhttpHost, XhttpPreparation, XhttpSession};
 use crate::session::{OpenError, SessionPermit, SessionPool, SessionPoolConfig};
 use bytes::Bytes;
 use futures_util::FutureExt;
+use honk_adapter::{AsyncReadWrite, PacketRejection, RuntimeOwnedIo};
 use honk_config::node::Node;
 use parking_lot::Mutex;
 use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
@@ -49,9 +46,9 @@ type SharedTemplate = Arc<Result<RequestTemplate, crate::SharedError>>;
 
 /// One endpoint: its dial node, carriers and request shape.
 #[derive(Debug, Clone)]
-pub(crate) struct Peer {
-    pub(super) node: Arc<Node>,
-    pub(crate) pool: Arc<SessionPool<XhttpSession>>,
+pub struct Peer {
+    pub node: Arc<Node>,
+    pub pool: Arc<SessionPool<XhttpSession>>,
     template: SharedTemplate,
 }
 
@@ -151,7 +148,7 @@ async fn connect_quic_for_xhttp(
         let server_name = server_name.clone();
         let dialer = dialer.clone();
         async move {
-            let endpoint = crate::runtime::new_owned_quic_endpoint(|| {
+            let endpoint = crate::tasks::new_owned_quic_endpoint(|| {
                 dialer.quic_endpoint(server_addr.is_ipv6(), 1252)
             })?;
             let connecting = endpoint.connect_with(config, server_addr, &server_name)?;
@@ -187,7 +184,7 @@ impl Peer {
         }
     }
 
-    pub(super) fn template(&self) -> anyhow::Result<&RequestTemplate> {
+    pub fn template(&self) -> anyhow::Result<&RequestTemplate> {
         self.template
             .as_ref()
             .as_ref()
@@ -196,16 +193,16 @@ impl Peer {
 
     pub(super) async fn reserve(
         &self,
-        runtime: &Arc<NodeRuntime>,
+        runtime: &Arc<dyn XhttpHost>,
         tcp: Arc<Mutex<Option<TcpStream>>>,
         timeout: Duration,
     ) -> anyhow::Result<(Arc<XhttpSession>, SessionPermit<XhttpSession>)> {
-        let runtime = runtime.clone();
-        let node = self.node.clone();
+        let runtime = Arc::clone(runtime);
+        let node = Arc::clone(&self.node);
         let admission = self
             .pool
             .dial_admission()
-            .unwrap_or_else(crate::runtime::capture_dial_admission);
+            .unwrap_or_else(crate::admission::capture_dial_admission);
         admission
             .scope(self.pool.open_with(
                 move || XhttpRuntime::dial(runtime, node, tcp, timeout),
@@ -215,10 +212,28 @@ impl Peer {
     }
 }
 
+async fn scope_tasks<T, F>(host: &dyn XhttpHost, future: F) -> anyhow::Result<T>
+where
+    F: Future<Output = anyhow::Result<T>>,
+{
+    #[cfg(feature = "owned-tasks")]
+    {
+        match host.task_owner() {
+            Some(owner) => owner.scope(future).await,
+            None => crate::tasks::scope_owner(None, future).await,
+        }
+    }
+    #[cfg(not(feature = "owned-tasks"))]
+    {
+        let _ = host;
+        future.await
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct XhttpRuntime {
+pub struct XhttpRuntime {
     /// Upload carriers, and GET carriers too without a download peer.
-    pub(crate) upload: Peer,
+    pub upload: Peer,
     download: Option<Peer>,
     // Leave room for uploads: GET-only packet flows cannot consume every request slot.
     flows: Arc<Semaphore>,
@@ -237,12 +252,12 @@ fn packet_flush_barriers(node: &Node) -> FlushBarriers {
 }
 
 impl XhttpRuntime {
-    pub(crate) fn new(node: &Node) -> Option<Arc<Self>> {
+    pub fn new(node: &Node) -> Option<Arc<Self>> {
         node.is_xhttp()
             .then(|| Self::with_download(node, node.xhttp_download_view()))
     }
 
-    pub(super) fn with_download(node: &Node, download: Option<Node>) -> Arc<Self> {
+    pub fn with_download(node: &Node, download: Option<Node>) -> Arc<Self> {
         Arc::new(Self {
             upload: Peer::new(node.clone()),
             download: download.map(Peer::new),
@@ -260,11 +275,11 @@ impl XhttpRuntime {
         std::iter::once(&self.upload).chain(self.download.as_ref())
     }
 
-    pub(crate) fn pools(&self) -> impl Iterator<Item = &Arc<SessionPool<XhttpSession>>> {
+    pub fn pools(&self) -> impl Iterator<Item = &Arc<SessionPool<XhttpSession>>> {
         self.peers().map(|peer| &peer.pool)
     }
 
-    pub(crate) fn set_dial_admission(&self, admission: crate::runtime::CapturedDialAdmission) {
+    pub fn set_dial_admission(&self, admission: crate::admission::CapturedDialAdmission) {
         let lifecycle = self.lifecycle.lock();
         if !lifecycle.is_retired() {
             for pool in self.pools() {
@@ -273,7 +288,7 @@ impl XhttpRuntime {
         }
     }
 
-    pub(crate) fn retire(&self) {
+    pub fn retire(&self) {
         let mut lifecycle = self.lifecycle.lock();
         if lifecycle.phase == Phase::Running {
             lifecycle.phase = Phase::Retired;
@@ -285,7 +300,7 @@ impl XhttpRuntime {
         self.finish_retirement_locked(&lifecycle);
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         let mut lifecycle = self.lifecycle.lock();
         lifecycle.phase = Phase::ShuttingDown;
         self.lifecycle_changed.notify_waiters();
@@ -294,7 +309,7 @@ impl XhttpRuntime {
         }
     }
 
-    pub(crate) fn set_warm_retained(&self, retained: bool) {
+    pub fn set_warm_retained(&self, retained: bool) {
         let mut lifecycle = self.lifecycle.lock();
         lifecycle.warm_retained = retained;
         if retained || self.flows.available_permits() == MAX_REQUESTS {
@@ -326,7 +341,7 @@ impl XhttpRuntime {
     }
 
     pub(super) fn dial(
-        runtime: Arc<NodeRuntime>,
+        runtime: Arc<dyn XhttpHost>,
         node: Arc<Node>,
         tcp: Arc<Mutex<Option<TcpStream>>>,
         timeout: Duration,
@@ -334,18 +349,19 @@ impl XhttpRuntime {
         // TLS/ECH setup otherwise copies a large future through each generic pool frame.
         Box::pin(async move {
             let quality = runtime.transport_quality();
-            let scope = crate::runtime::capture_dial_scope().physical_setup();
+            let scope = crate::admission::capture_dial_scope().physical_setup();
             let feedback = scope.clone();
             let deadline = Instant::now() + timeout * 3;
             let setup = scope.scope(quality.scope(async move {
                 let permit = runtime.acquire_carrier_permit()?;
+                let retainer = runtime.error_retainer();
                 let settings = carrier_settings_for(&node);
                 if uses_h3(&node) {
                     return connect_quic_for_xhttp(&node, permit, settings, timeout).await;
                 }
                 let tcp = tcp.lock().take();
                 let (stream, use_h1): (Box<dyn AsyncReadWrite>, bool) =
-                    match maybe_tls_wrap_concrete(&node, tcp, timeout).await? {
+                    match maybe_tls_wrap_concrete(&node, tcp, timeout, retainer).await? {
                         MaybeTls::Tls(tls_stream) => {
                             let use_h1 = match tls_stream.ssl().selected_alpn_protocol() {
                                 Some(b"http/1.1") => true,
@@ -360,7 +376,7 @@ impl XhttpRuntime {
                         MaybeTls::Plain(tcp) => (tcp, uses_h1_explicit(&node)),
                     };
                 let stream: Box<dyn AsyncReadWrite> = match permit {
-                    Some(permit) => Box::new(crate::proxy::RuntimeOwnedIo {
+                    Some(permit) => Box::new(RuntimeOwnedIo {
                         inner: stream,
                         _owner: permit,
                     }),
@@ -379,7 +395,7 @@ impl XhttpRuntime {
                 _ = tokio::time::sleep_until(deadline) => {
                     // Snapshot before dropping setup removes its physical-admission waiter.
                     if feedback.is_waiting_for_admission() {
-                        Err(anyhow::Error::new(crate::proxy::PacketRejection::Capacity))
+                        Err(anyhow::Error::new(PacketRejection::Capacity))
                     } else {
                         Err(io::Error::new(io::ErrorKind::TimedOut, "XHTTP carrier setup timeout").into())
                     }
@@ -388,24 +404,25 @@ impl XhttpRuntime {
         })
     }
 
-    pub(crate) async fn warm(runtime: &Arc<NodeRuntime>, timeout: Duration) -> anyhow::Result<()> {
-        let transport = runtime
-            .xhttp
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no XHTTP runtime"))?;
-        anyhow::ensure!(!transport.is_retired(), "XHTTP runtime retired");
-        for peer in transport.peers() {
-            let dial_runtime = runtime.clone();
-            let node = peer.node.clone();
-            runtime
-                .scope_tasks(
-                    peer.pool
-                        .offer(move || {
-                            Self::dial(dial_runtime, node, Arc::new(Mutex::new(None)), timeout)
-                        })
-                        .boxed(),
-                )
-                .await?;
+    pub async fn warm<H: XhttpHost>(
+        &self,
+        runtime: &Arc<H>,
+        timeout: Duration,
+    ) -> anyhow::Result<()> {
+        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        anyhow::ensure!(!self.is_retired(), "XHTTP runtime retired");
+        for peer in self.peers() {
+            let dial_runtime = Arc::clone(&host);
+            let node = Arc::clone(&peer.node);
+            scope_tasks(
+                host.as_ref(),
+                peer.pool
+                    .offer(move || {
+                        Self::dial(dial_runtime, node, Arc::new(Mutex::new(None)), timeout)
+                    })
+                    .boxed(),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -422,38 +439,43 @@ impl XhttpRuntime {
         }
     }
 
-    pub(crate) async fn prepare(
+    pub async fn prepare<H: XhttpHost>(
         self: &Arc<Self>,
-        runtime: &Arc<NodeRuntime>,
+        runtime: &Arc<H>,
         tcp: Option<TcpStream>,
         timeout: Duration,
     ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, XhttpPreparation)> {
-        let state = PreparationState::new(self.clone(), self.upload.clone());
+        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        let state = PreparationState::new(Arc::clone(self), self.upload.clone());
         let download = self
             .download
             .as_ref()
-            .map(|download| PreparationState::new(self.clone(), download.clone()));
+            .map(|download| PreparationState::new(Arc::clone(self), download.clone()));
         let preparation = XhttpPreparation::new(
-            self.clone(),
-            download.iter().cloned().chain([state.clone()]).collect(),
+            Arc::clone(self),
+            download
+                .iter()
+                .map(Arc::clone)
+                .chain([Arc::clone(&state)])
+                .collect(),
         );
-        let stream = runtime
-            .scope_tasks(
-                async {
-                    tokio::select! {
-                        result = self.open_inner(runtime, tcp, timeout, state, download) => result,
-                        _ = self.retired() => anyhow::bail!("XHTTP runtime retired"),
-                    }
+        let stream = scope_tasks(
+            host.as_ref(),
+            async {
+                tokio::select! {
+                    result = self.open_inner(&host, tcp, timeout, state, download) => result,
+                    _ = self.retired() => anyhow::bail!("XHTTP runtime retired"),
                 }
-                .boxed(),
-            )
-            .await?;
+            }
+            .boxed(),
+        )
+        .await?;
         Ok((stream, preparation))
     }
 
     pub(super) async fn open_inner(
         self: &Arc<Self>,
-        runtime: &Arc<NodeRuntime>,
+        runtime: &Arc<dyn XhttpHost>,
         tcp: Option<TcpStream>,
         timeout: Duration,
         preparation: Arc<PreparationState>,
@@ -462,14 +484,12 @@ impl XhttpRuntime {
         // GET plus its reserved upload lane are one logical admission unit.
         let admission_guard = self.admission.lock().await;
         anyhow::ensure!(!self.is_retired(), "XHTTP runtime retired");
-        let flow_permit = self
-            .flows
-            .clone()
+        let flow_permit = Arc::clone(&self.flows)
             .try_acquire_owned()
-            .map_err(|_| anyhow::Error::new(crate::proxy::PacketRejection::Capacity))?;
+            .map_err(|_| anyhow::Error::new(PacketRejection::Capacity))?;
         let flow_permit = FlowPermit {
             permit: Some(flow_permit),
-            transport: self.clone(),
+            transport: Arc::clone(self),
         };
         let template = self.upload.template()?;
         let session = match template.mode {
@@ -479,7 +499,7 @@ impl XhttpRuntime {
         let tcp = Arc::new(Mutex::new(tcp));
         let context = RequestContext {
             runtime,
-            tcp: tcp.clone(),
+            tcp: Arc::clone(&tcp),
             timeout,
             preparation: &preparation,
         };
@@ -487,7 +507,7 @@ impl XhttpRuntime {
         // endpoint, so the download peer dials its own.
         let (get_preparation, get_tcp) = match &download_preparation {
             Some(download) => (download, Arc::new(Mutex::new(None))),
-            None => (&preparation, tcp.clone()),
+            None => (&preparation, Arc::clone(&tcp)),
         };
         let get = get_preparation.peer.template()?;
         let get_context = RequestContext {
@@ -522,7 +542,9 @@ impl XhttpRuntime {
                     .await?;
                 let download = Upload::download(download);
                 // Reserve alongside GET so one-request peers cannot strand the upload.
-                let (session, permit) = preparation.reserve(runtime, tcp.clone(), timeout).await?;
+                let (session, permit) = preparation
+                    .reserve_dyn(runtime, Arc::clone(&tcp), timeout)
+                    .await?;
                 (download, Upload::Packet(UploadLane::new(session, permit)))
             }
         };
@@ -533,16 +555,16 @@ impl XhttpRuntime {
             ResolvedMode::StreamUp | ResolvedMode::StreamOne => STREAM_WRITE,
         };
         let flow = Flow::new(limit);
-        let driver_flow = flow.clone();
-        let runtime_owner = runtime.clone();
+        let driver_flow = Arc::clone(&flow);
+        let runtime_owner = Arc::clone(runtime);
         // Unpublished runtimes have no pool-bound owner to supply replacement admission.
-        let admission = crate::runtime::capture_dial_admission();
-        let download_session = download.session.clone();
-        let driver = crate::runtime::spawn_owned(admission.scope(async move {
+        let admission = crate::admission::capture_dial_admission();
+        let download_session = Arc::clone(&download.session);
+        let driver = crate::tasks::spawn_owned(admission.scope(async move {
             let upload = async {
                 match upload {
                     Upload::Streaming(upload) => {
-                        streaming_upload(upload, driver_flow.clone()).await
+                        streaming_upload(upload, Arc::clone(&driver_flow)).await
                     }
                     Upload::Packet(lane) => {
                         packet_upload(
@@ -550,7 +572,7 @@ impl XhttpRuntime {
                             tcp,
                             timeout,
                             session,
-                            driver_flow.clone(),
+                            Arc::clone(&driver_flow),
                             lane,
                             preparation,
                         )
@@ -566,14 +588,14 @@ impl XhttpRuntime {
                 driver_flow.fail(error);
             }
         }))
-        .ok_or(crate::proxy::PacketRejection::Cancelled)?;
+        .ok_or(PacketRejection::Cancelled)?;
         Ok(Box::new(XhttpStream {
             download,
             flow,
             packet_flush_barriers: (template.mode == ResolvedMode::PacketUp)
-                .then(|| packet_flush_barriers(&runtime.node)),
+                .then(|| packet_flush_barriers(&self.upload.node)),
             driver,
-            _runtime: runtime.clone(),
+            _runtime: Arc::clone(runtime),
             _flow_permit: flow_permit,
             read_result: None,
             payload: Bytes::new(),

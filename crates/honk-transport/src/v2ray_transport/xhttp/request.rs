@@ -1,10 +1,10 @@
 use honk_config::node::{Node, XhttpRange};
 
-pub(super) use honk_config::node::XhttpResolvedMode as ResolvedMode;
+pub use honk_config::node::XhttpResolvedMode as ResolvedMode;
 
 #[derive(Debug)]
-pub(super) struct RequestTemplate {
-    pub(super) mode: ResolvedMode,
+pub struct RequestTemplate {
+    pub mode: ResolvedMode,
     scheme: http::uri::Scheme,
     authority: http::uri::Authority,
     prefix: String,
@@ -14,12 +14,12 @@ pub(super) struct RequestTemplate {
     no_grpc_header: bool,
     padding: XhttpRange,
     x_padding_obfs_mode: bool,
-    pub(super) post_bytes: XhttpRange,
-    pub(super) post_interval: XhttpRange,
+    pub post_bytes: XhttpRange,
+    pub post_interval: XhttpRange,
 }
 
 impl RequestTemplate {
-    pub(super) fn new(node: &Node) -> anyhow::Result<Self> {
+    pub fn new(node: &Node) -> anyhow::Result<Self> {
         let options = node
             .transport()
             .and_then(|transport| transport.xhttp.as_ref())
@@ -73,7 +73,7 @@ impl RequestTemplate {
         })
     }
 
-    pub(super) fn request(
+    pub fn request(
         &self,
         session: &str,
         seq: Option<u64>,

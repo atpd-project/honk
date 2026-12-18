@@ -5,8 +5,7 @@ use super::session::{
     QueueProgress, QueuedData, Request, RequestOwner, ResponseFutureKind, SendStreamKind,
 };
 use super::stream::Flow;
-use super::{MAX_PIPELINE, XhttpSession};
-use crate::runtime::NodeRuntime;
+use super::{MAX_PIPELINE, XhttpHost, XhttpSession};
 use crate::session::{ManagedSession, OpenError, SessionPermit};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -24,7 +23,7 @@ use std::{
 };
 use tokio::{net::TcpStream, sync::Semaphore, time::Instant};
 
-pub(super) struct UploadLane {
+pub struct UploadLane {
     session: Arc<XhttpSession>,
     _permit: SessionPermit<XhttpSession>,
     available: Arc<Semaphore>,
@@ -44,41 +43,41 @@ impl UploadLane {
 }
 
 #[allow(clippy::large_enum_variant)]
-pub(super) enum Upload {
+pub enum Upload {
     Streaming(UploadRequest),
     Packet(Arc<UploadLane>),
 }
 
 impl Upload {
-    pub(super) fn stream_one(request: Request) -> (ResponseReader, Self) {
+    pub fn stream_one(request: Request) -> (ResponseReader, Self) {
         let Request {
             response,
             send,
             permit,
             session,
         } = request;
-        let reader = ResponseReader::new(response, session.clone(), None);
+        let reader = ResponseReader::new(response, Arc::clone(&session), None);
         (
             reader,
             Self::Streaming(UploadRequest::new(send, permit, session, None)),
         )
     }
-    pub(super) fn download(request: Request) -> ResponseReader {
+    pub fn download(request: Request) -> ResponseReader {
         let mut reader = ResponseReader::new(request.response, request.session, Some(request.send));
         reader.permit = Some(request.permit);
         reader
     }
 }
 
-pub(super) struct UploadRequest {
-    pub(super) send: SendStreamKind,
-    pub(super) _permit: RequestOwner,
-    pub(super) session: Arc<XhttpSession>,
-    pub(super) response: Option<ResponseFutureKind>,
-    pub(super) pending: Arc<AtomicUsize>,
+pub struct UploadRequest {
+    pub send: SendStreamKind,
+    pub _permit: RequestOwner,
+    pub session: Arc<XhttpSession>,
+    pub response: Option<ResponseFutureKind>,
+    pub pending: Arc<AtomicUsize>,
 }
 impl UploadRequest {
-    pub(super) fn new(
+    pub fn new(
         send: SendStreamKind,
         permit: RequestOwner,
         session: Arc<XhttpSession>,
@@ -106,11 +105,7 @@ impl Drop for UploadRequest {
         self.send.cancel();
     }
 }
-pub(super) async fn take_batch(
-    flow: &Flow,
-    delay: Duration,
-    last: Instant,
-) -> io::Result<Option<Bytes>> {
+pub async fn take_batch(flow: &Flow, delay: Duration, last: Instant) -> io::Result<Option<Bytes>> {
     loop {
         let notified = flow.changed.notified();
         tokio::pin!(notified);
@@ -143,13 +138,9 @@ pub(super) async fn take_batch(
     }
 }
 
-pub(super) async fn send_body(
-    upload: &mut UploadRequest,
-    bytes: Bytes,
-    end: bool,
-) -> io::Result<()> {
-    let pending = upload.pending.clone();
-    let session = upload.session.clone();
+pub async fn send_body(upload: &mut UploadRequest, bytes: Bytes, end: bool) -> io::Result<()> {
+    let pending = Arc::clone(&upload.pending);
+    let session = Arc::clone(&upload.session);
     match &mut upload.send {
         SendStreamKind::H2(send) => {
             pending.fetch_add(1, Ordering::AcqRel);
@@ -158,8 +149,8 @@ pub(super) async fn send_body(
                 QueuedData {
                     bytes,
                     progress: QueueProgress {
-                        pending: pending.clone(),
-                        io: session.progress.clone(),
+                        pending: Arc::clone(&pending),
+                        io: Arc::clone(&session.progress),
                     },
                 },
                 end,
@@ -199,8 +190,8 @@ pub(super) async fn send_body(
                 QueuedData {
                     bytes,
                     progress: QueueProgress {
-                        pending: pending.clone(),
-                        io: session.progress.clone(),
+                        pending: Arc::clone(&pending),
+                        io: Arc::clone(&session.progress),
                     },
                 },
                 end,
@@ -257,7 +248,7 @@ pub(super) async fn carrier_closed(session: Arc<XhttpSession>) -> io::Error {
     }
 }
 
-pub(super) async fn drain_response(
+pub async fn drain_response(
     response: ResponseFutureKind,
     session: Arc<XhttpSession>,
 ) -> io::Result<()> {
@@ -268,9 +259,9 @@ pub(super) async fn drain_response(
     Ok(())
 }
 
-pub(super) async fn streaming_upload(mut upload: UploadRequest, flow: Arc<Flow>) -> io::Result<()> {
+pub async fn streaming_upload(mut upload: UploadRequest, flow: Arc<Flow>) -> io::Result<()> {
     let response = upload.response.take();
-    let session = upload.session.clone();
+    let session = Arc::clone(&upload.session);
     let send = async {
         loop {
             match take_batch(&flow, Duration::ZERO, Instant::now()).await? {
@@ -315,7 +306,7 @@ pub(super) async fn streaming_upload(mut upload: UploadRequest, flow: Arc<Flow>)
 }
 
 pub(super) async fn packet_upload(
-    runtime: Arc<NodeRuntime>,
+    runtime: Arc<dyn XhttpHost>,
     tcp: Arc<Mutex<Option<TcpStream>>>,
     timeout: Duration,
     session: String,
@@ -323,11 +314,7 @@ pub(super) async fn packet_upload(
     first_upload: Arc<UploadLane>,
     preparation: Arc<PreparationState>,
 ) -> io::Result<()> {
-    let transport = runtime
-        .xhttp
-        .as_ref()
-        .expect("packet-up requires its XHTTP runtime");
-    let template = transport.upload.template().map_err(shared_io_error)?;
+    let template = preparation.peer.template().map_err(shared_io_error)?;
     let mut responses = Responses::new();
     let mut lane = first_upload;
     let mut seq = 0;
@@ -358,7 +345,7 @@ pub(super) async fn packet_upload(
             .map_err(shared_io_error)?;
         let context = RequestContext {
             runtime: &runtime,
-            tcp: tcp.clone(),
+            tcp: Arc::clone(&tcp),
             timeout,
             preparation: &preparation,
         };
@@ -377,7 +364,7 @@ pub(super) async fn packet_upload(
             permit,
             session: response_session,
         } = request;
-        let mut upload = UploadRequest::new(send, permit, response_session.clone(), None);
+        let mut upload = UploadRequest::new(send, permit, Arc::clone(&response_session), None);
         // A response is drained concurrently while this body is still blocked by flow control.
         // The next POST is admitted after physical body flush, NOT after response completion.
         let mut drain = Box::pin(drain_response(response, response_session));
@@ -427,7 +414,7 @@ fn shared_io_error(error: anyhow::Error) -> io::Error {
 }
 
 pub(super) struct RequestContext<'a> {
-    pub(super) runtime: &'a Arc<NodeRuntime>,
+    pub(super) runtime: &'a Arc<dyn XhttpHost>,
     pub(super) tcp: Arc<Mutex<Option<TcpStream>>>,
     pub(super) timeout: Duration,
     pub(super) preparation: &'a Arc<PreparationState>,
@@ -436,7 +423,7 @@ pub(super) struct RequestContext<'a> {
 impl RequestContext<'_> {
     async fn reserve(&self) -> anyhow::Result<(Arc<XhttpSession>, SessionPermit<XhttpSession>)> {
         self.preparation
-            .reserve(self.runtime, self.tcp.clone(), self.timeout)
+            .reserve_dyn(self.runtime, Arc::clone(&self.tcp), self.timeout)
             .await
     }
     async fn reserve_request(
@@ -453,12 +440,12 @@ impl RequestContext<'_> {
             let (session, permit) = self.reserve().await?;
             *lane = UploadLane::new(session, permit);
         }
-        let owner_lane = lane.clone();
+        let owner_lane = Arc::clone(lane);
         // Race reservations, never HEADERS: losing admission has no bytes to replay.
         tokio::select! {
             biased;
-            permit = owner_lane.available.clone().acquire_owned() => {
-                Ok((owner_lane.session.clone(), RequestOwner::Lane { _lane: owner_lane, _use: permit.expect("an owned upload lane is never closed") }))
+            permit = Arc::clone(&owner_lane.available).acquire_owned() => {
+                Ok((Arc::clone(&owner_lane.session), RequestOwner::Lane { _lane: owner_lane, _use: permit.expect("an owned upload lane is never closed") }))
             }
             extra = self.reserve() => {
                 let (session, permit) = extra?;
@@ -476,7 +463,7 @@ impl RequestContext<'_> {
         let mut last_error = None;
         for _ in 0..2 {
             let (session, owner) = self.reserve_request(lane.as_deref_mut()).await?;
-            match session.clone().request(owner, &mut request, end).await {
+            match Arc::clone(&session).request(owner, &mut request, end).await {
                 Ok(request) => return Ok(request),
                 Err(OpenError::Draining(error)) => {
                     last_error = Some(error);

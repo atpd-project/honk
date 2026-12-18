@@ -607,6 +607,11 @@ impl NodeRuntime {
         TaskScope::default()
     }
 
+    #[cfg(feature = "owned-tasks")]
+    pub(crate) fn task_owner_arc(&self) -> Option<Arc<tasks::TaskOwner>> {
+        self.task_owner.as_ref().map(Arc::clone)
+    }
+
     /// A proxy chain's hop runtimes, entry first; empty for other nodes.
     pub(crate) fn chain_hops(&self) -> &[Arc<NodeRuntime>] {
         match &self.runtime {

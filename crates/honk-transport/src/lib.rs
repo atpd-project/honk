@@ -9,6 +9,7 @@ pub mod bootstrap;
 pub mod dialer;
 pub mod error;
 pub mod flow_observation;
+pub mod h2_connect;
 pub mod h3_wire;
 pub mod mux;
 pub mod obfs;
@@ -26,6 +27,7 @@ pub mod transport_quality;
 pub mod tx_pipeline;
 pub mod uot;
 pub mod util;
+pub mod v2ray_transport;
 
 pub use dialer::{Dialer, OutboundDialer};
 pub use quic::boring as quic_boring;

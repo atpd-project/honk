@@ -2847,7 +2847,7 @@ async fn health_shutdown_rejects_panicked_resolver_child() {
     let (started, receive) = tokio::sync::oneshot::channel();
     cancel
         .scope_resolution(async {
-            honk_outbound::runtime::spawn_owned(async move {
+            honk_transport::tasks::spawn_owned(async move {
                 started.send(()).unwrap();
                 panic!("resolver child failed");
             })

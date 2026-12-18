@@ -579,7 +579,7 @@ impl NodeRuntime {
         }
     }
 
-    pub(crate) fn is_ephemeral(&self) -> bool {
+    pub fn is_ephemeral(&self) -> bool {
         self.ephemeral
     }
 
@@ -697,9 +697,7 @@ impl NodeRuntime {
     }
 
     #[cfg(any(feature = "rprx", test))]
-    pub(crate) fn acquire_vless_carrier(
-        &self,
-    ) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
+    pub fn acquire_vless_carrier(&self) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
         Arc::clone(&self.vless_carriers)
             .try_acquire_owned()
             .map_err(|_| anyhow::Error::new(crate::proxy::PacketRejection::Capacity))

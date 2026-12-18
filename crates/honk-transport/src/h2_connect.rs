@@ -132,7 +132,7 @@ pub struct H2ConnectStream {
     write_closed: bool,
     target_gen: u64,
     flush: Option<Arc<H2FlushState>>,
-    _driver: AbortOnDrop,
+    pub _driver: AbortOnDrop,
 }
 
 impl H2ConnectStream {

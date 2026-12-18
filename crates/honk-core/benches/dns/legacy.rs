@@ -134,14 +134,7 @@ pub(super) fn bench_forwarder_cache_hit(c: &mut Criterion) {
             outbound: None,
             ..Default::default()
         }];
-        let router = Arc::new(
-            DnsRouter::new(&DnsRouting {
-                rules: vec![],
-                fallback: "default".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        );
+        let router = Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap());
         let pool = Arc::new(UpstreamPool::new(&ups, router.clone()).unwrap());
         let cache = Arc::new(Mutex::new(DnsCache::new(10_000)));
         let fw = DnsForwarder::new(pool, cache, router);
@@ -250,8 +243,10 @@ pub(super) fn bench_udp_pool_exchange(c: &mut Criterion) {
         }];
         let router = Arc::new(
             DnsRouter::new(&DnsRouting {
-                rules: vec![],
-                fallback: "u".into(),
+                request: honk_config::dns::DnsRequestRouting {
+                    rules: vec![],
+                    fallback: honk_config::dns::DnsRequestAction::Upstream("u".into()),
+                },
                 ..Default::default()
             })
             .unwrap(),

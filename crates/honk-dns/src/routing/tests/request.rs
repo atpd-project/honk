@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 
 use honk_config::dns::{
-    DnsCond, DnsDomainMatcher, DnsLegacyRule, DnsRequestAction, DnsRequestRouting, DnsRequestRule,
-    DnsRouting, DnsTagMatcher,
+    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule, DnsRouting,
+    DnsTagMatcher,
 };
 
 use super::{DnsRouter, router_from_request};
@@ -20,22 +20,6 @@ fn request(rules: Vec<DnsRequestRule>) -> DnsRequestRouting {
         rules,
         fallback: DnsRequestAction::Upstream("default".to_owned()),
     }
-}
-
-#[test]
-fn legacy_rules_are_converted() {
-    let router = DnsRouter::new(&DnsRouting {
-        rules: vec![DnsLegacyRule {
-            domain: "suffix:.cn".into(),
-            upstream: "alidns".into(),
-        }],
-        fallback: "default".into(),
-        ..Default::default()
-    })
-    .expect("legacy routing must compile");
-    assert_eq!(router.rule_count(), 1);
-    assert_eq!(router.select_upstream("baidu.cn"), "alidns");
-    assert_eq!(router.select_upstream("google.com"), "default");
 }
 
 #[test]

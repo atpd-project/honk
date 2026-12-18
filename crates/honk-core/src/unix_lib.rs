@@ -738,13 +738,12 @@ pub async fn run_with_apis(
         None
     };
     let legacy_cache = {
-        let (path, cache_id) = config.experimental.cache_file.legacy_cache_file();
         let config_dir = cli.config.parent();
         #[cfg(feature = "native-api")]
         let config_dir = db_startup_meta
             .as_ref()
             .map_or(config_dir, |(_, entry)| entry.parent());
-        state::import::LegacyCache::locate(path, cache_id, config_dir)
+        state::import::LegacyCache::locate(None, None, config_dir)
     };
     if let Some(path) = log_file_path.as_ref() {
         info!(path = %path.display(), "File logging enabled");

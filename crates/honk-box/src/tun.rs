@@ -14,6 +14,7 @@ use crate::dll::resolve_wintun_dll_path;
 
 /// Configuration for the Windows TUN virtual adapter (`honk-tun`).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct WindowsTunConfig {
     pub adapter_name: String,
     pub ipv4_addr: Ipv4Addr,

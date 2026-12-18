@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use honk_config::Config;
-use honk_config::dns::{DnsLegacyRule, DnsRouting};
+use honk_config::dns::{
+    DnsCond, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule, DnsRouting,
+};
 use honk_config::node::{Group, GroupPolicy, Node};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_core::control::ControlPlane;
@@ -30,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-#[cfg(all(feature = "jemalloc", not(feature = "reload-alloc-bench")))]
+#[cfg(all(unix, not(feature = "reload-alloc-bench")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -344,9 +346,14 @@ fn large_config(hosts_path: String) -> Config {
         })
         .collect();
     let dns_rules = (0..256)
-        .map(|index| DnsLegacyRule {
-            domain: format!("regex:^dns-{index:03}\\.bench\\.invalid$"),
-            upstream: "default".into(),
+        .map(|index| DnsRequestRule {
+            conditions: vec![DnsCond::Qname {
+                not: false,
+                matchers: vec![DnsDomainMatcher::Regex(format!(
+                    "^dns-{index:03}\\.bench\\.invalid$"
+                ))],
+            }],
+            action: DnsRequestAction::Upstream("default".into()),
         })
         .collect();
 
@@ -360,8 +367,10 @@ fn large_config(hosts_path: String) -> Config {
     config.routing.default_outbound = "direct".into();
     config.dns.hosts = vec![hosts_path];
     config.dns.routing = DnsRouting {
-        rules: dns_rules,
-        fallback: "default".into(),
+        request: DnsRequestRouting {
+            rules: dns_rules,
+            fallback: DnsRequestAction::Upstream("default".into()),
+        },
         ..Default::default()
     };
     config

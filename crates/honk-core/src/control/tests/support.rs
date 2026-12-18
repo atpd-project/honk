@@ -446,12 +446,7 @@ impl honk_outbound::proxy::PacketOutbound for UdpTestHandler {
 
 pub(in crate::control) fn udp_test_forwarder() -> Arc<crate::dns::forwarder::DnsForwarder> {
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
+        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     Arc::new(
         crate::dns::forwarder::DnsForwarder::new(
@@ -659,14 +654,8 @@ pub(in crate::control) fn control_plane(config: Config) -> ControlPlane {
 
 pub(in crate::control) fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForwarder> {
     let cache = Arc::new(tokio::sync::Mutex::new(dns::cache::DnsCache::new(100)));
-    let router = Arc::new(
-        dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+    let router =
+        Arc::new(dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap());
     let upstream_pool = Arc::new(
         dns::upstream_pool::UpstreamPool::new(
             &[honk_config::dns::DnsUpstream {

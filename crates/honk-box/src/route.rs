@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! Transactional Windows system routing & DNS management for Wintun.
 //!
 //! Uses `iphlpapi.dll` (`GetBestRoute`) to discover the active physical default

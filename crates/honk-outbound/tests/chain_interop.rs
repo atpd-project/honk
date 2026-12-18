@@ -526,7 +526,7 @@ async fn route(
     nodes.push(json!({
         "tag": "test-route",
         "type": "selector",
-        "filters": [format!("name('{route}')")]
+        "outbounds": [route]
     }));
     let config_json = json!({
         "outbounds": nodes,

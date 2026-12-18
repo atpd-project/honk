@@ -1279,59 +1279,19 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// DNS routing configuration.
-///
-/// Supports request/response rules and the legacy flat `rules` + `fallback`
-/// format. [`Self::effective_request`] applies their shared compatibility
-/// precedence for routing and policy identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// DNS routing configuration (request and response rules).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRouting {
-    /// New-style request routing rules (`dns.rules` and `dns.final` on the wire).
+    /// Request routing rules (`dns.rules` and `dns.final` on the wire).
     #[serde(flatten)]
     pub request: DnsRequestRouting,
-    /// New-style response routing rules (`dns.response` on the wire).
+    /// Response routing rules (`dns.response` on the wire).
     #[serde(
         default,
         deserialize_with = "deserialize_null_default",
         skip_serializing_if = "DnsResponseRouting::is_default"
     )]
     pub response: DnsResponseRouting,
-    /// Legacy flat rules; [`Self::effective_request`] selects them only when
-    /// new-style request rules are absent.
-    #[serde(skip)]
-    pub rules: Vec<DnsRule>,
-    /// Legacy fallback upstream name.
-    #[serde(skip, default = "default_fallback")]
-    pub fallback: String,
-}
-
-fn default_fallback() -> String {
-    "upstream".to_string()
-}
-
-impl Default for DnsRouting {
-    fn default() -> Self {
-        Self {
-            request: DnsRequestRouting::default(),
-            response: DnsResponseRouting::default(),
-            rules: vec![],
-            fallback: default_fallback(),
-        }
-    }
-}
-
-/// A legacy DNS routing rule (domain → upstream).
-///
-/// Kept as a type alias for backward compatibility. New code should
-/// use [`DnsRequestRouting`] instead.
-pub type DnsRule = DnsLegacyRule;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DnsLegacyRule {
-    /// Domain pattern ("suffix:.cn" | "full:x" | "keyword:" | "regex:" | bare full)
-    pub domain: String,
-    /// Upstream name to route to
-    pub upstream: String,
 }
 
 /// Request action: what to do with the DNS query.
@@ -1833,81 +1793,10 @@ impl DnsResponseRouting {
     }
 }
 
-enum RequestSource {
-    Current,
-    Legacy,
-}
-
 impl DnsRouting {
-    /// Select request routing with legacy compatibility precedence.
+    /// Return the active request routing rules.
     pub fn effective_request(&self) -> Cow<'_, DnsRequestRouting> {
-        match self.request_source() {
-            RequestSource::Current => Cow::Borrowed(&self.request),
-            RequestSource::Legacy => Cow::Owned(self.convert_legacy_rules()),
-        }
-    }
-
-    fn request_source(&self) -> RequestSource {
-        if !self.request.rules.is_empty() {
-            return RequestSource::Current;
-        }
-        if !self.rules.is_empty()
-            || (matches!(&self.request.fallback, DnsRequestAction::Upstream(name) if name == "default")
-                && !matches!(self.fallback.as_str(), "" | "upstream" | "default"))
-        {
-            RequestSource::Legacy
-        } else {
-            RequestSource::Current
-        }
-    }
-
-    /// Convert legacy rules into request rules.
-    pub fn convert_legacy_rules(&self) -> DnsRequestRouting {
-        let mut rules = Vec::with_capacity(self.rules.len());
-        for legacy in &self.rules {
-            let (matcher, _) = parse_legacy_pattern(&legacy.domain);
-            rules.push(DnsRequestRule {
-                conditions: vec![DnsCond::Qname {
-                    not: false,
-                    matchers: vec![matcher],
-                }],
-                action: DnsRequestAction::Upstream(legacy.upstream.clone()),
-            });
-        }
-        DnsRequestRouting {
-            rules,
-            fallback: DnsRequestAction::Upstream(self.fallback.clone()),
-        }
-    }
-}
-
-/// Parse a legacy rule pattern into a DnsDomainMatcher.
-fn parse_legacy_pattern(pattern: &str) -> (DnsDomainMatcher, String) {
-    if let Some(suffix) = pattern.strip_prefix("suffix:") {
-        (
-            DnsDomainMatcher::Suffix(suffix.to_string()),
-            pattern.to_string(),
-        )
-    } else if let Some(keyword) = pattern.strip_prefix("keyword:") {
-        (
-            DnsDomainMatcher::Keyword(keyword.to_string()),
-            pattern.to_string(),
-        )
-    } else if let Some(full) = pattern.strip_prefix("full:") {
-        (
-            DnsDomainMatcher::Full(full.to_string()),
-            pattern.to_string(),
-        )
-    } else if let Some(regex_str) = pattern.strip_prefix("regex:") {
-        (
-            DnsDomainMatcher::Regex(regex_str.to_string()),
-            pattern.to_string(),
-        )
-    } else {
-        (
-            DnsDomainMatcher::Full(pattern.to_string()),
-            pattern.to_string(),
-        )
+        Cow::Borrowed(&self.request)
     }
 }
 
@@ -2213,7 +2102,6 @@ mod tests {
     fn test_default_dns_config_works() {
         let cfg = DnsConfig::default();
         assert_eq!(cfg.upstreams().len(), 1);
-        assert_eq!(cfg.routing.fallback, "upstream");
         assert!(cfg.routing.request.rules.is_empty());
         assert!(cfg.routing.response.rules.is_empty());
         assert!(matches!(cfg.strategy, DnsStrategy::Both));
@@ -2263,111 +2151,6 @@ mod tests {
             DnsResponseAction::parse("alidns"),
             DnsResponseAction::Upstream("alidns".to_string())
         );
-    }
-
-    #[test]
-    fn test_legacy_rules_serde_backcompat() {
-        let json = r#"{"domain":"suffix:.cn","upstream":"alidns"}"#;
-        let rule: DnsLegacyRule = serde_json::from_str(json).unwrap();
-        assert_eq!(rule.domain, "suffix:.cn");
-        assert_eq!(rule.upstream, "alidns");
-    }
-
-    #[test]
-    fn test_legacy_conversion() {
-        let routing = DnsRouting {
-            rules: vec![
-                DnsLegacyRule {
-                    domain: "suffix:.cn".into(),
-                    upstream: "alidns".into(),
-                },
-                DnsLegacyRule {
-                    domain: "full:google.com".into(),
-                    upstream: "googledns".into(),
-                },
-            ],
-            fallback: "default".into(),
-            ..Default::default()
-        };
-        let converted = routing.convert_legacy_rules();
-        assert_eq!(converted.rules.len(), 2);
-        assert_eq!(
-            converted.fallback,
-            DnsRequestAction::Upstream("default".to_string())
-        );
-    }
-
-    #[test]
-    fn legacy_conversion_preserves_rule_order_and_matcher_kind() {
-        let routing = DnsRouting {
-            rules: vec![
-                DnsLegacyRule {
-                    domain: "suffix:.cn".into(),
-                    upstream: "cn".into(),
-                },
-                DnsLegacyRule {
-                    domain: "keyword:ads".into(),
-                    upstream: "block".into(),
-                },
-                DnsLegacyRule {
-                    domain: "full:example.com".into(),
-                    upstream: "exact".into(),
-                },
-                DnsLegacyRule {
-                    domain: "regex:^api\\\\.".into(),
-                    upstream: "regex".into(),
-                },
-                DnsLegacyRule {
-                    domain: "bare.example".into(),
-                    upstream: "bare".into(),
-                },
-            ],
-            ..Default::default()
-        };
-
-        let converted = routing.convert_legacy_rules();
-        let actions = converted
-            .rules
-            .iter()
-            .map(|rule| &rule.action)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            actions,
-            vec![
-                &DnsRequestAction::Upstream("cn".into()),
-                &DnsRequestAction::Upstream("block".into()),
-                &DnsRequestAction::Upstream("exact".into()),
-                &DnsRequestAction::Upstream("regex".into()),
-                &DnsRequestAction::Upstream("bare".into()),
-            ]
-        );
-
-        fn matcher_kind(rule: &DnsRequestRule) -> &DnsDomainMatcher {
-            match &rule.conditions[0] {
-                DnsCond::Qname { matchers, .. } => &matchers[0],
-                _ => panic!("legacy conversion must produce qname conditions"),
-            }
-        }
-        assert!(matches!(
-            matcher_kind(&converted.rules[0]),
-            DnsDomainMatcher::Suffix(value) if value == ".cn"
-        ));
-        assert!(matches!(
-            matcher_kind(&converted.rules[1]),
-            DnsDomainMatcher::Keyword(value) if value == "ads"
-        ));
-        assert!(matches!(
-            matcher_kind(&converted.rules[2]),
-            DnsDomainMatcher::Full(value) if value == "example.com"
-        ));
-        assert!(matches!(
-            matcher_kind(&converted.rules[3]),
-            DnsDomainMatcher::Regex(value) if value == "^api\\\\."
-        ));
-        assert!(matches!(
-            matcher_kind(&converted.rules[4]),
-            DnsDomainMatcher::Full(value) if value == "bare.example"
-        ));
     }
 
     #[test]

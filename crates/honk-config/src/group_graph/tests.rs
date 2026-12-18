@@ -94,7 +94,7 @@ fn leaves(graph: &GroupGraph<'_>, root: &str) -> Vec<(Leaf, Vec<Uuid>)> {
 fn reparsing_the_same_config_preserves_the_route_key() {
     let text = r#"[
         {"tag":"outer","type":"selector","groups":["inner"]},
-        {"tag":"inner","type":"selector","filters":["name(e1)"]}
+        {"tag":"inner","type":"selector","outbounds":["e1"]}
     ]"#;
     let route = || {
         let mut config = config(text);
@@ -122,7 +122,7 @@ fn exits_reach_the_visitor_outermost_first() {
     let mut config = config(
         r#"[
             {"tag":"outer","type":"selector","groups":["inner"]},
-            {"tag":"inner","type":"selector","filters":["name(e1)"],"final":"direct"}
+            {"tag":"inner","type":"selector","outbounds":["e1"],"final":"direct"}
         ]"#,
     );
     set_exit(&mut config, "outer", "e2");
@@ -139,7 +139,7 @@ fn exits_reach_the_visitor_outermost_first() {
 
 #[test]
 fn an_exit_that_does_not_name_one_tunnel_node_is_unresolved() {
-    let mut config = config(r#"[{"tag":"g","type":"selector","filters":["name(e1)"]}]"#);
+    let mut config = config(r#"[{"tag":"g","type":"selector","outbounds":["e1"]}]"#);
     for exit in ["m", "nowhere", "direct"] {
         set_exit(&mut config, "g", exit);
         let groups = config.groups_vec();
@@ -158,8 +158,8 @@ fn an_exit_that_does_not_name_one_tunnel_node_is_unresolved() {
 fn a_final_reaches_its_first_namesake() {
     let config = config(
         r#"[
-            {"tag":"g","type":"selector","filters":["name(e1)"],"final":"m"},
-            {"tag":"m","type":"selector","filters":["name(e2)"]}
+            {"tag":"g","type":"selector","outbounds":["e1"],"final":"m"},
+            {"tag":"m","type":"selector","outbounds":["e2"]}
         ]"#,
     );
     let groups = config.groups_vec();
@@ -189,14 +189,14 @@ fn nested(levels: usize) -> Config {
                 serde_json::json!({
                     "tag": format!("g{level}"),
                     "type": "selector",
-                    "filters": ["name(e1)"],
+                    "outbounds": ["e1"],
                     "groups": [format!("g{}", level + 1)]
                 })
             } else {
                 serde_json::json!({
                     "tag": format!("g{level}"),
                     "type": "selector",
-                    "filters": ["name(e1)"]
+                    "outbounds": ["e1"]
                 })
             }
         })
@@ -230,8 +230,8 @@ impl Visitor for Completeness {
 fn a_cycle_stops_at_the_path_guard() {
     let config = config(
         r#"[
-            {"tag":"a","type":"selector","filters":["name(e1)"],"groups":["b"]},
-            {"tag":"b","type":"selector","filters":["name(e2)"],"groups":["a"]}
+            {"tag":"a","type":"selector","outbounds":["e1"],"groups":["b"]},
+            {"tag":"b","type":"selector","outbounds":["e2"],"groups":["a"]}
         ]"#,
     );
     let groups = config.groups_vec();

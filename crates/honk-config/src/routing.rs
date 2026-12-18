@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// skb mark bits reserved for datapath classification and pending decisions.
 pub const DATAPATH_RESERVED_MARK_MASK: u32 = 0xc000_0000;
@@ -666,22 +665,18 @@ impl RoutingCondition {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum ClashRuleDisplay<'a> {
+pub enum ClashRuleDisplay {
     Simple {
         rule_type: &'static str,
         payload: String,
     },
-    Complex {
-        payload: &'a str,
-    },
     Match,
 }
 
-impl ClashRuleDisplay<'_> {
+impl ClashRuleDisplay {
     pub fn rule_type(&self) -> &'static str {
         match self {
             Self::Simple { rule_type, .. } => rule_type,
-            Self::Complex { .. } => "complex",
             Self::Match => "match",
         }
     }
@@ -689,7 +684,6 @@ impl ClashRuleDisplay<'_> {
     pub fn payload(&self) -> &str {
         match self {
             Self::Simple { payload, .. } => payload,
-            Self::Complex { payload } => payload,
             Self::Match => "",
         }
     }
@@ -844,7 +838,6 @@ pub struct RoutingConfig {
     pub default_http_client: Option<String>,
     /// Default domain matching strategy (`sing-box` `route.default_domain_match_strategy`).
     pub default_domain_match_strategy: Option<String>,
-    complex_rule_sources: HashMap<String, String>,
     /// Action-only rules dropped while parsing, as (one-based rule
     /// ordinal, action name); the config loader turns these into
     /// warnings so the drop is not silent. Never serialized.
@@ -950,7 +943,6 @@ impl<'de> Deserialize<'de> for RoutingConfig {
             default_fallback_delay: wire.default_fallback_delay,
             default_http_client: wire.default_http_client,
             default_domain_match_strategy: wire.default_domain_match_strategy,
-            complex_rule_sources: HashMap::new(),
             dropped_action_only_rules,
         })
     }
@@ -979,26 +971,18 @@ impl Default for RoutingConfig {
             default_fallback_delay: None,
             default_http_client: None,
             default_domain_match_strategy: None,
-            complex_rule_sources: HashMap::new(),
             dropped_action_only_rules: Vec::new(),
         }
     }
 }
 
 impl RoutingConfig {
-    pub fn clash_rule_display<'a>(&'a self, rule: &'a RoutingRule) -> ClashRuleDisplay<'a> {
-        self.complex_rule_sources
-            .get(&rule.name)
-            .map(|source| ClashRuleDisplay::Complex {
-                payload: source.as_str(),
-            })
-            .or_else(|| {
-                rule.condition
-                    .clash_rule_parts()
-                    .map(|(kind, payload)| ClashRuleDisplay::Simple {
-                        rule_type: clash_api_rule_type(kind),
-                        payload,
-                    })
+    pub fn clash_rule_display(&self, rule: &RoutingRule) -> ClashRuleDisplay {
+        rule.condition
+            .clash_rule_parts()
+            .map(|(kind, payload)| ClashRuleDisplay::Simple {
+                rule_type: clash_api_rule_type(kind),
+                payload,
             })
             .unwrap_or(ClashRuleDisplay::Match)
     }

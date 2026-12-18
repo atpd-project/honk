@@ -31,12 +31,7 @@ fn test_dns_forwarder() -> Arc<honk_core::dns::forwarder::DnsForwarder> {
         honk_core::dns::cache::DnsCache::new(100),
     ));
     let router = Arc::new(
-        honk_core::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
+        honk_core::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     let upstream_pool = Arc::new(
         honk_core::dns::upstream_pool::UpstreamPool::new(

@@ -9,11 +9,11 @@ mod empty_subgroups {
         let json = serde_json::json!({
             "outbounds": [
                 serde_json::to_value(&node).unwrap(),
-                { "tag": "empty", "type": "selector", "filters": ["group()"] },
-                { "tag": "blank", "type": "selector", "filters": [""] },
+                { "tag": "empty", "type": "selector", "outbounds": ["missing"] },
+                { "tag": "blank", "type": "selector", "filter": "^$" },
                 { "tag": "nested", "type": "selector", "groups": ["empty"] },
-                { "tag": "late", "type": "selector", "filters": ["subtag(paid)"] },
-                { "tag": "sibling", "type": "selector", "filters": ["group()", "name(edge)"], "final": "direct" }
+                { "tag": "late", "type": "selector", "providers": ["paid"] },
+                { "tag": "sibling", "type": "selector", "outbounds": ["edge"], "final": "direct" }
             ],
             "providers": [{ "type": "remote", "tag": "paid", "url": "https://example.test/sub" }]
         })
@@ -25,7 +25,7 @@ mod empty_subgroups {
         assert!(groups[..4].iter().all(|g| g.nodes.is_empty()));
         assert_eq!(groups[4].nodes, [nodes[0].id]);
         assert_eq!(groups[4].final_outbound.as_deref(), Some("direct"));
-        assert_eq!(groups[0].filters, ["group()"]);
+        assert_eq!(groups[0].outbounds, ["missing"]);
         let mut restored: Config =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         let sub_id = restored.subscriptions[0].id;

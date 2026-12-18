@@ -14,6 +14,7 @@ use sha2::{Digest as _, Sha256};
 const EMBEDDED_WINTUN_DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wintun.dll"));
 
 /// Resolve the path to `wintun.dll` (side-by-side override or extracted embedded copy).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn resolve_wintun_dll_path() -> anyhow::Result<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -53,6 +54,7 @@ fn default_cache_dir() -> PathBuf {
 
 /// Write `bytes` to `target` atomically only when `target` is absent or its
 /// SHA-256 digest differs from `bytes`.
+#[cfg_attr(not(any(honk_embedded_wintun, test)), allow(dead_code))]
 pub fn ensure_extracted_bytes(target: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let expected = Sha256::digest(bytes);
     if let Ok(existing) = fs::read(target)

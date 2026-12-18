@@ -238,7 +238,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     // A programmatic caller can start with last generation's bound chain and
     // explicit member UUID, then replace only the physical node definition.
     let mut changed = renamed.as_ref().clone();
-    changed.groups_mut().next().unwrap().filters.clear();
+    changed.groups_mut().next().unwrap().outbounds.clear();
     let new_land = named_node(&candidate("renamed", replacement.addr), "land").clone();
     let new_land_id = new_land.id;
     *changed

@@ -154,11 +154,18 @@ async fn test_routing_respects_rules() {
 
     let router = Arc::new(
         DnsRouter::new(&DnsRouting {
-            rules: vec![DnsRule {
-                domain: "full:custom.test".into(),
-                upstream: "custom".into(),
-            }],
-            fallback: "default".into(),
+            request: honk_config::dns::DnsRequestRouting {
+                rules: vec![honk_config::dns::DnsRequestRule {
+                    conditions: vec![honk_config::dns::DnsCond::Qname {
+                        not: false,
+                        matchers: vec![honk_config::dns::DnsDomainMatcher::Full(
+                            "custom.test".into(),
+                        )],
+                    }],
+                    action: honk_config::dns::DnsRequestAction::Upstream("custom".into()),
+                }],
+                fallback: honk_config::dns::DnsRequestAction::Upstream("default".into()),
+            },
             ..Default::default()
         })
         .expect("router"),

@@ -119,14 +119,7 @@ fn nxdomain_response() -> Vec<u8> {
 }
 
 fn test_dns_forwarder(cache: Arc<tokio::sync::Mutex<DnsCache>>, response: Vec<u8>) -> DnsForwarder {
-    let router = Arc::new(
-        DnsRouter::new(&DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+    let router = Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap());
     DnsForwarder::new(Arc::new(StaticUpstream(response)), cache, router)
 }
 

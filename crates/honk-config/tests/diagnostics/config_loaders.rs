@@ -149,43 +149,6 @@ fn rewriting_a_structured_config_keeps_unset_group_options_unset() {
 }
 
 #[test]
-fn legacy_cache_file_keys_warn_in_structured_input() {
-    let warned = |diagnostics: &[honk_config::diagnostic::DetailedDiagnostic]| {
-        diagnostics
-            .iter()
-            .filter(|d| d.code == "legacy-cache-file")
-            .map(|d| d.setting.to_string())
-            .collect::<Vec<_>>()
-    };
-
-    let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
-    std::fs::write(
-        file.path(),
-        r#"{"experimental":{"cache_file":{"enabled":true,"path":"cache.db","cache_id":"gw"}}}"#,
-    )
-    .unwrap();
-    let mut diagnostics = Vec::new();
-    let config = Config::from_file_with_detailed_diagnostics(
-        file.path().to_str().unwrap(),
-        &mut diagnostics,
-    )
-    .unwrap();
-    assert_eq!(
-        warned(&diagnostics),
-        [
-            "experimental.cache_file.path",
-            "experimental.cache_file.cache_id"
-        ]
-    );
-    assert_eq!(
-        config.experimental.cache_file.legacy_cache_file(),
-        (Some("cache.db"), Some("gw"))
-    );
-    let serialized = serde_json::to_value(&config.experimental.cache_file).unwrap();
-    assert_eq!(serialized, serde_json::json!({"enabled": true}));
-}
-
-#[test]
 fn failed_fallback_retains_attempts_and_only_one_terminal() {
     let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
     std::fs::write(

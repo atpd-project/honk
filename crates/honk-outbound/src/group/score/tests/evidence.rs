@@ -273,7 +273,7 @@ fn parsed_score_policy_learns_without_a_feature_flag() {
             "outbounds": [
                 { "tag": "a", "type": "socks", "server": "127.0.0.1", "server_port": 10001 },
                 { "tag": "b", "type": "socks", "server": "127.0.0.1", "server_port": 10002 },
-                { "tag": "scored", "type": "score", "filters": ["name('a', 'b')"] }
+                { "tag": "scored", "type": "score", "outbounds": ["a", "b"] }
             ]
         }"#,
     )

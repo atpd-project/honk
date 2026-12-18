@@ -565,7 +565,10 @@ async fn tcp_transport_lifecycle_is_single_flight_and_closes_once() {
     });
     let router = Arc::new(
         DnsRouter::new(&DnsRouting {
-            fallback: "tcp".to_string(),
+            request: honk_config::dns::DnsRequestRouting {
+                rules: vec![],
+                fallback: honk_config::dns::DnsRequestAction::Upstream("tcp".to_string()),
+            },
             ..Default::default()
         })
         .expect("router"),
@@ -631,7 +634,10 @@ async fn proxied_quic_without_registry_fails_closed() {
     let proxy = Node::from_share_link("socks5://127.0.0.1:9#proxy").unwrap();
     let router = Arc::new(
         DnsRouter::new(&DnsRouting {
-            fallback: "doq".into(),
+            request: honk_config::dns::DnsRequestRouting {
+                rules: vec![],
+                fallback: honk_config::dns::DnsRequestAction::Upstream("doq".into()),
+            },
             ..Default::default()
         })
         .unwrap(),
@@ -686,7 +692,10 @@ async fn overlapping_close_waits_for_inflight_query_drain() {
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {
-                    fallback: "tcp".to_string(),
+                    request: honk_config::dns::DnsRequestRouting {
+                        rules: vec![],
+                        fallback: honk_config::dns::DnsRequestAction::Upstream("tcp".to_string()),
+                    },
                     ..Default::default()
                 })
                 .expect("router"),
@@ -755,7 +764,10 @@ async fn query_paused_in_leaf_routing_cannot_publish_after_close() {
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {
-                    fallback: "tcp".to_string(),
+                    request: honk_config::dns::DnsRequestRouting {
+                        rules: vec![],
+                        fallback: honk_config::dns::DnsRequestAction::Upstream("tcp".to_string()),
+                    },
                     ..Default::default()
                 })
                 .expect("dns router"),
@@ -828,7 +840,10 @@ async fn stalled_tls_setups_use_dial_timeout_for_dot_and_doh() {
             }],
             Arc::new(
                 DnsRouter::new(&DnsRouting {
-                    fallback: "tls".to_string(),
+                    request: honk_config::dns::DnsRequestRouting {
+                        rules: vec![],
+                        fallback: honk_config::dns::DnsRequestAction::Upstream("tls".to_string()),
+                    },
                     ..Default::default()
                 })
                 .expect("router"),

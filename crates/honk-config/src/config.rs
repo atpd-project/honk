@@ -1120,7 +1120,7 @@ impl Config {
     pub fn resolve_programmatic_groups(&mut self) {
         let nodes = self.nodes_vec();
         let mut groups = self.groups_vec();
-        crate::group_filter::resolve_programmatic_groups(&mut groups, &nodes, &self.subscriptions);
+        crate::group::resolve_programmatic_groups(&mut groups, &nodes, &self.subscriptions);
         let mut group_iter = groups.into_iter();
         for item in &mut self.outbounds {
             if let OutboundItem::Group(g) = item
@@ -1276,7 +1276,7 @@ impl Config {
     ) -> Result<Self, DetailedConfigError> {
         let source = DiagnosticSources::new(Some(path.into())).root();
         let content: std::sync::Arc<str> = std::fs::read_to_string(path)
-            .map_err(|error| DetailedConfigError::from_legacy(error.into(), source.clone()))?
+            .map_err(|error| DetailedConfigError::from_config_error(error.into(), source.clone()))?
             .into();
         let ext = std::path::Path::new(path)
             .extension()
@@ -2884,7 +2884,9 @@ fn outbound_schema_field(field: &str) -> Option<&'static str> {
         "created_at" => "created_at",
         "updated_at" => "updated_at",
         "outbounds" => "outbounds",
-        "filters" => "filters",
+        "filter" => "filter",
+        "exclude_filter" => "exclude_filter",
+        "providers" => "providers",
         "groups" => "groups",
         "default" => "default",
         "final" => "final",

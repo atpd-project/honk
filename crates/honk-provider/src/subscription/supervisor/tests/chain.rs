@@ -12,7 +12,7 @@ async fn startup_binds_multiple_partial_chains_after_cached_provider_restore() {
         .await
         .unwrap();
     let mut config = honk_config::Config::from_json_str(
-        r#"{"outbounds":[{"tag":"via","type":"chain","hops":["front","land"]},{"tag":"reverse","type":"chain","hops":["land","front"]},{"tag":"front","type":"socks","server":"127.0.0.1","server_port":1080},{"tag":"pool","type":"selector","filters":["name(via)"]}],"route":{"final":"direct"}}"#,
+        r#"{"outbounds":[{"tag":"via","type":"chain","hops":["front","land"]},{"tag":"reverse","type":"chain","hops":["land","front"]},{"tag":"front","type":"socks","server":"127.0.0.1","server_port":1080},{"tag":"pool","type":"selector","outbounds":["via"]}],"route":{"final":"direct"}}"#,
     )
     .unwrap();
     config.subscriptions.push(provider.subscription.clone());

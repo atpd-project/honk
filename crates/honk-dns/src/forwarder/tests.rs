@@ -5,7 +5,7 @@ use super::*;
 use crate::cache::DnsCache;
 use crate::query::{DnsRequestMeta, IngressProfile};
 use crate::routing::DnsRouter;
-use honk_config::dns::{DnsRouting, DnsRule};
+use honk_config::dns::DnsRouting;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,14 +14,7 @@ fn test_cache() -> Arc<Mutex<DnsCache>> {
 }
 
 fn test_router() -> Arc<DnsRouter> {
-    Arc::new(
-        DnsRouter::new(&DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .expect("test router"),
-    )
+    Arc::new(DnsRouter::new(&DnsRouting::default()).expect("test router"))
 }
 
 #[cfg(target_os = "linux")]

@@ -716,8 +716,14 @@ pub struct Group {
     pub policy: GroupPolicy,
     /// Node UUIDs that belong to this group.
     pub nodes: Vec<uuid::Uuid>,
-    /// Filter expressions for member resolution.
-    pub filters: Vec<String>,
+    /// Explicit outbound/node member tags (or UUID strings).
+    pub outbounds: Vec<String>,
+    /// Optional regex matched against node names to include matching nodes.
+    pub filter: Option<String>,
+    /// Optional regex matched against node names to exclude matching nodes.
+    pub exclude_filter: Option<String>,
+    /// Optional subscription/provider tags to include nodes from.
+    pub providers: Vec<String>,
     /// Tags of nested sub-groups (sing-box style nested outbounds): each
     /// tag names another group whose current selection becomes a member
     /// candidate of this group. Cycles are broken at GroupManager
@@ -766,7 +772,10 @@ impl Default for Group {
             icon: None,
             policy: GroupPolicy::default(),
             nodes: Vec::new(),
-            filters: Vec::new(),
+            outbounds: Vec::new(),
+            filter: None,
+            exclude_filter: None,
+            providers: Vec::new(),
             groups: Vec::new(),
             default: None,
             final_outbound: None,
@@ -806,7 +815,13 @@ impl Serialize for Group {
             #[serde(skip_serializing_if = "<[uuid::Uuid]>::is_empty")]
             nodes: &'a [uuid::Uuid],
             #[serde(skip_serializing_if = "<[String]>::is_empty")]
-            filters: &'a [String],
+            outbounds: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            filter: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exclude_filter: Option<&'a str>,
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            providers: &'a [String],
             #[serde(skip_serializing_if = "<[String]>::is_empty")]
             groups: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -836,7 +851,10 @@ impl Serialize for Group {
             tag: &self.name,
             icon: self.icon.as_deref(),
             nodes: &self.nodes,
-            filters: &self.filters,
+            outbounds: &self.outbounds,
+            filter: self.filter.as_deref(),
+            exclude_filter: self.exclude_filter.as_deref(),
+            providers: &self.providers,
             groups: &self.groups,
             default: self.default.as_deref(),
             final_outbound: self.final_outbound.as_deref(),
@@ -872,7 +890,11 @@ impl<'de> Deserialize<'de> for Group {
             #[serde(default)]
             outbounds: Vec<String>,
             #[serde(default)]
-            filters: Vec<String>,
+            filter: Option<String>,
+            #[serde(default)]
+            exclude_filter: Option<String>,
+            #[serde(default)]
+            providers: Vec<String>,
             #[serde(default, deserialize_with = "deserialize_group_tags")]
             groups: Vec<String>,
             #[serde(default)]
@@ -899,28 +921,16 @@ impl<'de> Deserialize<'de> for Group {
             created_at: chrono::DateTime<chrono::Utc>,
         }
         let wire = Wire::deserialize(deserializer)?;
-        let mut nodes = wire.nodes;
-        let mut filters = wire.filters;
-        if !wire.outbounds.is_empty() {
-            let mut name_tags = Vec::new();
-            for member in wire.outbounds {
-                if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
-                    nodes.push(uuid);
-                } else {
-                    name_tags.push(quote_filter_tag(&member));
-                }
-            }
-            if !name_tags.is_empty() {
-                filters.push(format!("name({})", name_tags.join(", ")));
-            }
-        }
         Ok(Group {
             id: wire.id,
             name: wire.tag,
             icon: wire.icon,
             policy: wire.policy,
-            nodes,
-            filters,
+            nodes: wire.nodes,
+            outbounds: wire.outbounds,
+            filter: wire.filter,
+            exclude_filter: wire.exclude_filter,
+            providers: wire.providers,
             groups: wire.groups,
             default: wire.default,
             final_outbound: wire.final_outbound,
@@ -938,11 +948,6 @@ impl<'de> Deserialize<'de> for Group {
             created_at: wire.created_at,
         })
     }
-}
-
-pub(crate) fn quote_filter_tag(name: &str) -> String {
-    let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
 }
 
 fn deserialize_opt_duration<'de, D: serde::Deserializer<'de>>(

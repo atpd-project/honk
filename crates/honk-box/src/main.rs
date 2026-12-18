@@ -8,6 +8,14 @@
 mod cli;
 #[cfg(all(unix, feature = "core"))]
 mod core_entry;
+#[cfg(all(not(all(unix, feature = "core")), any(windows, test)))]
+mod dll;
+#[cfg(not(all(unix, feature = "core")))]
+mod process;
+#[cfg(not(all(unix, feature = "core")))]
+mod route;
+#[cfg(not(all(unix, feature = "core")))]
+mod tun;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
 /// packet; route Rust allocations through jemalloc when enabled on Unix.
@@ -36,11 +44,11 @@ mod userspace_entry {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use crate::process::lookup_process_name;
+    use crate::route::collect_bypass_server_ips;
+    use crate::tun::{WindowsTunComponent, WindowsTunConfig};
     use anyhow::Context as _;
     use clap::Parser;
-    use honk_box::{
-        WindowsTunComponent, WindowsTunConfig, collect_bypass_server_ips, lookup_process_name,
-    };
     use honk_core::box_runtime::{
         BoxRuntime, EndpointComponent, HealthCheckComponent, InboundComponent,
     };

@@ -250,7 +250,7 @@ fn structured_explicit_member_follows_the_rebound_chain_in_each_format() {
     });
     source.push_group(Group {
         name: "fallback".into(),
-        filters: vec!["name(land)".into()],
+        outbounds: vec!["land".into()],
         ..Default::default()
     });
     let directory = tempfile::tempdir().unwrap();
@@ -373,7 +373,7 @@ mod assembled {
         config.push_node(land);
         config.push_group(Group {
             name: "chosen".into(),
-            filters: vec!["name(via)".into()],
+            outbounds: vec!["via".into()],
             ..Default::default()
         });
         let bound = config.clone().assemble(resolve_group_filters).unwrap();

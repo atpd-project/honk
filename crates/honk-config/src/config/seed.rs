@@ -7,7 +7,7 @@ use super::{Config, OutboundItem};
 use crate::diagnostic::{
     DetailedDiagnostic, DiagnosticSources, SettingPath, SourceRef, report_detailed_diagnostics,
 };
-use crate::node::{Group, Node, RawNodeSeed, quote_filter_tag};
+use crate::node::{Group, Node, RawNodeSeed};
 
 pub(crate) const CONFIG_FIELDS: &[&str] = &[
     "log",
@@ -311,12 +311,6 @@ fn record_experimental_warnings(
     diagnostics: &mut Vec<DetailedDiagnostic>,
     source: &SourceRef,
 ) {
-    for key in experimental.cache_file.legacy_keys() {
-        diagnostics.push(crate::diagnostic::legacy_cache_file_warning(
-            source.clone(),
-            key,
-        ));
-    }
     if let Some(diagnostic) = experimental.clash_api.exposure_diagnostic(source.clone()) {
         diagnostics.push(diagnostic);
     }
@@ -423,24 +417,14 @@ impl<'de> Visitor<'de> for OutboundsSeed<'_> {
             .map(|item| match item {
                 RawOutboundItem::Node(node) => OutboundItem::Node(node),
                 RawOutboundItem::Group(mut group, raw_outbounds) => {
-                    let mut member_names = Vec::new();
                     for member in raw_outbounds {
                         if group_tags.contains(&member) {
                             if !group.groups.contains(&member) {
                                 group.groups.push(member);
                             }
-                        } else if let Ok(uuid) = uuid::Uuid::parse_str(&member) {
-                            if !group.nodes.contains(&uuid) {
-                                group.nodes.push(uuid);
-                            }
-                        } else {
-                            member_names.push(quote_filter_tag(&member));
+                        } else if !group.outbounds.contains(&member) {
+                            group.outbounds.push(member);
                         }
-                    }
-                    if !member_names.is_empty() {
-                        group
-                            .filters
-                            .push(format!("name({})", member_names.join(", ")));
                     }
                     OutboundItem::Group(group)
                 }

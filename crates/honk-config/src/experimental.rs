@@ -110,12 +110,6 @@ pub struct CacheFileConfig {
     /// Cache flush interval (`sing-box` `flush_interval`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flush_interval: Option<String>,
-    /// Removed from the active schema; read once to find a legacy `cache.db`.
-    #[serde(rename = "path", default, skip_serializing)]
-    pub(crate) legacy_path: Option<String>,
-    /// Removed from the active schema; read once to select the imported key prefix.
-    #[serde(rename = "cache_id", default, skip_serializing)]
-    pub(crate) legacy_cache_id: Option<String>,
 }
 
 impl CacheFileConfig {
@@ -137,20 +131,6 @@ impl CacheFileConfig {
 
     pub fn stores_fakeip(&self) -> bool {
         self.enabled == Some(true) && self.store_fakeip
-    }
-
-    /// `(path, cache_id)` as written, for the one-time `cache.db` import.
-    pub fn legacy_cache_file(&self) -> (Option<&str>, Option<&str>) {
-        (self.legacy_path.as_deref(), self.legacy_cache_id.as_deref())
-    }
-
-    pub(crate) fn legacy_keys(&self) -> impl Iterator<Item = &'static str> {
-        [
-            ("path", self.legacy_path.is_some()),
-            ("cache_id", self.legacy_cache_id.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(key, present)| present.then_some(key))
     }
 }
 

@@ -157,7 +157,7 @@ async fn c20_public_merge_rebuilds_filters_and_prunes_removed_direct_ids() {
     config.groups_mut().nth(1).unwrap().nodes.push(keeper.id);
     config.push_group(Group {
         name: "filtered".into(),
-        filters: vec!["subtag('provider')".into()],
+        providers: vec!["provider".into()],
         ..Default::default()
     });
     let mut groups = config.groups_vec();

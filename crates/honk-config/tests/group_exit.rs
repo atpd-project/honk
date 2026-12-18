@@ -30,12 +30,12 @@ fn config(mut nodes: Vec<serde_json::Value>, exit: &str) -> Config {
     nodes.push(serde_json::json!({
         "tag": "other",
         "type": "selector",
-        "filters": ["name(front)"]
+        "outbounds": ["front"]
     }));
     nodes.push(serde_json::json!({
         "tag": "proxy",
         "type": "selector",
-        "filters": ["name(front)"],
+        "outbounds": ["front"],
         "exit": exit
     }));
     let raw = serde_json::json!({
@@ -187,7 +187,7 @@ fn a_final_behind_an_exit_counts_toward_the_four_hops() {
                 {
                     "tag": "proxy",
                     "type": "selector",
-                    "filters": ["name(a)"],
+                    "outbounds": ["a"],
                     "final": "long",
                     "exit": "land"
                 }
@@ -227,7 +227,7 @@ fn a_hop_the_next_exit_repeats_counts_once() {
                 {
                     "tag": "inner",
                     "type": "selector",
-                    "filters": ["name(front)"],
+                    "outbounds": ["front"],
                     "exit": inner_exit
                 },
                 {

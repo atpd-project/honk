@@ -1,26 +1,5 @@
 use honk_config::Config;
 
-fn legacy_dns_validation_fixture(name: &str) -> Config {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/dns-validation")
-        .join(name);
-    let source = std::fs::read_to_string(&path).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&source).unwrap();
-    let dns = value.get("dns").unwrap();
-    let mut config = Config::default();
-    let upstreams: Vec<honk_config::dns::DnsUpstream> =
-        serde_json::from_value(dns.get("upstream").cloned().unwrap()).unwrap();
-    config.dns.set_upstreams(upstreams);
-    let routing = dns.get("routing").unwrap();
-    if let Some(rules) = routing.get("rules") {
-        config.dns.routing.rules = serde_json::from_value(rules.clone()).unwrap();
-    }
-    if let Some(fallback) = routing.get("fallback").and_then(|v| v.as_str()) {
-        config.dns.routing.fallback = fallback.to_owned();
-    }
-    config
-}
-
 fn dns_validation_fixture(name: &str) -> Config {
     let json = match name {
         "request-rule-missing.dae" => serde_json::json!({
@@ -135,7 +114,7 @@ fn dns_validation_fixture(name: &str) -> Config {
             }
         })
         .to_string(),
-        _ => return legacy_dns_validation_fixture(name),
+        other => panic!("unknown dns validation fixture: {other}"),
     };
     Config::from_json_str(&json).unwrap()
 }
@@ -154,21 +133,6 @@ fn assert_missing_dns_upstream(config: &Config, location: &str, target: &str) {
     let mut declaration = corrected.dns.upstreams()[0].clone();
     declaration.name = target.into();
     corrected.dns.push_upstream(declaration);
-    corrected.validate().unwrap();
-}
-
-fn assert_missing_legacy_fallback(config: &Config, expected_code: &str) {
-    let error = config
-        .validate_detailed()
-        .expect_err("legacy fallback without a declaration must fail");
-    assert_eq!(
-        error.category,
-        honk_config::error::ErrorCategory::Validation
-    );
-    assert_eq!(error.diagnostic.code, expected_code);
-    assert_eq!(error.diagnostic.setting.to_string(), "dns.routing.fallback");
-    let mut corrected = config.clone();
-    corrected.dns.routing.fallback = "default".into();
     corrected.validate().unwrap();
 }
 
@@ -233,107 +197,6 @@ fn test_validate_accepts_dns_empty_upstreams_with_terminal_fallback() {
 fn test_validate_accepts_named_dns_response_fallback() {
     let config = dns_validation_fixture("response-named-fallback.dae");
     config.validate().unwrap();
-}
-
-#[test]
-fn test_validate_rejects_effective_legacy_dns_rule_target() {
-    let config = dns_validation_fixture("legacy-rule-missing.json");
-    assert_missing_dns_upstream(&config, "dns.routing.rules[1].upstream", "missing");
-}
-
-#[test]
-fn test_validate_rejects_omitted_legacy_dns_fallback() {
-    let config = dns_validation_fixture("legacy-fallback-omitted.json");
-    assert_missing_legacy_fallback(&config, "missing-dns-fallback");
-}
-
-#[test]
-fn test_validate_rejects_empty_legacy_dns_fallback() {
-    let config = dns_validation_fixture("legacy-fallback-empty.json");
-    assert_missing_legacy_fallback(&config, "empty-dns-fallback");
-    let mut declared_empty = config.clone();
-    let mut upstream = declared_empty.dns.upstreams()[0].clone();
-    upstream.name.clear();
-    declared_empty.dns.push_upstream(upstream);
-    declared_empty.validate().unwrap();
-}
-
-#[test]
-fn test_validate_rejects_effective_legacy_dns_fallback_target() {
-    let config = dns_validation_fixture("legacy-fallback-missing.json");
-    assert_missing_legacy_fallback(&config, "unknown-dns-upstream");
-}
-
-#[test]
-fn test_validate_rejects_promoted_legacy_dns_fallback_target() {
-    let config = dns_validation_fixture("legacy-promotion-missing.json");
-    assert_missing_legacy_fallback(&config, "unknown-dns-upstream");
-}
-
-#[test]
-fn test_validate_accepts_legacy_dns_exact_case() {
-    let config = dns_validation_fixture("legacy-exact-case.json");
-    config.validate().unwrap();
-}
-
-#[test]
-fn test_validate_rejects_last_legacy_dns_rule_target() {
-    let mut config = dns_validation_fixture("legacy-exact-case.json");
-    let mut last_rule = config.dns.routing.rules[0].clone();
-    last_rule.domain = "last.example".into();
-    last_rule.upstream = "missing".into();
-    config.dns.routing.rules.push(last_rule);
-    assert_missing_dns_upstream(&config, "dns.routing.rules[2].upstream", "missing");
-}
-
-#[test]
-fn test_validate_accepts_legacy_dns_upstream_sentinel_without_rules() {
-    let config = dns_validation_fixture("legacy-sentinel-upstream.json");
-    config.validate().unwrap();
-    let mut config = dns_validation_fixture("legacy-sentinel-upstream.json");
-    config.dns.routing.fallback.clear();
-    config.validate().unwrap();
-
-    let config = dns_validation_fixture("legacy-sentinel-rules.json");
-    assert_missing_legacy_fallback(&config, "missing-dns-fallback");
-    let mut declared_sentinel = config.clone();
-    let mut upstream = declared_sentinel.dns.upstreams()[0].clone();
-    upstream.name = "upstream".into();
-    declared_sentinel.dns.push_upstream(upstream);
-    declared_sentinel.validate().unwrap();
-}
-
-#[test]
-fn test_validate_typed_api_new_request_rules_ignore_legacy_fields() {
-    let mut config = dns_validation_fixture("dae-lowercase-declaration.dae");
-    config.dns.routing.rules.push(honk_config::dns::DnsRule {
-        domain: "ignored.example".into(),
-        upstream: "missing".into(),
-    });
-    config.dns.routing.fallback = "missing".into();
-    config.validate().unwrap();
-    assert_eq!(
-        config.dns.routing.effective_request().as_ref(),
-        &config.dns.routing.request,
-    );
-}
-
-#[test]
-fn test_validate_typed_api_legacy_rules_precede_new_request_fallback() {
-    let mut config = dns_validation_fixture("dae-lowercase-declaration.dae");
-    config.dns.routing.request.rules.clear();
-    let legacy = dns_validation_fixture("legacy-exact-case.json");
-    config.dns.servers = legacy.dns.servers;
-    config.dns.routing.rules = legacy.dns.routing.rules;
-    config.dns.routing.fallback = legacy.dns.routing.fallback;
-    config.dns.routing.response = legacy.dns.routing.response;
-    config.dns.routing.request.fallback =
-        honk_config::dns::DnsRequestAction::Upstream("missing".into());
-    config.validate().unwrap();
-    assert_eq!(
-        config.dns.routing.effective_request().as_ref(),
-        &config.dns.routing.convert_legacy_rules(),
-    );
 }
 
 fn quoted_upstream_config(declared: &str, target: &str) -> Config {

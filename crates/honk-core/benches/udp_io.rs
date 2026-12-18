@@ -36,9 +36,9 @@ mod backend;
 #[path = "udp_io/source.rs"]
 mod source;
 
-#[cfg(feature = "jemalloc")]
+#[cfg(unix)]
 type Backing = tikv_jemallocator::Jemalloc;
-#[cfg(not(feature = "jemalloc"))]
+#[cfg(not(unix))]
 type Backing = std::alloc::System;
 
 /// The shipped allocator (jemalloc by default) plus relaxed event counters.

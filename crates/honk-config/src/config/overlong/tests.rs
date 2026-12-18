@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::Config;
-use crate::group_filter::resolve_group_filters;
+use crate::group::resolve_group_filters;
 use crate::node::Node;
 
 // Build the same canonical nodes and members as runtime admission. Restore
@@ -150,21 +150,21 @@ fn random_config(rng: &mut Rng) -> String {
         .collect();
     let groups_count = 1 + rng.below(6);
     for group in 0..groups_count {
-        let mut filters = Vec::new();
+        let mut outbounds = Vec::new();
         let mut subgroups = Vec::new();
         for _ in 0..rng.below(3) {
-            filters.push(format!("name({})", leaves[rng.below(leaves.len())]));
+            outbounds.push(leaves[rng.below(leaves.len())].clone());
         }
         for _ in 0..rng.below(3) {
             subgroups.push(format!("g{}", rng.below(groups_count)));
         }
-        if filters.is_empty() && subgroups.is_empty() {
-            filters.push("name(nothing)".to_string());
+        if outbounds.is_empty() && subgroups.is_empty() {
+            outbounds.push("nothing".to_string());
         }
         let mut entry = serde_json::json!({
             "tag": format!("g{group}"),
             "type": "selector",
-            "filters": filters,
+            "outbounds": outbounds,
             "groups": subgroups,
         });
         let obj = entry.as_object_mut().unwrap();
@@ -238,20 +238,20 @@ fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
     ];
     for (level, exit) in exits.iter().enumerate() {
         let mut subgroups = Vec::new();
-        let mut filters = Vec::new();
+        let mut group_outbounds = Vec::new();
         if level < 8 {
             subgroups.push(format!("g{}", level + 1));
         }
         if level == leaf_group {
-            filters.push("name(m)".to_string());
+            group_outbounds.push("m".to_string());
         }
-        if subgroups.is_empty() && filters.is_empty() {
-            filters.push("name(nothing)".to_string());
+        if subgroups.is_empty() && group_outbounds.is_empty() {
+            group_outbounds.push("nothing".to_string());
         }
         let mut obj = serde_json::json!({
             "tag": format!("g{level}"),
             "type": "selector",
-            "filters": filters,
+            "outbounds": group_outbounds,
             "groups": subgroups,
         });
         if !exit.is_empty() {
@@ -311,7 +311,7 @@ fn a_final_names_the_first_declared_namesake_everywhere() {
                 {
                     "tag": "g",
                     "type": "selector",
-                    "filters": ["name(a)"],
+                    "outbounds": ["a"],
                     "final": "twin",
                     "exit": "x"
                 }
@@ -336,7 +336,7 @@ fn a_cycle_through_exit_groups_counts_each_group_once() {
             {"tag":"m","type":"socks","server":"127.0.0.1","server_port":1000},
             {"tag":"x","type":"socks","server":"127.0.0.1","server_port":1001},
             {"tag":"y","type":"socks","server":"127.0.0.1","server_port":1002},
-            {"tag": "g0", "type": "selector", "filters": ["name(m)"], "groups": ["g1"], "exit": "x"},
+            {"tag": "g0", "type": "selector", "outbounds": ["m"], "groups": ["g1"], "exit": "x"},
             {"tag": "g1", "type": "selector", "groups": ["g0"], "exit": "y"}
         ],
         "route": {"final": "direct"}

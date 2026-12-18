@@ -76,7 +76,7 @@ pub(super) fn parse_query(
     shadowrocket: bool,
     source: &SourceRef,
 ) -> Result<Query, DetailedConfigError> {
-    let legacy = |error| DetailedConfigError::from_legacy(error, source.clone());
+    let legacy = |error| DetailedConfigError::from_config_error(error, source.clone());
     let shadowrocket_vmess = shadowrocket && protocol == NodeProtocol::VMess;
     let mut query = Query(Vec::new(), super::xhttp::is_xhttp_link(url));
     for segment in url.query().unwrap_or("").split('&') {
@@ -471,7 +471,7 @@ pub(super) fn apply_protocol(
     source: &crate::diagnostic::SourceRef,
     emit: &mut impl FnMut(crate::diagnostic::DetailedDiagnostic),
 ) -> Result<(), DetailedConfigError> {
-    let legacy = |error| DetailedConfigError::from_legacy(error, source.clone());
+    let legacy = |error| DetailedConfigError::from_config_error(error, source.clone());
     if node.protocol() != NodeProtocol::SS
         && ["plugin", "plugin-opts", "plugin_opts"]
             .iter()

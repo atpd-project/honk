@@ -35,69 +35,6 @@ fn failure_preserves_prefix_and_has_one_safe_terminal() {
 }
 
 #[test]
-fn legacy_fallbacks_name_the_field_and_expected_form_but_not_the_value() {
-    let sources = DiagnosticSources::new(None);
-    let validation = |text: &str| honk_config::ConfigError::Validation(text.into());
-    for (original, setting, message) in [
-        (
-            validation("global.dial_mode PRIVATE"),
-            "global.dial_mode",
-            "expected ip, domain, domain+, or domain++",
-        ),
-        (
-            validation("global.data_dir PRIVATE"),
-            "global.data_dir",
-            "expected a non-empty absolute path",
-        ),
-        (
-            validation("global.check_interval PRIVATE"),
-            "global.check_interval",
-            "expected a positive duration",
-        ),
-        (
-            validation("global.tproxy_mark PRIVATE"),
-            "global.tproxy_mark",
-            "expected the compiled datapath mark",
-        ),
-        (
-            validation("global.routing_mark PRIVATE"),
-            "global.routing_mark",
-            "expected a mark clear of datapath-reserved and TPROXY bits",
-        ),
-        (
-            validation("invalid dns.bind \"PRIVATE\": invalid host"),
-            "dns.bind",
-            "expected IP:port or a udp://, tcp:// or tcp+udp:// host:port",
-        ),
-        (
-            honk_config::ConfigError::UnknownProtocol("PRIVATE".into()),
-            "nodes.protocol",
-            "unknown node protocol; expected ss, trojan, vmess, vless, socks5, hysteria2, tuic, anytls, direct or block",
-        ),
-        (
-            honk_config::ConfigError::UnsupportedPolicy("PRIVATE".into()),
-            "groups.policy",
-            "unsupported group policy; expected selector, urltest, loadbalance, fallback or score",
-        ),
-        (
-            honk_config::ConfigError::Parse("PRIVATE".into()),
-            "config",
-            "invalid configuration",
-        ),
-    ] {
-        let error = DetailedConfigError::from_legacy(original, sources.root());
-        assert_eq!(
-            (
-                error.diagnostic.setting.to_string().as_str(),
-                error.diagnostic.message
-            ),
-            (setting, message)
-        );
-        assert!(!format!("{error:?} {error}").contains("PRIVATE"));
-    }
-}
-
-#[test]
 fn parser_errors_name_the_entry_being_read() {
     for (input, code, setting) in [
         (
@@ -162,7 +99,7 @@ fn legacy_error_projection_preserves_every_category_without_payload() {
     ];
     for original in errors {
         let category = ErrorCategory::of(&original);
-        let detailed = DetailedConfigError::from_legacy(original, sources.root());
+        let detailed = DetailedConfigError::from_config_error(original, sources.root());
         if category == ErrorCategory::Parse {
             assert_eq!(detailed.diagnostic.code, "config-parse");
             assert_eq!(detailed.diagnostic.setting.to_string(), "config");

@@ -91,14 +91,7 @@ fn make_upstream(name: &str, addr: &str, protocol: DnsProtocol) -> DnsUpstream {
 }
 
 fn empty_router() -> Arc<DnsRouter> {
-    Arc::new(
-        DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    )
+    Arc::new(DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap())
 }
 
 fn ensure_crypto_provider() {
@@ -1274,7 +1267,6 @@ async fn live_google_doh_request_path() {
                 rules: vec![],
                 fallback: DnsRequestAction::Upstream("google".into()),
             },
-            fallback: "google".into(),
             ..Default::default()
         })
         .unwrap(),

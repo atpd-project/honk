@@ -38,48 +38,48 @@
     {
       "tag": "iris",
       "type": "selector",
-      "filters": ["name('iris-1')"]
+      "outbounds": ["iris-1"]
     },
     {
       "tag": "hk",
       "type": "score",
-      "filters": ["name(keyword: '🇭🇰')"],
+      "filter": "🇭🇰",
       "final": "iris"
     },
     {
       "tag": "jp",
       "type": "score",
-      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
+      "filter": "🇯🇵|^tokyo$",
       "final": "iris"
     },
     {
       "tag": "kr",
       "type": "score",
-      "filters": ["name(keyword: '🇰🇷')"],
+      "filter": "🇰🇷",
       "final": "iris"
     },
     {
       "tag": "tw",
       "type": "score",
-      "filters": ["name(keyword: '🇹🇼')"],
+      "filter": "🇹🇼",
       "final": "iris"
     },
     {
       "tag": "sgp",
       "type": "score",
-      "filters": ["name(keyword: '🇸🇬')"],
+      "filter": "🇸🇬",
       "final": "iris"
     },
     {
       "tag": "us",
       "type": "score",
-      "filters": ["name(keyword: '🇺🇸')"],
+      "filter": "🇺🇸",
       "final": "iris"
     },
     {
       "tag": "omg",
       "type": "score",
-      "filters": ["name(regex: '.*')"],
+      "filter": ".*",
       "final": "iris"
     },
     {

@@ -532,7 +532,7 @@ fn nested_final_config() -> Config {
                 { "tag": "unused", "type": "anytls", "server": "127.0.0.1", "server_port": 4435, "password": "password" },
                 { "tag": "root", "type": "selector", "outbounds": ["automatic"], "default": "automatic" },
                 { "tag": "automatic", "type": "score", "outbounds": ["primary"], "final": "backup-chain" },
-                { "tag": "backup-chain", "type": "selector", "filters": ["name(missing)"], "final": "backup" }
+                { "tag": "backup-chain", "type": "selector", "outbounds": ["missing"], "final": "backup" }
             ],
             "route": { "final": "root" }
         }"#,
@@ -1307,7 +1307,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     config.push_group(Group {
         name: "selected".into(),
         nodes: vec![first.id],
-        filters: vec!["name(peer)".into()],
+        outbounds: vec!["peer".into()],
         ..Default::default()
     });
     let mut cp = control_plane(config.clone());

@@ -134,16 +134,8 @@ async fn newly_constructed_forwarder_does_not_join_predecessor_flight() {
         let fixed_ttl = fixed_ttl
             .map(|ttl| std::collections::HashMap::from([("example.com".to_string(), ttl)]))
             .unwrap_or_default();
-        let router = Arc::new(
-            DnsRouter::new_with_fixed_ttl(
-                &DnsRouting {
-                    fallback: "default".into(),
-                    ..Default::default()
-                },
-                &fixed_ttl,
-            )
-            .unwrap(),
-        );
+        let router =
+            Arc::new(DnsRouter::new_with_fixed_ttl(&DnsRouting::default(), &fixed_ttl).unwrap());
         let old_upstream = Arc::new(GatedUpstream {
             response: make_a_response([192, 0, 2, 1], 300),
             call_count: AtomicUsize::new(0),
@@ -501,15 +493,8 @@ async fn non_reusable_preference_sensitive_sources_do_not_share_a_flight() {
         });
         let cache = test_cache();
         let router = Arc::new(
-            DnsRouter::new_with_fixed_ttl(
-                &DnsRouting {
-                    rules: Vec::new(),
-                    fallback: "default".into(),
-                    ..Default::default()
-                },
-                &fixed_ttl,
-            )
-            .expect("source-neutral router"),
+            DnsRouter::new_with_fixed_ttl(&DnsRouting::default(), &fixed_ttl)
+                .expect("source-neutral router"),
         );
         let forwarder = Arc::new(
             DnsForwarder::new(Arc::clone(&upstream) as _, Arc::clone(&cache), router)

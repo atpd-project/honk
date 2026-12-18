@@ -7,10 +7,6 @@ repository.workspace = true
 authors.workspace = true
 description = "honk-box unified cross-platform CLI entrypoint (Linux eBPF, Android, Windows TUN, and standalone server)"
 
-[lib]
-name = "honk_box"
-path = "src/lib.rs"
-
 [[bin]]
 name = "honk-box"
 path = "src/main.rs"

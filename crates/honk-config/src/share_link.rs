@@ -118,7 +118,7 @@ impl Node {
         source: &crate::diagnostic::SourceRef,
         emit: &mut impl FnMut(crate::diagnostic::DetailedDiagnostic),
     ) -> Result<Node, DetailedConfigError> {
-        let legacy = |error| DetailedConfigError::from_legacy(error, source.clone());
+        let legacy = |error| DetailedConfigError::from_config_error(error, source.clone());
         let first = link.split("->").next().unwrap_or("").trim();
         let mut ss_config = None;
         let (decoded, shadowrocket) = match first.split_once("://") {

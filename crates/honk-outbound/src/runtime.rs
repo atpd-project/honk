@@ -168,6 +168,7 @@ pub trait QuicRuntimeClient: Send + Sync + 'static {
 /// slot rather than a type-indexed map. The mutex deliberately covers
 /// construction and promotion: first traffic, warm-up, and a finalized
 /// speculative transport must converge on one reusable client.
+#[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
 pub struct QuicRuntime {
     state: tokio::sync::Mutex<QuicRuntimeState>,
     flow_control_profiles: Arc<crate::quic::AdaptiveFlowProfiles>,
@@ -186,6 +187,7 @@ impl std::fmt::Debug for QuicRuntime {
         f.debug_struct("QuicRuntime").finish_non_exhaustive()
     }
 }
+#[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
 impl QuicRuntime {
     pub(crate) fn new(
         metrics_enabled: bool,
@@ -716,6 +718,7 @@ impl NodeRuntime {
         Ok(None)
     }
 
+    #[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
     pub(crate) async fn quic_client<T, F, Fut>(&self, build: F) -> anyhow::Result<Arc<T>>
     where
         T: QuicRuntimeClient,
@@ -728,6 +731,7 @@ impl NodeRuntime {
         self.scope_tasks(runtime.client(build)).await
     }
 
+    #[cfg_attr(not(feature = "with-quic"), allow(dead_code))]
     pub(crate) fn quic_flow_control_profiles(
         &self,
     ) -> anyhow::Result<Arc<crate::quic::AdaptiveFlowProfiles>> {

@@ -6,7 +6,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use super::addr::{self, AtypScheme};
 
 pub(crate) const MAGIC_ADDRESS: &str = "sp.v2.udp-over-tcp.arpa";
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(crate) const PACKETADDR_MAGIC_ADDRESS: &str = "sp.packet-addr.v2fly.arpa";
 pub(crate) const MAX_PACKET_SIZE: usize = u16::MAX as usize;
 #[cfg(any(feature = "rprx", test))]
@@ -551,7 +551,7 @@ mod stream {
     }
 }
 
-#[cfg(any(feature = "rprx", test))]
+#[cfg(feature = "rprx")]
 pub(in crate::proxy) use packetaddr::PacketAddrTransport;
 
 #[cfg(any(feature = "rprx", test))]
@@ -634,17 +634,20 @@ mod packetaddr {
     /// Full-cone `sp.packet-addr.v2fly.arpa` PacketAddr wrapper over a native
     /// packet stream transport (VLESS or VMess `CMD_UDP`).
     #[derive(Debug)]
+    #[cfg(feature = "rprx")]
     pub(in crate::proxy) struct PacketAddrTransport {
         inner: Arc<dyn PacketTransport>,
         target: SocketAddr,
     }
 
+    #[cfg(feature = "rprx")]
     impl PacketAddrTransport {
         pub(in crate::proxy) fn new(inner: Arc<dyn PacketTransport>, target: SocketAddr) -> Self {
             Self { inner, target }
         }
     }
 
+    #[cfg(feature = "rprx")]
     #[async_trait]
     impl PacketTransport for PacketAddrTransport {
         fn relay_addr(&self) -> SocketAddr {

@@ -47,6 +47,7 @@ pub use outbound::{
     PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmOutcome, WarmRequirement, WarmableOutbound,
 };
+#[cfg(feature = "with-quic")]
 use packet::prepare_detached_quic_transport;
 pub(crate) use packet::{FramePoison, MuxSession};
 pub use packet::{

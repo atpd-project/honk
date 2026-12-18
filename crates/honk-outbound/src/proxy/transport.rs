@@ -46,6 +46,7 @@ impl TransportPreparation {
     }
 }
 
+#[cfg(any(feature = "rprx", test))]
 pub(crate) use honk_transport::stream::write_request;
 
 /// Connect if needed, then apply TLS and `node.transport` wrapping.

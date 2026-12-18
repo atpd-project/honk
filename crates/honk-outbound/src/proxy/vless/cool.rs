@@ -42,6 +42,7 @@ use codec::{
     encode_address, metadata_frame, udp_frame,
 };
 
+#[cfg(feature = "rprx")]
 pub(crate) use codec::VLESS_MUX_COMMAND;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
 

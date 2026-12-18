@@ -12,18 +12,6 @@ use crate::proxy::{
     TcpOutbound, WarmRequirement, WarmableOutbound,
 };
 
-#[cfg(test)]
-pub(in crate::proxy) use honk_transport::h3_wire::h3;
-#[cfg(not(test))]
-pub(in crate::proxy) mod h3 {}
-
-#[cfg(test)]
-pub(in crate::proxy) mod wire {
-    pub use honk_transport::h3_wire::varint::{read_varint_stream, write_varint};
-}
-#[cfg(not(test))]
-pub(in crate::proxy) mod wire {}
-
 fn hysteria2_disabled_error() -> anyhow::Error {
     anyhow::anyhow!("Hysteria2 outbound is disabled (build without `with-quic` feature)")
 }

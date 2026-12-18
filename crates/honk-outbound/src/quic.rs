@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "with-quic"), allow(dead_code, unused_imports))]
+
 //! Outbound QUIC client session holder and proxied QUIC transport.
 
 use std::io;

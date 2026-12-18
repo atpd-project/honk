@@ -9,6 +9,7 @@ pub use honk_adapter::{
 };
 
 pub(crate) use honk_transport::FramePoison;
+#[cfg(any(feature = "rprx", test))]
 pub(crate) use honk_transport::error::send_with_admission_check;
 
 pub(crate) trait MuxSession: crate::session::ManagedSession + Sized + 'static {
@@ -82,6 +83,7 @@ impl<T: ?Sized + Send + Sync + 'static> PreparedUdpTransport<T> {
         self.commit.await
     }
 }
+#[cfg(feature = "with-quic")]
 pub(super) async fn prepare_detached_quic_transport<T, P, F, Fut>(
     runtime: Arc<crate::runtime::NodeRuntime>,
     client: Arc<T>,

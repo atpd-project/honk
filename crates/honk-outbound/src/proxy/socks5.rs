@@ -7,8 +7,6 @@ use std::sync::Arc;
 use tokio::net::TcpStream;
 
 #[cfg(test)]
-use honk_config::node::SocksVersion;
-#[cfg(test)]
 use honk_proto_socks::*;
 #[cfg(test)]
 use std::io;
@@ -78,6 +76,7 @@ impl Socks5Handler {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     async fn socks4_handshake_with_timeout<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
         stream: &mut S,
         target: SocketAddr,

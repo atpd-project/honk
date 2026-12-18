@@ -2,7 +2,7 @@ use super::*;
 use crate::proxy::TcpOutbound;
 use honk_config::node::{Node, OutboundConfig};
 use parking_lot::Mutex;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

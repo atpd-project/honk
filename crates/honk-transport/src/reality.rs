@@ -319,7 +319,12 @@ unsafe extern "C" fn reality_state_free(
 /// [0..4] handshake header, [4..6] legacy_version, [6..38] client_random,
 /// [38] session_id_len, [39..71] session_id. Returning 0 aborts the
 /// handshake — a REALITY ClientHello must never go out unauthenticated.
-extern "C" fn reality_fixup_cb(ssl: *mut boring_sys::SSL, msg: *mut u8, msg_len: usize) -> c_int {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn reality_fixup_cb(
+    ssl: *mut boring_sys::SSL,
+    msg: *mut u8,
+    msg_len: usize,
+) -> c_int {
     unsafe {
         let state = boring_sys::SSL_get_ex_data(ssl, reality_ex_index()).cast::<RealityHandshake>();
         if state.is_null() || msg.is_null() || msg_len < SESSION_ID_OFFSET + SESSION_ID_LEN {
@@ -397,7 +402,7 @@ unsafe extern "C" fn reality_msg_callback(
     }
 }
 
-fn setup_reality_ssl(ssl: &SslRef, config: &RealityConfig, hybrid: bool) -> anyhow::Result<()> {
+pub fn setup_reality_ssl(ssl: &SslRef, config: &RealityConfig, hybrid: bool) -> anyhow::Result<()> {
     // CertificateVerify still needs an offered Ed25519 signature scheme even
     // when ordinary chain verification is disabled. This deliberately differs
     // from the Chrome-derived list; it is not an exact browser fingerprint.

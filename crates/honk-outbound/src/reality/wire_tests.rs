@@ -509,9 +509,17 @@ async fn chain_reality_mask_retries_through_socks5_at_dial_limit_one() {
                 let error = result.unwrap_err();
                 let stage = crate::proxy::failed_hop(&error).unwrap();
                 assert_eq!(stage.hop, 1);
-                assert!(stage.error.is::<super::RealityMaskCertificate>());
+                assert!(
+                    stage
+                        .error
+                        .is::<honk_transport::reality::RealityMaskCertificate>()
+                );
             } else {
-                assert!(result.unwrap_err().is::<super::RealityMaskCertificate>());
+                assert!(
+                    result
+                        .unwrap_err()
+                        .is::<honk_transport::reality::RealityMaskCertificate>()
+                );
             }
             assert_fresh_classical_retry(&captured);
             assert_eq!(relay.requests(), [addr.to_string(), addr.to_string()]);

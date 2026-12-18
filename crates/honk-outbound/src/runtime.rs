@@ -1471,7 +1471,7 @@ impl OutboundRuntimeRegistry {
 
     /// Rebind autonomous pooled replacement dials after this generation is
     /// published. Reused pools must stop consulting the predecessor's gate.
-    pub(crate) fn activate_background_dial_admission(&self) {
+    pub fn activate_background_dial_admission(&self) {
         for runtime in self.nodes.values() {
             runtime.bind_dial_admission(&admission::captured_dial_admission_for_gates(
                 &self.dial_semaphore,

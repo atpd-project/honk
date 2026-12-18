@@ -917,7 +917,6 @@ fn do_tproxy_lan_ingress_tcp_fresh(
     let outbound = (token & 0xFF) as u8;
     let must = ((token >> 8) & 0xFF) as u8;
     let offload_direct = ((token >> 16) & 1) != 0;
-    let domain_final = ((token >> 17) & 1) != 0;
     if !offload_direct && !(outbound == OUTBOUND_DIRECT && must != 0) {
         let ambiguous = pkt.route_witness.output.flags & honk_ebpf_common::ROUTE_TRACE_ENABLED != 0
             && (tcp_state

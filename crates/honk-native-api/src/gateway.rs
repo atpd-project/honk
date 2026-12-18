@@ -1121,14 +1121,16 @@ mod tests {
         assert_eq!(entry["details"]["reason"], "unsupported_type");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn native_snapshot_fences_generation_and_health() {
         let state = state().await;
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         *state.after_generation.lock() = Some(Box::new(move || {
-            entered_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            tokio::task::block_in_place(|| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            });
         }));
         let read_state = Arc::clone(&state);
         let reader = tokio::spawn(async move { runtime_body(&read_state).await });

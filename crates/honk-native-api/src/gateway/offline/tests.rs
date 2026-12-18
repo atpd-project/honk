@@ -249,7 +249,6 @@ fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
             limits,
             &mut Vec::new(),
             &[],
-            None,
             &submitted,
         )
     };
@@ -320,91 +319,6 @@ fn revalidation_binds_ordered_host_aliases_to_their_targets() {
         admitted
             .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
             .unwrap()
-    );
-}
-
-// A minimal geoip.dat: one country code with `count` /24 networks, in the
-// v2fly protobuf wire format the runtime reads.
-fn geoip_dat(code: &str, count: u32) -> Vec<u8> {
-    fn varint(mut value: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
-        }
-    }
-    fn delimited(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
-        out.push(tag << 3 | 2);
-        varint(payload.len() as u64, out);
-        out.extend_from_slice(payload);
-    }
-    let mut entry = Vec::new();
-    delimited(1, code.as_bytes(), &mut entry);
-    for index in 0..count {
-        let mut cidr = Vec::new();
-        delimited(1, &[10, (index >> 8) as u8, index as u8, 0], &mut cidr);
-        cidr.push(2 << 3);
-        varint(24, &mut cidr);
-        delimited(2, &cidr, &mut entry);
-    }
-    let mut dat = Vec::new();
-    delimited(1, &entry, &mut dat);
-    dat
-}
-
-#[test]
-fn geodata_assets_are_hashed_but_stay_outside_the_source_budget() {
-    let temp = tempfile::tempdir().unwrap();
-    // The fixture's routing has no geo rule; validation must need geoip.dat.
-    fixture(temp.path(), serde_json::json!({}));
-    let loaded = fixture(
-        temp.path(),
-        serde_json::json!({
-            "route": {
-                "rules": [{ "geoip": ["lab"], "outbound": "direct" }]
-            }
-        }),
-    );
-    let active = loaded.config.clone();
-    let data_dir = PathBuf::from(&active.global().data_dir);
-    fs::create_dir_all(&data_dir).unwrap();
-    let dat = geoip_dat("lab", 2000);
-    fs::write(data_dir.join("geoip.dat"), &dat).unwrap();
-    let source_bytes = loaded
-        .sources
-        .iter()
-        .map(|source| source.content.len())
-        .sum::<usize>();
-    assert!(dat.len() > source_bytes);
-    // Exactly the sources fit: the asset is larger than the whole budget and must not count.
-    let exact = SourceLimits {
-        max_bytes: source_bytes,
-        max_sources: 1,
-    };
-    let admitted = admit_with_limits(loaded.clone(), &active, exact).unwrap();
-    let asset = admitted
-        .dependencies
-        .iter()
-        .find(|dependency| dependency.asset)
-        .expect("geoip.dat is a recorded dependency");
-    assert_eq!(asset.bytes, dat.len());
-    assert_eq!(asset.sha256, honk_core::configuration::digest(&dat));
-    // The source budget itself still applies.
-    let short = SourceLimits {
-        max_bytes: source_bytes - 1,
-        max_sources: 1,
-    };
-    assert_eq!(
-        admit_with_limits(loaded, &active, short)
-            .err()
-            .unwrap()
-            .diagnostic
-            .code,
-        "config-byte-limit"
     );
 }
 
@@ -817,57 +731,6 @@ fn revalidation_detects_a_new_higher_priority_dependency() {
 }
 
 #[test]
-fn geodata_overlay_compiles_and_retains_verified_bytes_instead_of_disk() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut loaded = fixture(directory.path(), serde_json::json!({}));
-    loaded.config.routing = Config::from_json_str(
-        r#"{"route":{"rules":[{"geoip":["lab"],"outbound":"block"}],"final":"direct"}}"#,
-    )
-    .unwrap()
-    .routing;
-    let active = loaded.config.clone();
-    let data_dir = Path::new(&active.global().data_dir);
-    fs::create_dir_all(data_dir).unwrap();
-    let path = data_dir.join("geoip.dat");
-    fs::write(&path, b"invalid live disk").unwrap();
-    let requirements = GeoRequirements::for_traffic(&active.routing.rules);
-    let bytes = geoip_dat("lab", 2);
-    let expected = honk_core::routing::GeoAssetSnapshot {
-        kind: "geoip",
-        path: Some(path),
-        sha256: honk_core::configuration::digest(&bytes),
-        size_bytes: bytes.len() as u64,
-        modified_at: None,
-    };
-    let geo =
-        GeoSourceSet::from_assets(&requirements, vec![(expected.clone(), bytes.into())]).unwrap();
-    assert!(admit(loaded.clone(), &active).is_err());
-    let admitted = validate_for_coordinator(
-        loaded.clone(),
-        loaded.sources[0].path.parent(),
-        &active,
-        data_dir,
-        SourceLimits::default(),
-        &mut Vec::new(),
-        &[],
-        Some(&geo),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(admitted.dependencies[0].sha256, expected.sha256);
-    assert_eq!(
-        admitted.dependencies,
-        admitted
-            .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
-            .unwrap()
-    );
-    assert_eq!(
-        admitted.geo_sources.unwrap().snapshots(&requirements),
-        vec![expected]
-    );
-}
-
-#[test]
 fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
     let temp = tempfile::tempdir().unwrap();
     let loaded = fixture(temp.path(), serde_json::json!({}));
@@ -893,7 +756,7 @@ fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
 
 #[test]
 fn a_sized_read_keeps_whatever_the_file_holds_when_its_length_changed() {
-    let bytes = b"geodata bytes";
+    let bytes = b"binary asset bytes";
     assert_eq!(&*read_sized(&bytes[..], bytes.len()).unwrap(), bytes);
     assert_eq!(&*read_sized(&bytes[..], 4).unwrap(), bytes);
     assert_eq!(&*read_sized(&bytes[..], 64).unwrap(), bytes);

@@ -593,7 +593,6 @@ async fn concurrent_response_requery_is_one_logical_flight() {
                     conditions: vec![DnsCond::Ip {
                         not: false,
                         cidrs: vec!["10.0.0.0/8".into()],
-                        geoip: Vec::new(),
                     }],
                     action: DnsResponseAction::Upstream("fallback".into()),
                 }],
@@ -699,7 +698,6 @@ async fn response_requery_failure_is_shared_then_a_new_query_can_retry() {
                     conditions: vec![DnsCond::Ip {
                         not: false,
                         cidrs: vec!["10.0.0.0/8".into()],
-                        geoip: Vec::new(),
                     }],
                     action: DnsResponseAction::Upstream("fallback".into()),
                 }],

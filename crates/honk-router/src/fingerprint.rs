@@ -9,13 +9,13 @@ pub(super) fn policy(
     routes: &[CompiledRoute],
     domain_keys: &[DomainMatcherKey],
     fallback: &RouteAction,
-    geo_fingerprint: [u8; 32],
+    rule_set_fingerprint: [u8; 32],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"honk.routing-policy.v3\0");
     let mut encoder = Encoder { hash: &mut hash };
     encode_action(&mut encoder, fallback);
-    encoder.fixed(&geo_fingerprint);
+    encoder.fixed(&rule_set_fingerprint);
     encoder.list(routes, encode_route);
     encoder.list(domain_keys, encode_domain_key);
     hash.finalize().into()
@@ -277,27 +277,21 @@ mod tests {
 
     #[test]
     fn semantic_encoder_preserves_domain_class_tags_and_registry_order() {
-        let geosite = |selector: &str| {
-            DomainMatcher::new(&[], &[], &[], &[], &[selector.to_owned()], Vec::new())
-                .unwrap()
-                .0
-        };
-        let (ordinary, _) =
-            DomainMatcher::new(&[], &[], &["example.com".into()], &[], &[], Vec::new()).unwrap();
-        let site_a = geosite("example.com");
+        let (suffix_a, _) = DomainMatcher::new(&[], &["example.com".into()], &[], &[]).unwrap();
+        let (keyword_a, _) = DomainMatcher::new(&[], &[], &["example.com".into()], &[]).unwrap();
         assert_ne!(
-            digest(&[], std::slice::from_ref(&ordinary)),
-            digest(&[], std::slice::from_ref(&site_a))
+            digest(&[], std::slice::from_ref(&keyword_a)),
+            digest(&[], std::slice::from_ref(&suffix_a))
         );
 
-        let site_b = geosite("other.com");
+        let (suffix_b, _) = DomainMatcher::new(&[], &["other.com".into()], &[], &[]).unwrap();
         assert_ne!(
-            digest(&[], std::slice::from_ref(&site_a)),
-            digest(&[], &[site_b])
+            digest(&[], std::slice::from_ref(&suffix_a)),
+            digest(&[], &[suffix_b])
         );
         assert_ne!(
-            digest(&[], &[ordinary.clone(), site_a.clone()]),
-            digest(&[], &[site_a, ordinary]),
+            digest(&[], &[keyword_a.clone(), suffix_a.clone()]),
+            digest(&[], &[suffix_a, keyword_a]),
         );
     }
 

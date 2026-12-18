@@ -16,7 +16,6 @@ pub enum DependencyReader {
     Hosts(usize, String),
     Ech(usize, String),
     Subscription(usize),
-    Geo(&'static str),
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,7 +40,6 @@ impl std::fmt::Debug for DependencySnapshot {
 pub struct SourceUpdate {
     pub sources: Vec<SourceSnapshot>,
     pub dependencies: Vec<DependencySnapshot>,
-    pub geo_sources: Option<crate::routing::GeoSourceSet>,
 }
 
 #[derive(Clone)]
@@ -175,7 +173,6 @@ impl AcceptedSources {
                 update: Arc::new(SourceUpdate {
                     sources: update.sources.clone(),
                     dependencies: update.dependencies.clone(),
-                    geo_sources: None,
                 }),
                 ids,
                 hashes,
@@ -248,7 +245,6 @@ mod tests {
             SourceUpdate {
                 sources: loaded.sources,
                 dependencies: Vec::new(),
-                geo_sources: None,
             }
         };
         let original = load(r#"{"route":{"final":"direct"}}"#);

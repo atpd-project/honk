@@ -1779,24 +1779,6 @@ impl Config {
 
     fn validate_references_detailed(&self, source: &SourceRef) -> Result<(), DetailedConfigError> {
         const MAX_USER_GROUPS: usize = 0xFC - 2;
-        if !self.valid_download_detour(&self.experimental.assets.route) {
-            return Err(config_validation_error(
-                source,
-                SettingPath::new("assets").field("route"),
-                "invalid-assets-route",
-                "assets route must be direct, routing or a group",
-            ));
-        }
-        if !self.valid_download_detour(&self.experimental.native_api.geodata_download_detour) {
-            return Err(config_validation_error(
-                source,
-                SettingPath::new("experimental")
-                    .field("native_api")
-                    .field("geodata_download_detour"),
-                "invalid-geodata-detour-target",
-                "geodata download detour must be direct, routing or a group",
-            ));
-        }
         if self.group_count() > MAX_USER_GROUPS {
             return Err(config_validation_error(
                 source,

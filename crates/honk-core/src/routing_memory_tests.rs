@@ -3,41 +3,19 @@ use std::fmt::Write;
 use stats_alloc::{Region, Stats};
 
 use crate::dns::routing::DnsRouter;
-use crate::routing::{ConnectionInfo, GeoRequirements, GeoSourceSet, Router, SharedMatchers};
+use crate::routing::{ConnectionInfo, Router, SharedMatchers};
 use crate::test_support::{GLOBAL, run_exact_in_child};
 
 const CHILD: &str = "HONK_ROUTING_MEMORY_CHILD";
 const NAME: &str = "routing_memory_tests::android_profile_matchers_stay_within_heap_budget";
 
-/// The geosite selectors of the Android profile whose device footprint
-/// motivated this budget, plus inline rules of the same shape and size.
-const GEOSITES: &[&str] = &[
-    "adblockplus",
-    "alibaba",
-    "anthropic",
-    "apple@cn",
-    "category-ads-all",
-    "category-games@cn",
-    "category-httpdns-cn",
-    "cn",
-    "geolocation-!cn",
-    "google",
-    "google-cn",
-    "netflix",
-    "openai",
-    "private",
-    "youtube",
-];
-
 fn profile() -> honk_config::Config {
     let mut rules = Vec::new();
-    for (idx, code) in GEOSITES.iter().enumerate() {
-        rules.push(serde_json::json!({
-            "name": format!("geo_{idx}"),
-            "geosite": [code],
-            "outbound": "proxy"
-        }));
-    }
+    rules.push(serde_json::json!({
+        "name": "rule_set_google",
+        "rule_set": ["inline-google"],
+        "outbound": "proxy"
+    }));
     for (chunk_idx, chunk) in (0..2164).collect::<Vec<_>>().chunks(100).enumerate() {
         let names: Vec<_> = chunk
             .iter()
@@ -68,13 +46,8 @@ fn profile() -> honk_config::Config {
         }));
     }
     rules.push(serde_json::json!({
-        "name": "dip_tg",
-        "geoip": ["telegram"],
-        "outbound": "proxy"
-    }));
-    rules.push(serde_json::json!({
-        "name": "dip_cn",
-        "geoip": ["cn", "private"],
+        "name": "dip_private",
+        "ip_is_private": true,
         "outbound": "direct"
     }));
 
@@ -85,19 +58,24 @@ fn profile() -> honk_config::Config {
                 { "tag": "remote", "type": "udp", "server": "8.8.8.8", "server_port": 53 }
             ],
             "rules": [
-                { "geosite": ["category-ads-all", "adblockplus"], "action": "reject" },
-                { "geosite": ["cn", "apple@cn", "private"], "server": "local" },
-                { "geosite": ["geolocation-!cn"], "server": "remote" }
+                { "rule_set": ["inline-google"], "server": "remote" }
             ],
             "final": "local",
             "response": {
                 "rules": [
-                    { "conditions": [{ "type": "ip", "geoip": ["cn", "private"] }], "action": "accept" }
+                    { "conditions": [{ "type": "ip", "cidrs": ["10.0.0.0/8", "192.168.0.0/16"] }], "action": "accept" }
                 ],
                 "fallback": { "upstream": "remote" }
             }
         },
         "route": {
+            "rule_set": [
+                {
+                    "tag": "inline-google",
+                    "type": "inline",
+                    "rules": [{ "domain_suffix": ["google.com", "youtube.com"] }]
+                }
+            ],
             "rules": rules,
             "final": "proxy"
         }
@@ -142,32 +120,21 @@ fn android_profile_matchers_stay_within_heap_budget() {
     if run_exact_in_child(CHILD, NAME) {
         return;
     }
-    crate::routing_tests::use_repo_geo_assets();
     let config = profile();
     let modes = config.experimental.clash_api.effective_modes();
-    let requirements = GeoRequirements::for_traffic(&config.routing.rules)
-        .union(&DnsRouter::geo_requirements(&config.dns));
 
     let total = Region::new(GLOBAL);
     let region = Region::new(GLOBAL);
-    let sources = GeoSourceSet::load(&requirements);
-    let load = region.change();
-    let region = Region::new(GLOBAL);
     let mut shared = SharedMatchers::default();
-    let router =
-        Router::from_config_sharing(&config.routing, &modes, &sources, &mut shared).unwrap();
+    let router = Router::from_config_sharing(&config.routing, &modes, &mut shared).unwrap();
     let traffic = region.change();
     let region = Region::new(GLOBAL);
-    let dns = DnsRouter::new_sharing(&config.dns, &modes, &sources, &mut shared).unwrap();
+    let dns = DnsRouter::new_sharing(&config.dns, &modes, &mut shared).unwrap();
     let dns_build = region.change();
-    drop((sources, shared));
+    drop(shared);
     let retained = live(&total.change());
 
     let stages = [
-        Stage {
-            name: "geo index load",
-            stats: load,
-        },
         Stage {
             name: "traffic router",
             stats: traffic,

@@ -1,44 +1,16 @@
 use super::*;
 
 impl CapturedConfig {
-    /// Drops the captured asset bytes that [`Self::with_geo`] replaces, so a
-    /// geodata update does not hold the loaded files beside the downloads.
-    pub(crate) fn release_geo(&mut self) {
-        self.geo = GeoSourceSet::load(&GeoRequirements::default());
-    }
-
-    pub(crate) fn with_geo(mut self, geo: GeoSourceSet) -> Result<Self, DetailedConfigError> {
-        let requirements = GeoRequirements::for_traffic(&self.config.routing.rules)
-            .union(&DnsRouter::geo_requirements(&self.config.dns));
-        let source = &self.sources[0].source;
-        self.dependencies.retain(|dependency| !dependency.asset);
-        self.dependencies.extend(
-            geo_dependencies(&geo, &requirements)
-                .map_err(|cause| dependency_error(source, "routing", cause))?,
-        );
-        self.dependencies.sort_unstable();
-        self.geo = geo;
-        self.retain_geo = true;
-        Ok(self)
-    }
-
     pub(crate) fn validate(self) -> Result<ValidatedConfig, DetailedConfigError> {
         let Self {
             config,
             sources,
             dependencies,
-            geo,
-            retain_geo,
             hosts,
             ech_paths,
             dependency_root,
         } = self;
         let source = &sources[0].source;
-        let dns_requirements = DnsRouter::geo_requirements(&config.dns);
-        let requirements =
-            GeoRequirements::for_traffic(&config.routing.rules).union(&dns_requirements);
-        geo.validate(&requirements)
-            .map_err(|cause| dependency_error(source, "routing", cause))?;
         let hosts = hosts
             .parse()
             .map_err(|cause| dependency_error(source, "dns", cause))?;
@@ -46,7 +18,6 @@ impl CapturedConfig {
         let router = Router::from_config_sharing(
             &config.routing,
             &config.experimental.clash_api.effective_modes(),
-            &geo,
             &mut shared,
         )
         .map_err(|_| {
@@ -68,7 +39,6 @@ impl CapturedConfig {
         DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),
-            &geo,
             &mut shared,
         )
         .map_err(|_| {
@@ -79,12 +49,7 @@ impl CapturedConfig {
                 "DNS routing configuration cannot be compiled",
             )
         })?;
-        PolicyId::from_config_with_artifacts(
-            &config.dns,
-            &hosts.fingerprint(),
-            &geo.fingerprint_for(&dns_requirements),
-        )
-        .map_err(|_| {
+        PolicyId::from_config_with_artifacts(&config.dns, &hosts.fingerprint()).map_err(|_| {
             error(
                 source,
                 "dns",
@@ -96,7 +61,6 @@ impl CapturedConfig {
             config,
             sources,
             dependencies,
-            geo_sources: retain_geo.then_some(geo),
             ech_paths,
             dependency_root,
         })
@@ -151,23 +115,17 @@ impl ValidatedConfig {
                 }
             }
         }
-        let requirements = GeoRequirements::for_traffic(&self.config.routing.rules)
-            .union(&DnsRouter::geo_requirements(&self.config.dns));
-        let mut dependencies = if let Some(geo) = &self.geo_sources {
-            geo_dependencies(geo, &requirements)?
-        } else {
-            GeoSourceSet::capture_for_admission(&requirements, data_dir, |kind, path| {
-                capture.path(path, true, DependencyReader::Geo(kind))
-            })?;
-            Vec::new()
-        };
         for (index, path) in self.config.dns.hosts.iter().enumerate() {
             capture.text(path, DependencyReader::Hosts(index, path.clone()))?;
         }
         for (index, path) in self.ech_paths.iter().enumerate() {
             capture.text(path, DependencyReader::Ech(index, path.clone()))?;
         }
-        dependencies.extend(capture.files.into_iter().map(|(snapshot, _)| snapshot));
+        let mut dependencies: Vec<_> = capture
+            .files
+            .into_iter()
+            .map(|(snapshot, _)| snapshot)
+            .collect();
         dependencies.sort_unstable();
         Ok(dependencies)
     }

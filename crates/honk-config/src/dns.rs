@@ -1404,8 +1404,6 @@ pub enum DnsDomainMatcher {
     Keyword(String),
     /// Regex match against the domain.
     Regex(String),
-    /// geosite code — expanded at router build time.
-    Geosite(String),
 }
 
 /// How to match a subscription tag, with group `subtag(...)` semantics.
@@ -1481,9 +1479,6 @@ pub enum DnsCond {
         /// CIDRs to match against.
         #[serde(default)]
         cidrs: Vec<String>,
-        /// GeoIP codes to expand.
-        #[serde(default)]
-        geoip: Vec<String>,
     },
     /// Match against one or more `route.rule_set` tags (OR-ed within).
     RuleSet {
@@ -1528,14 +1523,12 @@ impl Serialize for DnsRequestRule {
                     let mut domain_suffix = Vec::new();
                     let mut domain_keyword = Vec::new();
                     let mut domain_regex = Vec::new();
-                    let mut geosite = Vec::new();
                     for m in matchers {
                         match m {
                             DnsDomainMatcher::Full(v) => domain.push(v.as_str()),
                             DnsDomainMatcher::Suffix(v) => domain_suffix.push(v.as_str()),
                             DnsDomainMatcher::Keyword(v) => domain_keyword.push(v.as_str()),
                             DnsDomainMatcher::Regex(v) => domain_regex.push(v.as_str()),
-                            DnsDomainMatcher::Geosite(v) => geosite.push(v.as_str()),
                         }
                     }
                     if !domain.is_empty() {
@@ -1549,9 +1542,6 @@ impl Serialize for DnsRequestRule {
                     }
                     if !domain_regex.is_empty() {
                         map.serialize_entry("domain_regex", &domain_regex)?;
-                    }
-                    if !geosite.is_empty() {
-                        map.serialize_entry("geosite", &geosite)?;
                     }
                     if *not {
                         map.serialize_entry("invert", not)?;
@@ -1630,7 +1620,6 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                 let mut domain_suffix = Vec::new();
                 let mut domain_keyword = Vec::new();
                 let mut domain_regex = Vec::new();
-                let mut geosite = Vec::new();
                 let mut source_ip_cidr = Vec::new();
                 let mut clash_mode = Vec::new();
                 let mut rule_set = Vec::new();
@@ -1653,7 +1642,6 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                         "domain_regex" => {
                             domain_regex = map.next_value::<StringOrVec>()?.into_vec();
                         }
-                        "geosite" => geosite = map.next_value::<StringOrVec>()?.into_vec(),
                         "source_ip_cidr" => {
                             source_ip_cidr = map.next_value::<StringOrVec>()?.into_vec();
                         }
@@ -1709,9 +1697,6 @@ impl<'de> Deserialize<'de> for DnsRequestRule {
                     }
                     for v in domain_regex {
                         matchers.push(DnsDomainMatcher::Regex(v));
-                    }
-                    for v in geosite {
-                        matchers.push(DnsDomainMatcher::Geosite(v));
                     }
                     if !matchers.is_empty() {
                         out.push(DnsCond::Qname {

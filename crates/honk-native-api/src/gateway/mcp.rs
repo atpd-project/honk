@@ -455,11 +455,6 @@ const TOOLS: &[ToolSpec] = &[
         schema: empty_schema,
     },
     ToolSpec {
-        name: "update_geodata",
-        description: "Trigger a geodata (geosite/geoip) update check in honk.",
-        schema: empty_schema,
-    },
-    ToolSpec {
         name: "update_config_source",
         description: "Validate and atomically replace a config source file (defaults to the primary config.json). Automatically supplies If-Match from the current revision if omitted.",
         schema: || {
@@ -659,7 +654,7 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "get_operation",
-        description: "Poll the status and result of an asynchronous honk operation (probe, provider refresh, geodata update, reload).",
+        description: "Poll the status and result of an asynchronous honk operation (probe, provider refresh, reload).",
         schema: || {
             json!({
                 "type": "object",
@@ -1039,9 +1034,6 @@ async fn dispatch_tool(
                 None,
             )
             .await
-        }
-        "update_geodata" => {
-            call_internal(state, req_id, Method::POST, "/api/v1/geodata/update", None).await
         }
         "update_config_source" => {
             let content = required_str(args, "content")?;

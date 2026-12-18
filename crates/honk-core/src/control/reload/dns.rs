@@ -3,10 +3,7 @@ use crate::dns::forwarder::{HostsSnapshot, HostsSourceSet};
 use crate::dns::policy::PolicyId;
 use crate::dns::routing::DnsRouter;
 
-pub(super) fn load_hosts_and_policy(
-    config: &Config,
-    dns_geo_fingerprint: &[u8; 32],
-) -> Option<(HostsSourceSet, PolicyId)> {
+pub(super) fn load_hosts_and_policy(config: &Config) -> Option<(HostsSourceSet, PolicyId)> {
     let hosts_sources = match HostsSourceSet::load(&config.dns) {
         Ok(sources) => sources,
         Err(error) => {
@@ -17,7 +14,6 @@ pub(super) fn load_hosts_and_policy(
     let policy = match PolicyId::from_config_with_artifacts(
         &config.dns,
         &hosts_sources.fingerprint(),
-        dns_geo_fingerprint,
     ) {
         Ok(policy) => policy,
         Err(error) => {
@@ -32,14 +28,11 @@ pub(super) fn reuse_or_build_dns_router(
     current_config: &Config,
     new_config: &Config,
     current: Arc<DnsRouter>,
-    dns_geo_fingerprint: [u8; 32],
     rule_sets_unchanged: bool,
-    geo_sources: &crate::routing::GeoSourceSet,
     shared: &mut crate::routing::SharedMatchers,
 ) -> Option<Arc<DnsRouter>> {
-    let reuse_dns_router = dns_routing_state_reusable(current_config, new_config)
-        && current.geo_fingerprint() == dns_geo_fingerprint
-        && rule_sets_unchanged;
+    let reuse_dns_router =
+        dns_routing_state_reusable(current_config, new_config) && rule_sets_unchanged;
     if reuse_dns_router {
         Some(current)
     } else {
@@ -50,7 +43,6 @@ pub(super) fn reuse_or_build_dns_router(
         match DnsRouter::new_sharing(
             &new_config.dns,
             &new_config.experimental.clash_api.effective_modes(),
-            geo_sources,
             shared,
         ) {
             Ok(router) => Some(Arc::new(router)),
@@ -236,7 +228,6 @@ mod tests {
         let dns_policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts_snapshot.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )
         .unwrap();
 
@@ -323,12 +314,8 @@ mod tests {
         initial_pool.query("default", &query).await.unwrap();
         assert_eq!(budget.available_sockets(), 0);
         let hosts = HostsSourceSet::load(&config.dns).unwrap().parse().unwrap();
-        let policy = PolicyId::from_config_with_artifacts(
-            &config.dns,
-            &hosts.fingerprint(),
-            &dns_router.geo_fingerprint(),
-        )
-        .unwrap();
+        let policy =
+            PolicyId::from_config_with_artifacts(&config.dns, &hosts.fingerprint()).unwrap();
         let (_forwarder, rebuilt) = control
             .build_dns_forwarder(
                 &config,

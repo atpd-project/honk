@@ -8,7 +8,7 @@
 //!
 //! Subcommands:
 //! `run`, `check`, `format`, `merge`, `version`, `schema`,
-//! `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`.
+//! `rule-set`, `generate`, `api`, `tools`.
 
 mod api;
 mod generate;
@@ -38,8 +38,7 @@ struct GlobalOpts {
 }
 
 const KNOWN_SUBCOMMANDS: &[&str] = &[
-    "run", "check", "format", "merge", "version", "schema", "rule-set", "generate", "geoip",
-    "geosite", "api", "tools",
+    "run", "check", "format", "merge", "version", "schema", "rule-set", "generate", "api", "tools",
 ];
 
 pub fn dispatch_from_env() -> Dispatch {
@@ -135,8 +134,6 @@ fn dispatch_args(args: &[String]) -> Dispatch {
             Dispatch::Handled(Ok(()))
         }
         Some("rule-set") => Dispatch::Handled(rule_set::run_rule_set(&rest)),
-        Some("geoip") => Dispatch::Handled(rule_set::run_geoip(&rest)),
-        Some("geosite") => Dispatch::Handled(rule_set::run_geosite(&rest)),
         Some("generate") => Dispatch::Handled(generate::run(&rest)),
         Some("api") => Dispatch::Handled(api::run_api(&rest)),
         Some("tools") => Dispatch::Handled(api::run_tools(&rest)),

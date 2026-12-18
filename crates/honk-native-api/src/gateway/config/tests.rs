@@ -3,9 +3,6 @@
 mod creation;
 mod database;
 mod dns_rules;
-mod geodata;
-mod geodata_activation;
-mod geodata_settings;
 mod groups;
 mod management;
 mod management_providers;
@@ -101,14 +98,6 @@ impl Fixture {
         setup: impl FnOnce(&Path, &mut HashMap<&'static str, String>),
     ) -> Self {
         Self::build(access, gated, setup, false, false).await
-    }
-
-    /// Also opens the state db, so geodata sources are configurable.
-    async fn new_with_state(
-        access: Access,
-        setup: impl FnOnce(&Path, &mut HashMap<&'static str, String>),
-    ) -> Self {
-        Self::build(access, false, setup, false, true).await
     }
 
     /// Starts from `--store db`: the tree is imported as revision 1.
@@ -224,7 +213,6 @@ impl Fixture {
             let initial = SourceUpdate {
                 sources: loaded.sources,
                 dependencies: Vec::new(),
-                geo_sources: None,
             };
             (loaded.config, initial, store, None)
         };
@@ -233,25 +221,13 @@ impl Fixture {
         let mut subscriptions = SubscriptionSupervisor::prepare(&mut config, None, diagnostics)
             .await
             .unwrap();
-        let requirements = honk_core::routing::GeoRequirements::for_traffic(&config.routing.rules)
-            .union(&DnsRouter::geo_requirements(&config.dns));
-        let geo = honk_core::routing::GeoSourceSet::load_captured(
-            &requirements,
-            Path::new(&config.global().data_dir),
-            |path| std::fs::read(path).map(Arc::from),
-        )
-        .unwrap();
-        let router = Router::from_config_with_geo_sources(&config.routing, &geo).unwrap();
+        let router = Router::from_config(&config.routing).unwrap();
         let forwarder = Arc::new(DnsForwarder::new(
             Arc::new(NoDns),
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(16))),
             Arc::new(
-                DnsRouter::new_with_geo_sources(
-                    &config.dns,
-                    &honk_core::routing::builtin_clash_modes(),
-                    &geo,
-                )
-                .unwrap(),
+                DnsRouter::new_with_modes(&config.dns, &honk_core::routing::builtin_clash_modes())
+                    .unwrap(),
             ),
         ));
         let resolver = DnsResolver::with_forwarder(&config.dns, Arc::clone(&forwarder)).unwrap();
@@ -490,191 +466,6 @@ impl Fixture {
             "HTTP state leaked after owned shutdown"
         );
     }
-}
-
-const GEO: &str = "/api/v1/geodata";
-const UPDATE: &str = "/api/v1/geodata/update";
-
-fn delimited(tag: u8, value: &[u8]) -> Vec<u8> {
-    assert!(value.len() < 128);
-    let mut result = vec![tag << 3 | 2, value.len() as u8];
-    result.extend_from_slice(value);
-    result
-}
-
-fn geosite(domain: &str) -> Vec<u8> {
-    geosite_code(b"test", domain)
-}
-
-fn geosite_code(code: &[u8], domain: &str) -> Vec<u8> {
-    let mut entry = delimited(1, code);
-    let mut rule = vec![8, 3];
-    rule.extend(delimited(2, domain.as_bytes()));
-    entry.extend(delimited(2, &rule));
-    delimited(1, &entry)
-}
-
-fn geoip(first: u8) -> Vec<u8> {
-    let mut entry = delimited(1, b"test");
-    let mut cidr = delimited(1, &[first, 0, 0, 0]);
-    cidr.extend([16, 8]);
-    entry.extend(delimited(2, &cidr));
-    delimited(1, &entry)
-}
-
-struct AssetServer {
-    address: SocketAddr,
-    assets: Arc<parking_lot::Mutex<(Vec<u8>, Vec<u8>)>>,
-    requests: Arc<AtomicUsize>,
-    entered: oneshot::Receiver<()>,
-    release: Option<oneshot::Sender<()>>,
-    tasks: JoinSet<()>,
-}
-
-impl AssetServer {
-    async fn new(site: Vec<u8>, ip: Vec<u8>, gated: bool) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&requests);
-        let assets = Arc::new(parking_lot::Mutex::new((site, ip)));
-        let served = Arc::clone(&assets);
-        let (entered, wait) = oneshot::channel();
-        let (release, resume) = oneshot::channel();
-        let mut tasks = JoinSet::new();
-        tasks.spawn(async move {
-            let mut entered = Some(entered);
-            let mut resume = Some(resume);
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut head = Vec::new();
-                loop {
-                    let byte = stream.read_u8().await.unwrap();
-                    head.push(byte);
-                    assert!(head.len() <= 4096);
-                    if head.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                // No checksum is published beside these assets.
-                if head.split(|byte| *byte == b' ').nth(1).and_then(|target| target.split(|byte| *byte == b'?').next())
-                    .is_some_and(|path| path.ends_with(b".sha256sum")) {
-                    stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-                    stream.shutdown().await.unwrap();
-                    continue;
-                }
-                counted.fetch_add(1, Ordering::SeqCst);
-                if let Some(entered) = entered.take() {
-                    let _ = entered.send(());
-                    if gated {
-                        resume.take().unwrap().await.unwrap();
-                    }
-                }
-                let bytes = {
-                    let assets = served.lock();
-                    if head.starts_with(b"GET /geosite") {
-                        assets.0.clone()
-                    } else {
-                        assets.1.clone()
-                    }
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    bytes.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-                stream.write_all(&bytes).await.unwrap();
-                stream.shutdown().await.unwrap();
-            }
-        });
-        Self {
-            address,
-            assets,
-            requests,
-            entered: wait,
-            release: Some(release),
-            tasks,
-        }
-    }
-
-    fn serve_geosite(&self, site: Vec<u8>) {
-        self.assets.lock().0 = site;
-    }
-
-    async fn close(mut self) {
-        self.tasks.abort_all();
-        while self.tasks.join_next().await.is_some() {}
-    }
-}
-
-fn setup(root: &Path, files: &mut HashMap<&'static str, String>, address: SocketAddr) {
-    setup_rules(root, files);
-    let auth = files.get_mut("auth.json").unwrap();
-    let mut parsed: Value = serde_json::from_str(auth).unwrap();
-    parsed["experimental"]["native_api"]["geosite_download_url"] =
-        json!(format!("http://{address}/geosite/PRIVATE?token=PRIVATE"));
-    parsed["experimental"]["native_api"]["geoip_download_url"] =
-        json!(format!("http://{address}/geoip"));
-    *auth = serde_json::to_string_pretty(&parsed).unwrap();
-}
-
-fn setup_rules(root: &Path, files: &mut HashMap<&'static str, String>) {
-    let directory = root.join("state");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("geosite.dat"), geosite("old.example")).unwrap();
-    std::fs::write(directory.join("geoip.dat"), geoip(198)).unwrap();
-    let main = files.get_mut("main.json").unwrap();
-    let mut parsed: Value = serde_json::from_str(main).unwrap();
-    parsed["route"] = json!({
-        "rules": [
-            {"geosite": ["test"], "outbound": "block"},
-            {"geoip": ["test"], "outbound": "block"}
-        ],
-        "final": "direct"
-    });
-    *main = serde_json::to_string_pretty(&parsed).unwrap();
-}
-
-async fn fixture(address: SocketAddr, gated_reload: bool) -> Fixture {
-    Fixture::new_custom(Access::Admin, gated_reload, |root, files| {
-        setup(root, files, address)
-    })
-    .await
-}
-
-async fn route(fixture: &Fixture, domain: &str, ip: &str) -> String {
-    fixture
-        .state
-        .upgrade()
-        .unwrap()
-        .traffic_router
-        .read()
-        .await
-        .route(&honk_core::routing::ConnectionInfo {
-            domain: Some(domain.into()),
-            dst_ip: ip.parse().unwrap(),
-            dst_port: 443,
-            src_ip: "192.0.2.1".parse().unwrap(),
-            src_port: 12345,
-            protocol: "tcp",
-            process_name: None,
-            mac: None,
-            dscp: None,
-            clash_mode: 0,
-            ..Default::default()
-        })
-        .to_owned()
-}
-
-const SETTINGS: &str = "/api/v1/runtime/settings";
-
-async fn patch_settings(fixture: &Fixture, body: Value) -> Response {
-    fixture
-        .request(Method::PATCH, SETTINGS)
-        .json(&body)
-        .send()
-        .await
-        .unwrap()
 }
 
 const NODES: &str = "/api/v1/nodes";

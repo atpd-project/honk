@@ -10,14 +10,13 @@ use std::collections::HashSet;
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn parsed_predicates_match_independent_cases() {
-    let sources = parsed::sources();
     let mut backend =
         RealEbpfBackend::load_routing_test_fixture(&object(), DaeParam::default()).unwrap();
     // Mirrors the backend's domain bitmap map, which outlives each case.
     let mut present = HashSet::new();
     let mut comparisons = 0;
     for case in parsed::cases() {
-        let router = case.router(&sources);
+        let router = case.router();
         let has_domain = router.domain_predicate_count() != 0;
         for mode in [
             DialMode::Ip,

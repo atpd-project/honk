@@ -344,14 +344,10 @@ async fn prepare_control_plane_inputs(
             .dns
             .effective_client_subnet()
             .map_err(anyhow::Error::new)?;
-        let traffic_geo = routing::GeoRequirements::for_traffic(&config.routing.rules);
-        let dns_geo = dns::routing::DnsRouter::geo_requirements(&config.dns);
-        let geo_sources = routing::GeoSourceSet::load(&traffic_geo.union(&dns_geo));
         let mut shared = routing::SharedMatchers::default();
         let router = routing::Router::from_config_sharing(
             &config.routing,
             &config.experimental.clash_api.effective_modes(),
-            &geo_sources,
             &mut shared,
         )?;
         info!(
@@ -373,10 +369,9 @@ async fn prepare_control_plane_inputs(
         let dns_router = std::sync::Arc::new(dns::routing::DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),
-            &geo_sources,
             &mut shared,
         )?);
-        drop((geo_sources, shared));
+        drop(shared);
         platform::reclaim_heap_pages();
         let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = std::sync::Arc::new(
@@ -408,7 +403,6 @@ async fn prepare_control_plane_inputs(
         let dns_policy = dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts_sources.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )?;
         let hosts_snapshot = hosts_sources.parse()?;
         let dns_forwarder = std::sync::Arc::new(

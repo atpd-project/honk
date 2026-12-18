@@ -123,7 +123,7 @@
         "action": "reject"
       },
       {
-        "geosite": ["gfw"],
+        "rule_set": ["geosite-gfw"],
         "server": "remote"
       }
     ],
@@ -138,13 +138,13 @@
         },
         {
           "conditions": [
-            { "type": "qname", "matchers": [{ "geosite": "private" }] }
+            { "type": "rule_set", "tags": ["geosite-private"] }
           ],
           "action": "accept"
         },
         {
           "conditions": [
-            { "type": "ip", "geoip": ["cn"] }
+            { "type": "rule_set", "tags": ["geoip-cn"] }
           ],
           "action": "accept"
         }
@@ -153,6 +153,14 @@
     }
   },
   "route": {
+    "rule_set": [
+      { "tag": "geosite-gfw", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-gfw.srs" },
+      { "tag": "geosite-private", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-private.srs" },
+      { "tag": "geoip-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-cn.srs" },
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-cn.srs" },
+      { "tag": "geosite-google", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-google.srs" },
+      { "tag": "geoip-telegram", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-telegram.srs" }
+    ],
     "rules": [
       {
         "process_name": ["dnsmasq", "systemd-resolved"],
@@ -244,21 +252,17 @@
         "outbound": "direct"
       },
       {
-        "geoip": ["private"],
+        "ip_is_private": true,
         "outbound": "direct",
         "must": true
       },
       {
-        "geoip": ["cn"],
+        "rule_set": ["geoip-cn"],
         "outbound": "direct",
         "must": true
       },
       {
-        "geosite": ["private"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["apple-cn"],
+        "rule_set": ["geosite-private"],
         "outbound": "direct"
       },
       {
@@ -266,52 +270,12 @@
         "outbound": "direct"
       },
       {
-        "geosite": ["geolocation-cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["category-games@cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["category-ai-cn"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["onedrive"],
-        "outbound": "direct"
-      },
-      {
-        "geosite": ["steam@cn"],
+        "rule_set": ["geosite-cn"],
         "outbound": "direct"
       },
       {
         "domain_keyword": ["m-team"],
         "outbound": "direct"
-      },
-      {
-        "geosite": ["category-ai-!cn"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["netflix"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["category-media", "youtube"],
-        "outbound": "sgp"
-      },
-      {
-        "geosite": ["bahamut"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["pixiv"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["nintendo"],
-        "outbound": "hk"
       },
       {
         "domain_keyword": ["paradox"],
@@ -322,28 +286,12 @@
         "outbound": "hk"
       },
       {
-        "geosite": ["category-games"],
+        "rule_set": ["geosite-google"],
         "outbound": "hk"
       },
       {
-        "geosite": ["google"],
-        "outbound": "hk"
-      },
-      {
-        "geosite": ["category-dev"],
-        "outbound": "hk"
-      },
-      {
-        "geoip": ["jp"],
-        "outbound": "jp"
-      },
-      {
-        "geoip": ["telegram"],
+        "rule_set": ["geoip-telegram"],
         "outbound": "sgp"
-      },
-      {
-        "geosite": ["google"],
-        "outbound": "hk"
       },
       {
         "port": ["22", "80", "443", "8080", "6443", "9090"],

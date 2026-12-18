@@ -85,7 +85,6 @@ pub fn load_operator_config_captured(
         Some(SourceUpdate {
             sources: loaded.sources,
             dependencies: Vec::new(),
-            geo_sources: None,
         }),
     ))
 }

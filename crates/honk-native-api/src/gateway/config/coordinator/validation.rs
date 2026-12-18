@@ -46,7 +46,7 @@ impl Worker {
                             check_json_source(path,content)?;
                         }
                     }
-                    let validated=offline::validate_for_coordinator(loaded,store.dependency_root(),&active,&data_dir,SourceLimits::DEFAULT,&mut diagnostics,&deferred,None,&documents)?;
+                    let validated=offline::validate_for_coordinator(loaded,store.dependency_root(),&active,&data_dir,SourceLimits::DEFAULT,&mut diagnostics,&deferred,&documents)?;
                     // A save of this candidate would be refused; a dry run only warns.
                     diagnostics.extend(restart_diagnostics(&active,&validated.config,&log_files,&startup_downgrades,&validated.sources[0].source,Severity::Warning));
                     Ok(LoadedConfig {config:validated.config,sources:validated.sources})
@@ -115,7 +115,6 @@ impl CandidateCheck {
             SourceLimits::DEFAULT,
             diagnostics,
             &self.deferred,
-            None,
             &[],
         )
         .map_err(|error| config_error(error, diagnostics, &parsed_sources, fallback, ids))?;

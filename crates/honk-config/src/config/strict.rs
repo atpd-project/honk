@@ -40,7 +40,7 @@ const LEGACY_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "assets",
-        "top-level 'assets' is legacy dae format; move it to 'experimental.assets'",
+        "top-level 'assets' is removed; use 'route.rule_set' (.srs) instead",
     ),
     (
         "include",
@@ -101,8 +101,6 @@ const ROUTE: &[&str] = &[
     "default_fallback_delay",
     "default_http_client",
     "default_domain_match_strategy",
-    "geoip",
-    "geosite",
     // honk extension
     "default_must",
 ];

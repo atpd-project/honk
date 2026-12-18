@@ -223,7 +223,6 @@ async fn typed_outcome_tracks_positive_requery_and_caller_rendering() {
         conditions: vec![DnsCond::Ip {
             not: false,
             cidrs: vec!["10.0.0.0/8".to_owned()],
-            geoip: Vec::new(),
         }],
         action: DnsResponseAction::Upstream("second".to_owned()),
     }];
@@ -778,12 +777,8 @@ async fn config_backed_forwarder_populates_typed_policy_identity() {
     let outcome = forwarder.resolve_outcome(&query).await.expect("outcome");
 
     let hosts = crate::forwarder::HostsSourceSet::load(&config).unwrap();
-    let expected = crate::policy::PolicyId::from_config_with_artifacts(
-        &config,
-        &hosts.fingerprint(),
-        &forwarder.routing_snapshot().geo_fingerprint(),
-    )
-    .unwrap();
+    let expected =
+        crate::policy::PolicyId::from_config_with_artifacts(&config, &hosts.fingerprint()).unwrap();
     assert_eq!(
         outcome.policy_id().map(ToString::to_string),
         Some(expected.to_string())

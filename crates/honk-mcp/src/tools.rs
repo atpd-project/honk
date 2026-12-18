@@ -277,12 +277,6 @@ pub const TOOLS: &[ToolSpec] = &[
         mutating: true,
         schema: empty_device_schema,
     },
-    ToolSpec {
-        name: "update_geodata",
-        description: "Trigger a geodata (geosite/geoip) update check in honk.",
-        mutating: true,
-        schema: empty_device_schema,
-    },
 ];
 
 pub fn list_tools_json(read_only: bool) -> Vec<Value> {
@@ -532,7 +526,6 @@ pub async fn dispatch_tool(config: &McpConfig, name: &str, args: &Value) -> Resu
         }
         "close_all_connections" => client.delete_json("/api/v1/connections").await,
         "reload_config" => client.post_json("/api/v1/operations/reload", None).await,
-        "update_geodata" => client.post_json("/api/v1/geodata/update", None).await,
         _ => bail!("unhandled tool '{name}'"),
     }
 }

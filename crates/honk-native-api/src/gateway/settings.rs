@@ -544,10 +544,7 @@ struct FlowPatch {
     retention_seconds: Option<u64>,
 }
 
-pub(super) fn capability(
-    settings: &honk_config::experimental::NativeApiConfig,
-    geodata: bool,
-) -> Value {
+pub(super) fn capability(settings: &honk_config::experimental::NativeApiConfig) -> Value {
     let mut fields = vec!["record_flows", "record_logs", "record_dns_log"];
     if settings.record_logs {
         fields.extend(["log.level", "log.buffered_records"]);
@@ -558,9 +555,6 @@ pub(super) fn capability(
     if settings.record_flows {
         fields.extend(["flows.max_flows", "flows.retention_seconds"]);
     }
-    if geodata {
-        fields.push("geodata");
-    }
     json!({"available":true,"fields":fields})
 }
 
@@ -570,25 +564,7 @@ pub(super) async fn get(
     id: &RequestId,
 ) -> Result<Response, ApiError> {
     parse_query(uri, &[], id)?;
-    let active = state.config.read().await;
-    Ok(Json(with_geodata(
-        state,
-        state.observation.settings.snapshot(),
-        &active,
-    ))
-    .into_response())
-}
-
-/// Adds the geodata sources, URLs as written apart from listener secrets.
-fn with_geodata(state: &NativeState, mut value: Value, active: &Config) -> Value {
-    if let Some(sources) = state.geodata.as_ref() {
-        let secrets = state.observation.configuration.secrets_with(active);
-        value["geodata"] = sources.effective().json(
-            |url| secrets.mask(url).0,
-            |name| super::geodata::group_id(&state.observation.core.catalog, name),
-        );
-    }
-    value
+    Ok(Json(state.observation.settings.snapshot()).into_response())
 }
 
 pub(super) async fn patch(
@@ -599,33 +575,7 @@ pub(super) async fn patch(
     parse_query(request.uri(), &[], id)?;
     super::config::json_type(&request)?;
     let bytes = super::body::buffered(request.into_body()).await;
-    let mut value = super::body::value(&bytes, || invalid(id))?;
-    let geodata = value
-        .as_object_mut()
-        .and_then(|object| object.remove("geodata"))
-        .map(|patch| {
-            if !state.settings.credentialed() {
-                return Err(super::error(
-                    StatusCode::FORBIDDEN,
-                    ErrorCode::PermissionDenied,
-                    "Geodata sources need an authenticated caller",
-                    id,
-                ));
-            }
-            let mut patch = super::geodata::SourcesPatch::parse(patch, || invalid(id))?;
-            let groups = state.observation.core.catalog.snapshot();
-            let current = patch.as_mut().is_none_or(|patch| {
-                patch.resolve_group(|id| {
-                    groups
-                        .groups
-                        .iter()
-                        .find(|(_, group_id)| group_id.as_str() == id)
-                        .map(|(name, _)| name.clone())
-                })
-            });
-            Ok((patch, current))
-        })
-        .transpose()?;
+    let value = super::body::value(&bytes, || invalid(id))?;
     let others = value.as_object().is_some_and(|object| !object.is_empty());
     if value
         .as_object()
@@ -636,40 +586,18 @@ pub(super) async fn patch(
                 .filter_map(Value::as_object)
                 .any(|object| object.values().any(Value::is_null))
         })
-        || (!others && geodata.is_none())
+        || !others
     {
         return Err(invalid(id));
     }
     let gate = Arc::clone(&state.observation.settings.gate)
         .lock_owned()
         .await;
-    let staged: Option<Patch> = if others {
-        let patch: Patch = super::body::decode_value(value, "", || invalid(id))?;
-        state
-            .observation
-            .settings
-            .check(&state.settings, patch, id)?;
-        Some(patch)
-    } else {
-        None
-    };
-    let stored = match geodata {
-        None => None,
-        Some((patch, current)) => {
-            let Some(sources) = state.geodata.clone() else {
-                return Err(unsupported(id));
-            };
-            if !current {
-                return Err(super::error(
-                    StatusCode::CONFLICT,
-                    ErrorCode::StateConflict,
-                    "geodata.download.group_id is not a current group",
-                    id,
-                ));
-            }
-            Some((sources, patch))
-        }
-    };
+    let patch: Patch = super::body::decode_value(value, "", || invalid(id))?;
+    state
+        .observation
+        .settings
+        .check(&state.settings, patch, id)?;
     let owner = Arc::clone(&state.observation);
     let config = state.settings.clone();
     let request_id = id.clone();
@@ -677,39 +605,17 @@ pub(super) async fn patch(
         super::error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::TemporarilyUnavailable,
-            "Geodata settings could not be stored",
+            "Runtime settings could not be updated",
             id,
         )
     };
-    // The commit and the in-memory landing run to completion on a blocking
-    // thread even if this request is dropped, and keep the gate until then.
     let settings = tokio::task::spawn_blocking(move || {
         let _gate = gate;
-        let geodata_stored = stored.is_some();
-        if let Some((sources, patch)) = stored {
-            sources.apply(patch).map_err(|error| match error {
-                super::geodata::SourcesError::ScheduleUnavailable => invalid(&request_id),
-                super::geodata::SourcesError::Storage(_) => unavailable(&request_id),
-            })?;
-        }
-        match staged {
-            Some(patch) => owner
-                .settings
-                .land(&owner, &config, patch, &request_id)
-                .map_err(|error| {
-                    if geodata_stored {
-                        error.with_details(json!({"geodata_stored":true}))
-                    } else {
-                        error
-                    }
-                }),
-            None => Ok(owner.settings.snapshot()),
-        }
+        owner.settings.land(&owner, &config, patch, &request_id)
     })
     .await
     .map_err(|_| unavailable(id))??;
-    let active = state.config.read().await;
-    Ok(Json(with_geodata(state, settings, &active)).into_response())
+    Ok(Json(settings).into_response())
 }
 
 fn invalid(id: &RequestId) -> ApiError {

@@ -2,32 +2,6 @@ mod empty_subgroups {
     use honk_config::{Config, resolve_group_filters};
 
     #[test]
-    fn structured_configs_keep_the_assets_block() {
-        let json = serde_json::json!({
-            "outbounds": [{ "tag": "proxy", "type": "urltest" }],
-            "experimental": {
-                "assets": {
-                    "route": "proxy",
-                    "geodata": { "auto_update": true, "cron": "0 4 * * *", "checksum": false },
-                    "subscription": { "ua": "clash.meta", "interval": 3600, "cache": false }
-                }
-            }
-        })
-        .to_string();
-        let config =
-            Config::from_json_str_with_detailed_diagnostics(&json, &mut Vec::new()).unwrap();
-        assert_eq!(config.experimental.assets.route, "proxy");
-        assert!(config.experimental.assets.geodata.cron.is_some());
-        let restored: Config =
-            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.experimental.assets, config.experimental.assets);
-        assert!(
-            serde_json::from_str::<Config>(r#"{"experimental": {"assets": {"routes": "direct"}}}"#)
-                .is_err()
-        );
-    }
-
-    #[test]
     fn explicit_empty_contributions_survive_roundtrip_and_refresh() {
         let mut node = honk_config::Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
         node.name = "edge".into();
@@ -681,12 +655,6 @@ mod native_api {
             serde_json::json!({"allow_origins":["https://panel.example/"]}),
             serde_json::json!({"allow_origins":["https://panel.example?secret=PRIVATE"]}),
             serde_json::json!({"allow_origins":["https://user:PRIVATE@panel.example"]}),
-            serde_json::json!({"geosite_download_url":"https://user:PRIVATE@example.test/data"}),
-            serde_json::json!({"geoip_download_url":"file:///PRIVATE"}),
-            serde_json::json!({"geoip_download_url":"https://example.test/#PRIVATE"}),
-            serde_json::json!({"geosite_download_url":"https://@example.test/data"}),
-            serde_json::json!({"geosite_download_url":"https://example.test:0/data"}),
-            serde_json::json!({"geoip_download_url":format!("https://example.test/{}", "a".repeat(4076))}),
         ] {
             let config: Config =
                 serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
@@ -712,8 +680,6 @@ mod native_api {
             serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE"}),
-            serde_json::json!({"geosite_download_url":"https://example.test/data?token=PRIVATE","geoip_download_url":"http://[::1]:8080/data"}),
-            serde_json::json!({"geoip_download_url":format!("https://example.test/{}", "a".repeat(4075))}),
         ] {
             let config: Config =
                 serde_json::from_value(serde_json::json!({"experimental":{"native_api":native}}))
@@ -721,54 +687,6 @@ mod native_api {
             config.validate_detailed().unwrap();
             config.validate_assembled().unwrap();
         }
-        for (detour, valid) in [
-            ("", true),
-            ("direct", true),
-            ("routing", true),
-            ("proxy", true),
-            ("missing", false),
-        ] {
-            let config: Config = serde_json::from_value(serde_json::json!({
-                "outbounds": [{"tag": "proxy", "type": "selector"}],
-                "experimental": {"native_api": {"geodata_download_detour": detour}},
-            }))
-            .unwrap();
-            for result in [config.validate_detailed(), config.validate_assembled()] {
-                match result {
-                    Ok(()) => assert!(valid, "{detour}"),
-                    Err(error) => {
-                        assert!(!valid, "{detour}: {error:?}");
-                        assert_eq!(
-                            error.diagnostic.setting.to_string(),
-                            "experimental.native_api.geodata_download_detour"
-                        );
-                    }
-                }
-            }
-        }
-        let config = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"native_api":{"geosite_download_url":"https://example.test/site?token=PRIVATE","geoip_download_url":"http://[::1]:8080/ip"}}}"#,
-            &mut Vec::new(),
-        )
-        .unwrap();
-        config.validate_detailed().unwrap();
-        assert_eq!(
-            config.experimental.native_api.geosite_download_url,
-            "https://example.test/site?token=PRIVATE"
-        );
-        assert_eq!(
-            config.experimental.native_api.geoip_download_url,
-            "http://[::1]:8080/ip"
-        );
-        let config = Config::from_json_str_with_detailed_diagnostics(
-            r#"{"experimental":{"native_api":{"geodata_download_detour":"routing"}}}"#,
-            &mut Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            config.experimental.native_api.geodata_download_detour,
-            "routing"
-        );
     }
 }
 

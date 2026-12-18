@@ -318,7 +318,6 @@ fn malformed_cidr_is_rejected() {
         .push(DnsCond::Ip {
             not: false,
             cidrs: vec!["invalid".into()],
-            geoip: vec![],
         });
 
     // When

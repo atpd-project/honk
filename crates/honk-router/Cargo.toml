@@ -10,7 +10,6 @@ name = "honk_router"
 path = "src/lib.rs"
 
 [dependencies]
-aho-corasick.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
 honk-config.workspace = true

@@ -32,7 +32,6 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
         assert_eq!(capabilities["resources"]["groups"]["config_patch"], false);
         for resource in [
             "providers",
-            "geodata",
             "rules",
             "routing_trace",
             "flows",
@@ -43,7 +42,6 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
         for path in [
             "/api/v1/providers",
             "/api/v1/providers/inline",
-            "/api/v1/geodata",
             "/api/v1/connections",
             "/api/v1/rules",
             "/api/v1/flows",
@@ -709,7 +707,6 @@ fn every_secret_bearing_accepted_source_warns_even_when_writes_are_disabled() {
     let update = SourceUpdate {
         sources: loaded.sources,
         dependencies: vec![],
-        geo_sources: None,
     };
     service
         .sources

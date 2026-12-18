@@ -250,7 +250,6 @@ fn update(sources: Vec<SourceSnapshot>) -> SourceUpdate {
     SourceUpdate {
         sources,
         dependencies: Vec::new(),
-        geo_sources: None,
     }
 }
 

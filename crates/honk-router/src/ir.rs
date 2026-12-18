@@ -4,10 +4,7 @@ use std::sync::Arc;
 
 use ipnet::IpNet;
 
-use super::{
-    BinaryLpmTrie,
-    domain::{GeositeDomain, GeositeMatcher},
-};
+use super::BinaryLpmTrie;
 
 /// One canonical condition in a compiled routing rule.
 #[derive(Debug, Clone)]
@@ -84,9 +81,6 @@ pub struct SharedMatchers {
     hasher: std::hash::RandomState,
     /// Buckets by list hash: the interned lists stay in their matchers.
     ip: std::collections::HashMap<u64, Vec<Arc<IpMatcher>>>,
-    /// Keyed by selector name, which pins content only within one build's
-    /// assets, so these are never offered across builds.
-    geosite: std::collections::HashMap<String, Arc<GeositeMatcher>>,
     /// Decoded `sing-box` `.srs` / inline / source rule-sets keyed by tag,
     /// shared across traffic and DNS routers built in the same compilation.
     rule_sets: std::collections::HashMap<String, Arc<crate::srs::SrsRuleSet>>,
@@ -104,23 +98,6 @@ impl SharedMatchers {
         let matcher = Arc::new(IpMatcher::new(nets));
         known.push(Arc::clone(&matcher));
         matcher
-    }
-
-    /// One matcher per selector (a category plus its attribute filter).
-    pub fn geosite<'a: 'b, 'b>(
-        &mut self,
-        code: &str,
-        expand: impl FnOnce() -> Vec<&'b GeositeDomain<'a>>,
-    ) -> Arc<GeositeMatcher> {
-        let matcher = self
-            .geosite
-            .entry(super::geo::normalize_geosite_selector(code));
-        Arc::clone(matcher.or_insert_with(|| Arc::new(GeositeMatcher::build(expand()))))
-    }
-
-    pub fn has_geosite(&self, code: &str) -> bool {
-        self.geosite
-            .contains_key(&super::geo::normalize_geosite_selector(code))
     }
 
     /// DNS answer matching needs only the trie; the nets stay in this build-local registry.

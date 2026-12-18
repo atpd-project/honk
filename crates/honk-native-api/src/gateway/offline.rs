@@ -20,18 +20,16 @@ use honk_core::control::ControlPlane;
 use honk_core::dns::forwarder::HostsSourceSet;
 use honk_core::dns::policy::PolicyId;
 use honk_core::dns::routing::DnsRouter;
-use honk_core::routing::{GeoRequirements, GeoSourceSet, Router};
+use honk_core::routing::Router;
 use honk_core::subscription::{StoredBodies, parse_subscription_content_with_diagnostics};
 
-/// Upper bound for one standard asset read during offline validation. A
-/// `geoip.dat` is tens of megabytes; this only guards against a runaway file.
+/// Upper bound for one standard binary asset read during offline validation.
 pub(crate) const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
 
 pub(crate) struct ValidatedConfig {
     pub(crate) config: Config,
     pub(crate) sources: Vec<SourceSnapshot>,
     pub(crate) dependencies: Vec<DependencySnapshot>,
-    pub(crate) geo_sources: Option<GeoSourceSet>,
     ech_paths: Vec<String>,
     dependency_root: Option<PathBuf>,
 }
@@ -40,8 +38,6 @@ pub(crate) struct CapturedConfig {
     config: Config,
     pub(crate) sources: Vec<SourceSnapshot>,
     pub(crate) dependencies: Vec<DependencySnapshot>,
-    geo: GeoSourceSet,
-    retain_geo: bool,
     hosts: HostsSourceSet,
     ech_paths: Vec<String>,
     dependency_root: Option<PathBuf>,
@@ -56,7 +52,6 @@ pub(crate) fn capture_for_coordinator(
     limits: SourceLimits,
     diagnostics: &mut Vec<DetailedDiagnostic>,
     deferred: &[honk_config::subscription::Subscription],
-    geo: Option<&GeoSourceSet>,
 ) -> Result<CapturedConfig, DetailedConfigError> {
     let result = capture_inner(
         loaded,
@@ -65,7 +60,6 @@ pub(crate) fn capture_for_coordinator(
         data_dir,
         limits,
         diagnostics,
-        geo,
         deferred,
         &[],
     );
@@ -81,7 +75,6 @@ pub(crate) fn validate_for_coordinator(
     limits: SourceLimits,
     diagnostics: &mut Vec<DetailedDiagnostic>,
     deferred: &[honk_config::subscription::Subscription],
-    geo: Option<&GeoSourceSet>,
     submitted: &[(PathBuf, Arc<str>)],
 ) -> Result<ValidatedConfig, DetailedConfigError> {
     let result = capture_inner(
@@ -91,7 +84,6 @@ pub(crate) fn validate_for_coordinator(
         data_dir,
         limits,
         diagnostics,
-        geo,
         deferred,
         submitted,
     )
@@ -119,7 +111,6 @@ pub(crate) fn validate_with_data_dir(
         data_dir,
         limits,
         diagnostics,
-        None,
         &[],
         &[],
     )
@@ -135,7 +126,6 @@ fn capture_inner(
     data_dir: &Path,
     limits: SourceLimits,
     diagnostics: &mut Vec<DetailedDiagnostic>,
-    geo_override: Option<&GeoSourceSet>,
     deferred: &[honk_config::subscription::Subscription],
     submitted: &[(PathBuf, Arc<str>)],
 ) -> Result<CapturedConfig, DetailedConfigError> {
@@ -262,22 +252,6 @@ fn capture_inner(
             error
         })?;
 
-    let dns_requirements = DnsRouter::geo_requirements(&config.dns);
-    let requirements = GeoRequirements::for_traffic(&config.routing.rules).union(&dns_requirements);
-    let data_dir = capture.data_dir.clone();
-    let geo = match geo_override {
-        Some(geo) => geo.clone(),
-        None => GeoSourceSet::capture_for_admission(&requirements, &data_dir, |kind, path| {
-            capture.path(path, true, DependencyReader::Geo(kind))
-        })
-        .map_err(|cause| dependency_error(source, "routing", cause))?,
-    };
-    let mut dependencies = if geo_override.is_some() {
-        geo_dependencies(&geo, &requirements)
-            .map_err(|cause| dependency_error(source, "routing", cause))?
-    } else {
-        Vec::new()
-    };
     let mut host_index = 0;
     let hosts = HostsSourceSet::load_captured(&config.dns, |path| {
         let reader = DependencyReader::Hosts(host_index, path.to_owned());
@@ -310,13 +284,15 @@ fn capture_inner(
             })?;
         }
     }
-    dependencies.extend(capture.files.into_iter().map(|(snapshot, _)| snapshot));
+    let mut dependencies: Vec<_> = capture
+        .files
+        .into_iter()
+        .map(|(snapshot, _)| snapshot)
+        .collect();
     dependencies.sort_unstable();
     Ok(CapturedConfig {
         config,
         sources,
-        geo,
-        retain_geo: geo_override.is_some(),
         hosts,
         ech_paths,
         dependencies,
@@ -347,45 +323,6 @@ fn read_sized(mut reader: impl io::Read, expected: usize) -> io::Result<Arc<[u8]
     let mut bytes = slots[..filled].to_vec();
     bytes.append(&mut rest);
     Ok(bytes.into())
-}
-
-fn geo_dependencies(
-    geo: &GeoSourceSet,
-    requirements: &GeoRequirements,
-) -> io::Result<Vec<DependencySnapshot>> {
-    let mut dependencies: Vec<DependencySnapshot> = Vec::new();
-    for snapshot in geo.snapshots(requirements) {
-        let path = canonical_asset(&snapshot.path.ok_or(io::ErrorKind::InvalidData)?)?;
-        let reader = DependencyReader::Geo(snapshot.kind);
-        if let Some(dependency) = dependencies.iter_mut().find(|dependency| {
-            dependency.path == path
-                && dependency.sha256 == snapshot.sha256
-                && dependency.bytes == snapshot.size_bytes as usize
-        }) {
-            dependency.readers.push(reader);
-        } else {
-            dependencies.push(DependencySnapshot {
-                path,
-                sha256: snapshot.sha256,
-                bytes: snapshot.size_bytes as usize,
-                asset: true,
-                readers: vec![reader],
-            });
-        }
-    }
-    Ok(dependencies)
-}
-
-/// An update may validate a file it has yet to create in the data directory;
-/// that path resolves through its directory.
-fn canonical_asset(path: &Path) -> io::Result<PathBuf> {
-    match fs::canonicalize(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let name = path.file_name().ok_or(io::ErrorKind::InvalidData)?;
-            Ok(fs::canonicalize(path.parent().ok_or(io::ErrorKind::InvalidData)?)?.join(name))
-        }
-        result => result,
-    }
 }
 
 /// The subscription a `subscriptions[n]` validation error names.

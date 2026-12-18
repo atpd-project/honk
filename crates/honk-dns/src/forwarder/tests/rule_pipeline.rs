@@ -239,7 +239,6 @@ async fn test_response_requery_switches_upstream() {
                     conditions: vec![DnsCond::Ip {
                         not: false,
                         cidrs: vec!["10.0.0.0/8".into()],
-                        geoip: vec![],
                     }],
                     action: DnsResponseAction::Upstream("googledns".into()),
                 }],

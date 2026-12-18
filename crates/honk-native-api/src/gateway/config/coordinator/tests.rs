@@ -90,7 +90,6 @@ fn source_and_management_admission_agree_when_the_receiver_is_closed() {
     let update = SourceUpdate {
         sources: loaded.sources,
         dependencies: vec![],
-        geo_sources: None,
     };
     service
         .sources
@@ -115,7 +114,6 @@ fn candidate_secret_refusals_precede_listener_settings_changes() {
     let update = SourceUpdate {
         sources: loaded.sources.clone(),
         dependencies: vec![],
-        geo_sources: None,
     };
     owner
         .configuration

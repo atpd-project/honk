@@ -286,12 +286,8 @@ impl DnsForwarder {
         #[cfg(not(feature = "native-api"))]
         let this = self;
         let sources = hosts::HostsSourceSet::load(config)?;
-        let policy_id = PolicyId::from_config_with_artifacts(
-            config,
-            &sources.fingerprint(),
-            &this.routing.geo_fingerprint(),
-        )
-        .context("failed to derive effective DNS policy identity")?;
+        let policy_id = PolicyId::from_config_with_artifacts(config, &sources.fingerprint())
+            .context("failed to derive effective DNS policy identity")?;
         let snapshot = sources.parse().map_err(anyhow::Error::new)?;
         Ok(this.with_policy_id(policy_id).with_hosts_snapshot(snapshot))
     }

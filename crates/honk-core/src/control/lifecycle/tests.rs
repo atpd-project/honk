@@ -98,24 +98,10 @@ impl Fixture {
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config, peer.local_addr()?);
-        let traffic_geo = crate::routing::GeoRequirements::for_traffic(&config.routing.rules);
-        let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&config.dns);
-        let sources = crate::routing::GeoSourceSet::load_captured(
-            &traffic_geo.union(&dns_geo),
-            std::path::Path::new(&config.global().data_dir),
-            // Pin test inputs, not a developer's ambient DAE_LOCATION_ASSET directory.
-            |path| {
-                std::fs::read(
-                    std::path::Path::new(&config.global().data_dir).join(path.file_name().unwrap()),
-                )
-                .map(Arc::from)
-            },
-        )?;
-        let router = Router::from_config_with_geo_sources(&config.routing, &sources)?;
-        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_geo_sources(
+        let router = Router::from_config(&config.routing)?;
+        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_modes(
             &config.dns,
             &crate::routing::builtin_clash_modes(),
-            &sources,
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
@@ -135,7 +121,6 @@ impl Fixture {
         let policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )?;
         let forwarder = Arc::new(
             crate::dns::forwarder::DnsForwarder::new(

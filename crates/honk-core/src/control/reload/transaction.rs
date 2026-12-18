@@ -321,31 +321,14 @@ impl ControlPlane {
             .map(|native| native.catalog.prepare(&new_config));
         let current_dns_forwarder = self.dns_controller.forwarder();
         let current_dns_router = current_dns_forwarder.routing_snapshot();
-        #[cfg(feature = "native-api")]
-        let supplied_geo_sources = sources.and_then(|sources| sources.geo_sources.as_ref());
         if config_unchanged
             && udp_recovery_unchanged
             && group_slots_reusable
             && !uncommitted_composition
             && self.is_datapath_healthy()
         {
-            let traffic_geo = current_router.geo_requirements();
-            let dns_geo = current_dns_router.geo_requirements_snapshot();
-            #[cfg(feature = "native-api")]
-            let probed_geo_sources;
-            #[cfg(feature = "native-api")]
-            let geo_probe = match supplied_geo_sources {
-                Some(sources) => sources,
-                None => {
-                    probed_geo_sources =
-                        crate::routing::GeoSourceSet::probe_union(traffic_geo, dns_geo);
-                    &probed_geo_sources
-                }
-            };
-            #[cfg(not(feature = "native-api"))]
-            let geo_probe = crate::routing::GeoSourceSet::probe_union(traffic_geo, dns_geo);
-            let traffic_geo_fingerprint = geo_probe.fingerprint_for(traffic_geo);
-            let dns_geo_fingerprint = geo_probe.fingerprint_for(dns_geo);
+            let rule_set_fingerprint =
+                honk_router::rule_set_files_fingerprint(&new_config.routing.rule_set);
             let hosts_fingerprint =
                 match crate::dns::forwarder::HostsSourceSet::probe_fingerprint(&new_config.dns) {
                     Ok(fingerprint) => fingerprint,
@@ -357,11 +340,10 @@ impl ControlPlane {
                 };
             let mut config = self.config.write().await;
             if Arc::ptr_eq(&config, &current_config)
-                && current_router.geo_fingerprint() == traffic_geo_fingerprint
-                && current_dns_router.geo_fingerprint() == dns_geo_fingerprint
-                && current_dns_forwarder.policy_id().is_some_and(|policy| {
-                    policy.matches_artifacts(&hosts_fingerprint, &dns_geo_fingerprint)
-                })
+                && current_router.rule_set_fingerprint() == rule_set_fingerprint
+                && current_dns_forwarder
+                    .policy_id()
+                    .is_some_and(|policy| policy.matches_artifacts(&hosts_fingerprint))
                 && !self.active_routing_plan.read().rebind_requires_commit()
             {
                 #[cfg(feature = "native-api")]
@@ -489,27 +471,8 @@ impl ControlPlane {
         let rule_sets_unchanged =
             current_router.rule_set_fingerprint() == candidate_rule_set_fingerprint;
 
-        let traffic_geo = crate::routing::GeoRequirements::for_traffic(&new_config.routing.rules);
-        let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&new_config.dns);
-        #[cfg(feature = "native-api")]
-        let loaded_geo_sources;
-        #[cfg(feature = "native-api")]
-        let geo_sources = match supplied_geo_sources {
-            Some(sources) => sources,
-            None => {
-                loaded_geo_sources =
-                    crate::routing::GeoSourceSet::load(&traffic_geo.union(&dns_geo));
-                &loaded_geo_sources
-            }
-        };
-        #[cfg(not(feature = "native-api"))]
-        let geo_requirements = traffic_geo.union(&dns_geo);
-        #[cfg(not(feature = "native-api"))]
-        let geo_sources = &crate::routing::GeoSourceSet::load(&geo_requirements);
-        let traffic_geo_fingerprint = geo_sources.fingerprint_for(&traffic_geo);
-        let dns_geo_fingerprint = geo_sources.fingerprint_for(&dns_geo);
         let Some((hosts_sources, candidate_dns_policy)) =
-            super::dns::load_hosts_and_policy(&new_config, &dns_geo_fingerprint)
+            super::dns::load_hosts_and_policy(&new_config)
         else {
             self.stop_reload_rejection_if_healthy(drain);
             return Ok(ReloadOutcome::Rejected);
@@ -517,7 +480,6 @@ impl ControlPlane {
         let old_has_direct_marks = current_router.has_direct_marks();
         let reuse_routing_state = group_slots_reusable
             && routing_state_reusable(&current_config, &new_config)
-            && current_router.geo_fingerprint() == traffic_geo_fingerprint
             && rule_sets_unchanged;
         // Build the candidate completely before mutating live state. Network lists
         // the live traffic router already holds keep its matchers, even when only
@@ -530,7 +492,6 @@ impl ControlPlane {
             match Router::from_config_sharing(
                 &new_config.routing,
                 &new_config.experimental.clash_api.effective_modes(),
-                geo_sources,
                 &mut shared,
             ) {
                 Ok(router) => router,
@@ -576,9 +537,7 @@ impl ControlPlane {
             &current_config,
             &new_config,
             current_dns_router,
-            dns_geo_fingerprint,
             rule_sets_unchanged,
-            geo_sources,
             &mut shared,
         ) else {
             self.stop_reload_rejection_if_healthy(drain);

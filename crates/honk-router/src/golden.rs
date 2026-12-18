@@ -1,6 +1,6 @@
 pub mod parsed;
 
-use super::{ConnectionInfo, Router, geo::GeoSourceSet};
+use super::{ConnectionInfo, Router};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_ebpf_common::RoutingDecision;
 use serde_json::{Value, json};
@@ -185,31 +185,6 @@ pub fn fixtures() -> (Router, Vec<GoldenCase>) {
             ],
         ),
         (
-            "geo_ip",
-            json!(["lab"]),
-            vec![
-                (sample(|c| c.dst_ip = "198.51.100.9".parse().unwrap()), true),
-                (
-                    sample(|c| {
-                        c.dst_ip = "2001:db8::9".parse().unwrap();
-                        c.src_ip = "2001:db8::2".parse().unwrap();
-                    }),
-                    true,
-                ),
-                (connection(), false),
-            ],
-        ),
-        (
-            "geosite",
-            json!(["lab"]),
-            vec![
-                (sample(|c| c.domain = Some("GEO.TEST".into())), true),
-                (sample(|c| c.domain = Some("a.geo.test".into())), true),
-                (sample(|c| c.domain = Some("notgeo.test".into())), false),
-                (connection(), false),
-            ],
-        ),
-        (
             "ip_version",
             json!(["6"]),
             vec![
@@ -345,19 +320,12 @@ pub fn fixtures() -> (Router, Vec<GoldenCase>) {
             ],
         },
         CompoundCase {
-            name: "ordinary-geosite-alternatives",
-            condition: json!({"source_port":["60001"], "domain":["other.test"], "domain_suffix":["imgur.test"], "geosite":["lab"]}),
+            name: "ordinary-domain-alternatives",
+            condition: json!({"source_port":["60001"], "domain":["other.test"], "domain_suffix":["imgur.test"]}),
             must: false,
             #[cfg(feature = "ebpf")]
             generic_port_punt: false,
             samples: vec![
-                (
-                    sample(|c| {
-                        c.src_port = 60001;
-                        c.domain = Some("a.geo.test".into());
-                    }),
-                    true,
-                ),
                 (
                     sample(|c| {
                         c.src_port = 60001;
@@ -518,20 +486,10 @@ pub fn fixtures() -> (Router, Vec<GoldenCase>) {
         generic_port_punt: false,
     });
 
-    // Protobuf fixtures: geosite lab = geo.test suffix; geoip lab = v4 /24 + v6 /32.
-    let sources = GeoSourceSet::from_bytes(
-        vec![
-            10, 19, 10, 3, 108, 97, 98, 18, 12, 8, 2, 18, 8, 103, 101, 111, 46, 116, 101, 115, 116,
-        ],
-        vec![
-            10, 37, 10, 3, 108, 97, 98, 18, 8, 10, 4, 198, 51, 100, 0, 16, 24, 18, 20, 10, 16, 32,
-            1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 32,
-        ],
-    );
     let mut routing = honk_config::routing::RoutingConfig::default();
     routing.rules = rules;
     (
-        Router::from_config_with_modes(&routing, &modes(), &sources).unwrap(),
+        Router::from_config_with_modes(&routing, &modes()).unwrap(),
         cases,
     )
 }

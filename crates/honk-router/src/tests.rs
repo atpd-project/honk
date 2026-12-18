@@ -1,4 +1,4 @@
-use super::domain::{GeositeDomain, glob_to_regex, lowercase};
+use super::domain::glob_to_regex;
 use super::*;
 use honk_config::routing::{RoutingCondition, RoutingOutbound};
 
@@ -336,57 +336,6 @@ fn test_priority_ordering() {
 
     // Should match the higher-priority rule (priority 0)
     assert_eq!(router.route(&conn), "proxy2");
-}
-
-/// Both geosite route tests need `geosite.dat`. This override lived inside
-/// `test_geosite_route`, so on a checkout where the asset is reachable only
-/// through it, `test_geosite_cn_route` passed or failed by whichever ran
-/// first in the process.
-#[allow(clippy::let_unit_value)]
-pub(super) fn use_repo_geo_assets() {
-    // FIXME: Audit that the environment access only happens in single-threaded code.
-    let _ = unsafe {
-        std::env::set_var(
-            "DAE_LOCATION_ASSET",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
-        )
-    };
-}
-
-#[test]
-fn test_geosite_cn_route() {
-    use_repo_geo_assets();
-
-    let rules = vec![RoutingRule {
-        name: "geosite-cn-direct".into(),
-        condition: RoutingCondition {
-            geosite: vec!["cn".into()],
-            ..Default::default()
-        },
-        outbound: RoutingOutbound::Simple("direct".into()),
-        priority: 0,
-        must: false,
-        mark: 0,
-    }];
-
-    let router = Router::new(&rules, "proxy").unwrap();
-
-    for domain in ["www.jd.com", "baidu.com", "www.qq.com", "www.163.com"] {
-        let conn = ConnectionInfo {
-            domain: Some(domain.into()),
-            dst_ip: "1.2.3.4".parse().unwrap(),
-            dst_port: 443,
-            src_ip: "10.88.0.2".parse().unwrap(),
-            src_port: 12345,
-            protocol: "tcp",
-            process_name: None,
-            mac: None,
-            dscp: None,
-            clash_mode: 0,
-            ..Default::default()
-        };
-        assert_eq!(router.route(&conn), "direct", "failed for {}", domain);
-    }
 }
 
 #[test]
@@ -783,20 +732,16 @@ fn test_dscp_route() {
 }
 
 #[test]
-fn test_geoip_private_route() {
-    let rules = vec![RoutingRule {
-        name: "private-direct".into(),
-        condition: RoutingCondition {
-            geo_ip: vec!["private".into()],
-            ..Default::default()
-        },
-        outbound: RoutingOutbound::Simple("direct".into()),
-        priority: 0,
-        must: false,
-        mark: 0,
-    }];
+fn test_ip_is_private_route() {
+    let routing: honk_config::routing::RoutingConfig = serde_json::from_value(serde_json::json!({
+        "rules": [
+            { "ip_is_private": true, "outbound": "direct" }
+        ],
+        "final": "proxy"
+    }))
+    .unwrap();
 
-    let router = Router::new(&rules, "proxy").unwrap();
+    let router = Router::from_config(&routing).unwrap();
     let mut conn = make_conn(None, None);
     conn.dst_ip = "192.168.1.1".parse().unwrap();
     assert_eq!(router.route(&conn), "direct");
@@ -805,32 +750,6 @@ fn test_geoip_private_route() {
     assert_eq!(router.route(&conn), "direct");
 
     conn.dst_ip = "8.8.8.8".parse().unwrap();
-    assert_eq!(router.route(&conn), "proxy");
-}
-
-#[test]
-fn test_geosite_route() {
-    use_repo_geo_assets();
-
-    let rules = vec![RoutingRule {
-        name: "geosite-cn".into(),
-        condition: RoutingCondition {
-            geosite: vec!["cn".into()],
-            ..Default::default()
-        },
-        outbound: RoutingOutbound::Simple("direct".into()),
-        priority: 0,
-        must: false,
-        mark: 0,
-    }];
-
-    let router = Router::new(&rules, "proxy").unwrap();
-    let mut conn = make_conn(None, None);
-    // baidu.com is in geosite:cn
-    conn.domain = Some("www.baidu.com".into());
-    assert_eq!(router.route(&conn), "direct");
-
-    conn.domain = Some("www.google.com".into());
     assert_eq!(router.route(&conn), "proxy");
 }
 
@@ -1042,101 +961,13 @@ fn test_combined_conditions_and_semantics() {
 }
 
 #[test]
-fn test_geosite_matcher_semantics() {
-    let domains = vec![
-        GeositeDomain::Full("Example.COM".into()),
-        GeositeDomain::Domain("google.com".into()),
-        GeositeDomain::Keyword("Tube".into()),
-        GeositeDomain::Regex(r"^ads\.".into()),
-    ];
-    let m = GeositeMatcher::build(&domains);
-
-    // Full: case-insensitive exact only
-    assert!(m.matches("example.com"));
-    assert!(m.matches("EXAMPLE.com"));
-    assert!(!m.matches("www.example.com"));
-
-    // Domain: itself + dot-boundary sub-domains, case-insensitive
-    assert!(m.matches("google.com"));
-    assert!(m.matches("WWW.Google.COM"));
-    assert!(m.matches("a.b.google.com"));
-    assert!(!m.matches("notgoogle.com"));
-    assert!(!m.matches("google.com.evil.org"));
-
-    // Keyword: case-sensitive substring (historical semantics)
-    assert!(m.matches("www.YouTube.com"));
-    assert!(!m.matches("www.youtube.com"));
-
-    // Regex: matched against the original domain
-    assert!(m.matches("ads.example.com"));
-    assert!(!m.matches("www.ads.example.com"));
-
-    // Empty matcher never matches
-    assert!(!GeositeMatcher::default().matches("example.com"));
-}
-
-fn geosite_payload(entries: &[(&str, &str)]) -> Vec<u8> {
-    let mut dat = Vec::new();
-    for (code, domain) in entries {
-        let mut dom = Vec::new();
-        dom.extend_from_slice(&[8, 3, 18, domain.len() as u8]);
-        dom.extend_from_slice(domain.as_bytes());
-        let mut entry = Vec::new();
-        entry.extend_from_slice(&[10, code.len() as u8]);
-        entry.extend_from_slice(code.as_bytes());
-        entry.extend_from_slice(&[18, dom.len() as u8]);
-        entry.extend_from_slice(&dom);
-        dat.extend_from_slice(&[10, entry.len() as u8]);
-        dat.extend_from_slice(&entry);
-    }
-    dat
-}
-
-#[test]
-fn geosite_matchers_intern_on_selectors() {
-    let sources = GeoSourceSet::from_bytes(
-        geosite_payload(&[("alpha", "same.test"), ("beta", "same.test")]),
-        Vec::new(),
-    );
-    let rule = |name: &str, code: &str| RoutingRule {
-        name: name.into(),
-        condition: RoutingCondition {
-            geosite: vec![code.into()],
-            ..Default::default()
-        },
-        outbound: RoutingOutbound::Simple("direct".into()),
-        priority: 0,
-        must: false,
-        mark: 0,
-    };
-    let mut routing = honk_config::routing::RoutingConfig::default();
-    routing.rules = vec![
-        rule("first", "alpha"),
-        rule("second", " ALPHA "),
-        rule("third", "beta"),
-    ];
-    let router =
-        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources).unwrap();
-    let domain_id =
-        |route_index: usize| match &router.compiled_routes()[route_index].conditions[0].predicate {
-            CompiledPredicate::Domain(id) => *id,
-            other => panic!("expected domain predicate, got {other:?}"),
-        };
-    assert_eq!(domain_id(0), domain_id(1));
-    // Predicates key by normalized selector, so distinct selectors with identical
-    // expansions do not share a domain id.
-    assert_ne!(domain_id(0), domain_id(2));
-    assert_eq!(router.domain_predicate_count(), 2);
-}
-
-#[test]
 fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() {
     let domains = vec![
         "exact.example.com".to_owned(),
         "*.glob.example".to_owned(),
         "host?.local".to_owned(),
     ];
-    let (key, matcher) = DomainMatcher::new(&domains, &[], &[], &[], &[], Vec::new()).unwrap();
+    let (key, matcher) = DomainMatcher::new(&domains, &[], &[], &[]).unwrap();
     assert!(matcher.matches("exact.example.com"));
     assert!(!matcher.matches("sub.exact.example.com"));
     assert!(!matcher.matches("EXACT.example.com"));
@@ -1148,72 +979,13 @@ fn domain_matcher_matches_literal_and_glob_domains_without_regex_for_literals() 
 
 #[test]
 fn compact_domain_set_handles_duplicates_ordering_and_boundaries() {
-    let domains = vec![
-        GeositeDomain::Full("z.example".into()),
-        GeositeDomain::Full("a.example".into()),
-        GeositeDomain::Full("A.EXAMPLE".into()),
-        GeositeDomain::Domain("sub.example".into()),
-        GeositeDomain::Domain("SUB.EXAMPLE".into()),
-    ];
-    let matcher = GeositeMatcher::build(&domains);
-    assert!(matcher.matches("a.example"));
-    assert!(matcher.matches("Z.EXAMPLE"));
-    assert!(!matcher.matches("m.example"));
-    assert!(matcher.matches("deep.sub.example"));
-    assert!(!matcher.matches("notsub.example"));
-}
-
-#[test]
-fn geosite_policy_fingerprint_covers_selector_and_geo_source() {
-    let mut routing = honk_config::routing::RoutingConfig::default();
-    routing.rules = vec![RoutingRule {
-        name: "geosite-lab-direct".into(),
-        condition: RoutingCondition {
-            geosite: vec!["lab".into()],
-            ..Default::default()
-        },
-        outbound: RoutingOutbound::Simple("direct".into()),
-        priority: 0,
-        must: false,
-        mark: 0,
-    }];
-    let payload_a = geosite_payload(&[("lab", "one.test")]);
-    let payload_b = geosite_payload(&[("lab", "two.test")]);
-    let sources_a = GeoSourceSet::from_bytes(payload_a.clone(), Vec::new());
-    let sources_a_copy = GeoSourceSet::from_bytes(payload_a, Vec::new());
-    let sources_b = GeoSourceSet::from_bytes(payload_b, Vec::new());
-
-    let router_a =
-        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_a).unwrap();
-    let router_a_copy =
-        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_a_copy).unwrap();
-    let router_b =
-        Router::from_config_with_modes(&routing, &builtin_clash_modes(), &sources_b).unwrap();
-
-    assert_eq!(
-        router_a.policy_fingerprint(),
-        router_a_copy.policy_fingerprint()
-    );
-    assert_ne!(router_a.policy_fingerprint(), router_b.policy_fingerprint());
-
-    let (alpha_key, _) =
-        DomainMatcher::new(&[], &[], &[], &[], &["alpha".to_owned()], Vec::new()).unwrap();
-    let (beta_key, _) =
-        DomainMatcher::new(&[], &[], &[], &[], &["beta".to_owned()], Vec::new()).unwrap();
-    assert_ne!(
-        fingerprint::policy(
-            &router_a.routes.routes,
-            &[alpha_key],
-            &router_a.fallback,
-            router_a.routes.geo_fingerprint,
-        ),
-        fingerprint::policy(
-            &router_a.routes.routes,
-            &[beta_key],
-            &router_a.fallback,
-            router_a.routes.geo_fingerprint,
-        )
-    );
+    let set =
+        CompactDomainSet::from_vec(vec!["z.example", "a.example", "a.example", "sub.example"]);
+    assert!(set.contains("a.example"));
+    assert!(set.contains("z.example"));
+    assert!(!set.contains("m.example"));
+    assert!(set.contains_dot_suffix("deep.sub.example"));
+    assert!(!set.contains_dot_suffix("notsub.example"));
 }
 
 #[test]
@@ -1348,8 +1120,6 @@ mod negation {
                 "protocol" => n.protocol = values,
                 "process_name" => n.process_name = values,
                 "mac" => n.mac = values,
-                "geo_ip" => n.geo_ip = values,
-                "geosite" => n.geosite = values,
                 "ip_version" => n.ip_version = values,
                 "dscp" => n.dscp = values,
                 other => panic!("unknown field {other}"),
@@ -1484,12 +1254,12 @@ mod negation {
     }
 
     #[test]
-    fn test_negated_geoip_private() {
+    fn test_negated_private_ip_cidr() {
         let mut hit = conn();
         hit.dst_ip = "8.8.8.8".parse().unwrap();
         let mut veto = conn();
         veto.dst_ip = "192.168.1.1".parse().unwrap();
-        check(not(&[("geo_ip", "private")]), &hit, &veto);
+        check(not(&[("ip", "192.168.0.0/16")]), &hit, &veto);
     }
 
     #[test]
@@ -1589,16 +1359,6 @@ fn bare_ip_in_dip_sip_parses_as_host_route() {
 }
 
 #[test]
-fn lowercase_copies_only_names_that_change() {
-    assert!(matches!(
-        lowercase("www.example.com"),
-        std::borrow::Cow::Borrowed(_)
-    ));
-    assert_eq!(lowercase("WWW.Example.com"), "www.example.com");
-    assert_eq!(lowercase("É.example"), "é.example");
-}
-
-#[test]
 fn shared_matchers_intern_exact_ordered_lists_among_many_distinct_ones() {
     use ipnet::IpNet;
 
@@ -1627,26 +1387,6 @@ fn shared_matchers_intern_exact_ordered_lists_among_many_distinct_ones() {
 }
 
 #[test]
-fn shared_matchers_geosite_skips_closure_on_cache_hit() {
-    let mut shared = SharedMatchers::default();
-    let first_called = std::cell::Cell::new(false);
-    let entry = GeositeDomain::Full("a.example".into());
-    let first = shared.geosite("Example", || {
-        first_called.set(true);
-        vec![&entry]
-    });
-    assert!(first_called.get());
-
-    let second_called = std::cell::Cell::new(false);
-    let second = shared.geosite(" EXAMPLE ", || {
-        second_called.set(true);
-        panic!("cached geosite selector must not invoke expand closure");
-    });
-    assert!(!second_called.get());
-    assert!(Arc::ptr_eq(&first, &second));
-}
-
-#[test]
 fn clash_mode_ids_reach_the_policy_fingerprint_and_reject_undeclared_names() {
     let modes = ["Rule", "Global", "Direct", "Work", "Home"].map(String::from);
     let fingerprint = |name: &str| {
@@ -1662,8 +1402,7 @@ fn clash_mode_ids_reach_the_policy_fingerprint_and_reject_undeclared_names() {
             must: false,
             mark: 0,
         }];
-        Router::from_config_with_modes(&routing, &modes, &GeoSourceSet::load(&Default::default()))
-            .map(|router| router.policy_fingerprint())
+        Router::from_config_with_modes(&routing, &modes).map(|router| router.policy_fingerprint())
     };
     let work = fingerprint("Work").unwrap();
     assert_ne!(work, fingerprint("Home").unwrap());

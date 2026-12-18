@@ -2,7 +2,7 @@
 //! the root-gated real-object comparison, so every rule text is proven on both.
 
 use super::sample;
-use crate::{ConnectionInfo, GeoSourceSet, Router};
+use crate::{ConnectionInfo, Router};
 
 pub struct ParsedCase {
     pub label: String,
@@ -41,11 +41,11 @@ impl ParsedCase {
 
     /// `-> proxy(must)` with `default: block`, so a hit and a miss differ in
     /// both outbound and `must`.
-    pub fn router(&self, sources: &GeoSourceSet) -> Router {
+    pub fn router(&self) -> Router {
         let mut routing = honk_config::routing::RoutingConfig::default();
         routing.rules = vec![parse_rule_expression(&self.label, &self.expression)];
         routing.default_outbound = "block".to_owned();
-        Router::from_config_with_geo_sources(&routing, sources).unwrap()
+        Router::from_config(&routing).unwrap()
     }
 }
 
@@ -78,27 +78,17 @@ fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::
             let push_domain = |dst: &mut Vec<String>,
                                dst_suffix: &mut Vec<String>,
                                dst_kw: &mut Vec<String>,
-                               dst_re: &mut Vec<String>,
-                               dst_geo: &mut Vec<String>| {
+                               dst_re: &mut Vec<String>| {
                 if let Some(v) = arg.strip_prefix("full:") {
                     dst.push(v.to_owned());
                 } else if let Some(v) = arg.strip_prefix("keyword:") {
                     dst_kw.push(v.to_owned());
                 } else if let Some(v) = arg.strip_prefix("regex:") {
                     dst_re.push(v.to_owned());
-                } else if let Some(v) = arg.strip_prefix("geosite:") {
-                    dst_geo.push(v.to_owned());
                 } else if let Some(v) = arg.strip_prefix("suffix:") {
                     dst_suffix.push(v.to_owned());
                 } else {
                     dst_suffix.push(arg.clone());
-                }
-            };
-            let push_dip = |dst_ip: &mut Vec<String>, dst_geo: &mut Vec<String>| {
-                if let Some(v) = arg.strip_prefix("geoip:") {
-                    dst_geo.push(v.to_owned());
-                } else {
-                    dst_ip.push(arg.clone());
                 }
             };
             match (negated, func) {
@@ -107,17 +97,15 @@ fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::
                     &mut condition.domain_suffix,
                     &mut condition.domain_keyword,
                     &mut condition.domain_regex,
-                    &mut condition.geosite,
                 ),
                 (true, "domain") => push_domain(
                     &mut condition.not.domain,
                     &mut condition.not.domain_suffix,
                     &mut condition.not.domain_keyword,
                     &mut condition.not.domain_regex,
-                    &mut condition.not.geosite,
                 ),
-                (false, "dip") => push_dip(&mut condition.ip, &mut condition.geo_ip),
-                (true, "dip") => push_dip(&mut condition.not.ip, &mut condition.not.geo_ip),
+                (false, "dip") => condition.ip.push(arg),
+                (true, "dip") => condition.not.ip.push(arg),
                 (true, "sip") => condition.not.source_ip.push(arg),
                 (false, "sip") => condition.source_ip.push(arg),
                 (true, "dport") => condition.not.port.push(arg),
@@ -150,56 +138,6 @@ fn parse_rule_expression(name: &str, expression: &str) -> honk_config::routing::
     }
 }
 
-fn field(tag: u8, payload: &[u8]) -> Vec<u8> {
-    // ponytail: these fixed protobuf messages stay below 128 bytes; use varints if expanded.
-    assert!(payload.len() < 128);
-    let mut bytes = vec![tag, payload.len() as u8];
-    bytes.extend_from_slice(payload);
-    bytes
-}
-
-fn geo_domain(kind: u8, value: &str, attributes: &[(&str, bool)]) -> Vec<u8> {
-    let mut bytes = vec![8, kind];
-    bytes.extend(field(18, value.as_bytes()));
-    for (key, value) in attributes {
-        let mut attribute = field(10, key.as_bytes());
-        attribute.extend([16, u8::from(*value)]);
-        bytes.extend(field(26, &attribute));
-    }
-    bytes
-}
-
-pub fn sources() -> GeoSourceSet {
-    let mut geosite = Vec::new();
-    for (code, domains) in [
-        ("FULL", vec![geo_domain(3, "full.test", &[])]),
-        ("SUFFIX", vec![geo_domain(2, "suffix.test", &[])]),
-        ("KEYWORD", vec![geo_domain(0, "needle", &[])]),
-        ("REGEX", vec![geo_domain(1, r"^rx[0-9]+\.test$", &[])]),
-        (
-            "ATTR",
-            vec![
-                geo_domain(3, "yes.test", &[("cn", true)]),
-                geo_domain(3, "false.test", &[("CN", false)]),
-                geo_domain(3, "plain.test", &[]),
-                geo_domain(3, "bang.test", &[("!cn", true)]),
-            ],
-        ),
-    ] {
-        let mut category = field(10, code.as_bytes());
-        for domain in domains {
-            category.extend(field(18, &domain));
-        }
-        geosite.extend(field(10, &category));
-    }
-    // The same lab IPv4 /24 + IPv6 /32 asset used by golden::fixtures.
-    let geoip = vec![
-        10, 37, 10, 3, 108, 97, 98, 18, 8, 10, 4, 198, 51, 100, 0, 16, 24, 18, 20, 10, 16, 32, 1,
-        13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 32,
-    ];
-    GeoSourceSet::from_bytes(geosite, geoip)
-}
-
 type Setter = fn(&mut ConnectionInfo, &str);
 /// `(label, argument, sample)`: the sample is matched by that argument alone.
 type Kind = (&'static str, &'static str, &'static str);
@@ -221,21 +159,14 @@ const DOMAIN_KINDS: &[Kind] = &[
     ("full", "full:exact.test", "exact.test"),
     ("keyword", "keyword:kw", "a-kw-b.test"),
     ("regex", r"regex:^re[0-9]+\.test$", "re7.test"),
-    ("geosite-full", "geosite:full", "full.test"),
-    ("geosite-suffix", "geosite:suffix", "a.suffix.test"),
-    ("geosite-keyword", "geosite:keyword", "a-needle-b.test"),
-    ("geosite-regex", "geosite:regex", "rx42.test"),
 ];
 const DOMAIN_MISS: &str = "miss.example";
 
-// geoip:private also covers the TEST-NET ranges, so lab's exclusive sample is v6.
 const DESTINATION_KINDS: &[Kind] = &[
     ("v4-cidr", "45.0.0.0/16", "45.0.7.7"),
     ("v4-host", "8.8.4.4", "8.8.4.4"),
     ("v6-cidr", "2001:db9::/32", "2001:db9::5"),
     ("v6-host", "2606:4700::1111", "2606:4700::1111"),
-    ("geoip-lab", "geoip:lab", "2001:db8::9"),
-    ("geoip-private", "geoip:private", "10.9.8.7"),
 ];
 const DESTINATION_MISSES: &[&str] = &["8.8.8.8", "2606:4700::1"];
 
@@ -294,82 +225,6 @@ fn single_domain_cases() -> Vec<ParsedCase> {
                 ("qab.wild.test", false),
             ],
         ),
-        (
-            "geosite-full",
-            "domain(geosite:full)",
-            &[("FULL.TEST", true), ("a.full.test", false)],
-        ),
-        (
-            "geosite-domain",
-            "domain(geosite:suffix)",
-            &[
-                ("SUFFIX.TEST", true),
-                ("a.suffix.test", true),
-                ("notsuffix.test", false),
-            ],
-        ),
-        (
-            "geosite-keyword",
-            "domain(geosite:keyword)",
-            &[
-                ("a-needle-b.test", true),
-                ("NEEDLE.test", false),
-                ("other.test", false),
-            ],
-        ),
-        (
-            "geosite-regex",
-            "domain(geosite:regex)",
-            &[
-                ("rx42.test", true),
-                ("rx.test", false),
-                ("RX42.test", false),
-            ],
-        ),
-        (
-            "geosite-attribute-key-presence",
-            "domain(geosite:AtTr@Cn)",
-            &[
-                ("yes.test", true),
-                ("false.test", true),
-                ("plain.test", false),
-                ("bang.test", false),
-            ],
-        ),
-        (
-            "geosite-literal-negated-attribute-key",
-            "domain(geosite:attr@!cn)",
-            &[
-                ("bang.test", true),
-                ("yes.test", false),
-                ("false.test", false),
-            ],
-        ),
-        (
-            "geosite-unfiltered-attributes",
-            "domain(geosite:attr)",
-            &[
-                ("yes.test", true),
-                ("false.test", true),
-                ("plain.test", true),
-                ("bang.test", true),
-            ],
-        ),
-        (
-            "geosite-unknown-attribute",
-            "domain(geosite:attr@missing)",
-            &[("yes.test", false)],
-        ),
-        (
-            "geosite-first-at-remainder",
-            "domain(geosite:attr@cn@extra)",
-            &[("yes.test", false)],
-        ),
-        (
-            "geosite-unknown-category",
-            "domain(geosite:missing)",
-            &[("yes.test", false)],
-        ),
     ]
     .into_iter()
     .map(|(label, expression, domains)| {
@@ -411,39 +266,23 @@ fn union_cases(call: &str, kinds: &[Kind], misses: &[&str], set: Setter) -> Vec<
     cases
 }
 
-/// Literal prefixes nested in, equal to, or covering geoip prefixes, within one
+/// Literal prefixes nested in, equal to, or covering each other, within one
 /// call and across a positive and a negated call.
 fn destination_overlap_cases() -> Vec<ParsedCase> {
     vec![
-        ParsedCase::new("cidr-inside-geoip", "dip(198.51.100.128/25, geoip:lab)").destinations(&[
+        ParsedCase::new(
+            "cidr-inside-cidr",
+            "dip(198.51.100.128/25, 198.51.100.0/24, 2001:db8::/32)",
+        )
+        .destinations(&[
             ("198.51.100.9", true),
             ("198.51.100.200", true),
             ("2001:db8::9", true),
             ("198.51.101.1", false),
         ]),
-        ParsedCase::new("geoip-inside-cidr", "dip(198.51.0.0/16, geoip:lab)").destinations(&[
-            ("198.51.7.7", true),
-            ("198.51.100.9", true),
-            ("198.52.0.1", false),
-        ]),
-        ParsedCase::new("cidr-equal-to-geoip", "dip(198.51.100.0/24, geoip:lab)").destinations(&[
-            ("198.51.100.9", true),
-            ("2001:db8::9", true),
-            ("198.51.101.1", false),
-        ]),
-        ParsedCase::new("default-route-and-geoip", "dip(0.0.0.0/0, geoip:lab)").destinations(&[
-            ("8.8.8.8", true),
-            ("2001:db8::9", true),
-            ("2606:4700::1", false),
-        ]),
         ParsedCase::new(
-            "unknown-geoip-keeps-cidr",
-            "dip(geoip:missing, 45.0.0.0/16)",
-        )
-        .destinations(&[("45.0.7.7", true), ("8.8.8.8", false)]),
-        ParsedCase::new(
-            "geoip-minus-nested-cidr",
-            "dip(geoip:lab) && !dip(198.51.100.128/25)",
+            "cidr-minus-nested-cidr",
+            "dip(198.51.100.0/24, 2001:db8::/32) && !dip(198.51.100.128/25)",
         )
         .destinations(&[
             ("198.51.100.9", true),
@@ -452,13 +291,13 @@ fn destination_overlap_cases() -> Vec<ParsedCase> {
             ("8.8.8.8", false),
         ]),
         ParsedCase::new(
-            "cidr-minus-covering-geoip",
-            "dip(198.51.100.128/25) && !dip(geoip:lab)",
+            "cidr-minus-covering-cidr",
+            "dip(198.51.100.128/25) && !dip(198.51.100.0/24)",
         )
         .destinations(&[("198.51.100.200", false), ("198.51.100.9", false)]),
         ParsedCase::new(
-            "cidr-minus-geoip-hole",
-            "dip(198.51.0.0/16, 2001:db8::/31) && !dip(geoip:lab)",
+            "cidr-minus-hole",
+            "dip(198.51.0.0/16, 2001:db8::/31) && !dip(198.51.100.0/24, 2001:db8::/32)",
         )
         .destinations(&[
             ("198.51.7.7", true),
@@ -467,8 +306,8 @@ fn destination_overlap_cases() -> Vec<ParsedCase> {
             ("2001:db8::9", false),
         ]),
         ParsedCase::new(
-            "negated-union-of-geoip-and-cidr",
-            "!dip(geoip:private, 2001:db9::/32) && l4proto(udp)",
+            "negated-union-of-cidrs",
+            "!dip(10.0.0.0/8, fd00::/8, 2001:db9::/32) && l4proto(udp)",
         )
         .with(true, |c| {
             set_destination(c, "8.8.8.8");
@@ -490,41 +329,8 @@ fn cross_function_cases() -> Vec<ParsedCase> {
     let lab_ip = |c: &mut ConnectionInfo| c.dst_ip = "198.51.100.9".parse().unwrap();
     vec![
         ParsedCase::new(
-            "reported-geosite-with-unrelated-suffix",
-            "domain(geosite:suffix, suffix:imgur.test)",
-        )
-        .domains(&[
-            ("www.suffix.test", true),
-            ("i.imgur.test", true),
-            (DOMAIN_MISS, false),
-        ]),
-        ParsedCase::new(
-            "unknown-geosite-keeps-ordinary-alternative",
-            "domain(geosite:missing, suffix:alias.test)",
-        )
-        .domains(&[("a.alias.test", true), ("yes.test", false)]),
-        ParsedCase::new(
-            "alternatives-keep-their-own-case-rules",
-            "domain(suffix:alias.test, geosite:suffix)",
-        )
-        .domains(&[
-            ("ALIAS.TEST", false),
-            ("SUFFIX.TEST", true),
-            ("a.alias.test", true),
-        ]),
-        ParsedCase::new(
-            "several-geosite-codes-with-ordinary",
-            "domain(geosite:full, geosite:regex, keyword:kw)",
-        )
-        .domains(&[
-            ("full.test", true),
-            ("rx42.test", true),
-            ("a-kw-b.test", true),
-            ("a.full.test", false),
-        ]),
-        ParsedCase::new(
             "mixed-domain-and-port",
-            "domain(geosite:suffix, full:exact.test) && dport(443)",
+            "domain(suffix:suffix.test, full:exact.test) && dport(443)",
         )
         .with(true, |c| {
             c.domain = Some("exact.test".into());
@@ -540,8 +346,8 @@ fn cross_function_cases() -> Vec<ParsedCase> {
             c.dst_port = 443;
         }),
         ParsedCase::new(
-            "mixed-domain-and-negated-geoip",
-            "domain(geosite:keyword, suffix:alias.test) && !dip(geoip:lab)",
+            "mixed-domain-and-negated-cidr",
+            "domain(keyword:needle, suffix:alias.test) && !dip(198.51.100.0/24)",
         )
         .with(true, |c| c.domain = Some("a.alias.test".into()))
         .with(true, |c| c.domain = Some("a-needle-b.test".into()))
@@ -552,7 +358,7 @@ fn cross_function_cases() -> Vec<ParsedCase> {
         .with(false, |c| c.domain = Some(DOMAIN_MISS.into())),
         ParsedCase::new(
             "negated-mixed-domain-and-protocol",
-            "!domain(geosite:full, keyword:kw) && l4proto(udp)",
+            "!domain(full:full.test, keyword:kw) && l4proto(udp)",
         )
         .with(true, |c| {
             c.domain = Some(DOMAIN_MISS.into());
@@ -569,25 +375,8 @@ fn cross_function_cases() -> Vec<ParsedCase> {
         })
         .with(false, |c| c.domain = Some(DOMAIN_MISS.into())),
         ParsedCase::new(
-            "geoip-union-and-mixed-domain",
-            "dip(geoip:lab, 203.0.113.9) && domain(geosite:regex, suffix:alias.test)",
-        )
-        .with(true, |c| {
-            lab_ip(c);
-            c.domain = Some("rx42.test".into());
-        })
-        .with(true, |c| {
-            c.dst_ip = "203.0.113.9".parse().unwrap();
-            c.domain = Some("a.alias.test".into());
-        })
-        .with(false, |c| c.domain = Some("rx42.test".into()))
-        .with(false, |c| {
-            lab_ip(c);
-            c.domain = Some(DOMAIN_MISS.into());
-        }),
-        ParsedCase::new(
             "positive-and-negated-domain-calls",
-            "domain(geosite:suffix, keyword:kw) && !domain(full:deny.suffix.test)",
+            "domain(suffix:suffix.test, keyword:kw) && !domain(full:deny.suffix.test)",
         )
         .domains(&[
             ("a.suffix.test", true),
@@ -660,35 +449,13 @@ fn scalar_cases() -> Vec<ParsedCase> {
                 .with(v6_hit, ipv6),
         );
     }
-    cases.push(
-        ParsedCase::new("geoip-literal-union", "dip(203.0.113.9,geoip:lab)")
-            .with(true, |c| c.dst_ip = "203.0.113.9".parse().unwrap())
-            .with(true, |c| c.dst_ip = "198.51.100.9".parse().unwrap())
-            .with(true, ipv6)
-            .with(false, |_| {}),
-    );
-    cases.push(
-        ParsedCase::new("geoip-private-builtin", "dip(geoip:private)")
-            .with(true, |c| c.dst_ip = "10.9.8.7".parse().unwrap())
-            .with(true, |c| {
-                c.src_ip = "fd01::2".parse().unwrap();
-                c.dst_ip = "fd01::9".parse().unwrap();
-            })
-            .with(true, |_| {})
-            .with(false, |c| c.dst_ip = "8.8.8.8".parse().unwrap())
-            .with(false, |c| {
-                c.src_ip = "2001:4860::2".parse().unwrap();
-                c.dst_ip = "2001:4860::9".parse().unwrap();
-            }),
-    );
     cases
 }
 
 #[test]
 fn parsed_expressions_match_independent_cases() {
-    let sources = sources();
     for case in cases() {
-        let router = case.router(&sources);
+        let router = case.router();
         for (index, (connection, hit)) in case.samples.iter().enumerate() {
             let (action, _) = router.route_action(connection);
             assert_eq!(
@@ -725,7 +492,6 @@ fn parsed_expressions_match_independent_cases() {
 /// alone and the shared misses are matched by none.
 #[test]
 fn union_kind_samples_are_exclusive() {
-    let sources = sources();
     for (call, kinds, misses, set) in [
         (
             "domain",
@@ -741,7 +507,7 @@ fn union_kind_samples_are_exclusive() {
         ),
     ] {
         for kind in kinds {
-            let router = ParsedCase::new(kind.0, format!("{call}({})", kind.1)).router(&sources);
+            let router = ParsedCase::new(kind.0, format!("{call}({})", kind.1)).router();
             for &other in kinds.iter().map(|other| &other.2).chain(misses) {
                 let expected = if other == kind.2 { "proxy" } else { "block" };
                 let connection = sample(|c| set(c, other));

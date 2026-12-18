@@ -423,12 +423,6 @@ pub struct NativeApiConfig {
     pub record_logs: bool,
     pub record_dns_log: bool,
     pub config_write: bool,
-    pub geosite_download_url: String,
-    pub geoip_download_url: String,
-    /// How geodata downloads leave: `direct`, `routing` or a group name.
-    /// Empty follows routing, like `external_ui_download_detour`, unless a
-    /// route is stored.
-    pub geodata_download_detour: String,
 }
 
 impl Default for NativeApiConfig {
@@ -451,9 +445,6 @@ impl Default for NativeApiConfig {
             record_logs: true,
             record_dns_log: true,
             config_write: false,
-            geosite_download_url: String::new(),
-            geoip_download_url: String::new(),
-            geodata_download_detour: String::new(),
         }
     }
 }
@@ -503,23 +494,6 @@ impl NativeApiConfig {
                 "password login cannot be combined with anonymous access",
             ));
         }
-        for (field, value) in [
-            ("geosite_download_url", &self.geosite_download_url),
-            ("geoip_download_url", &self.geoip_download_url),
-        ] {
-            if !value.is_empty() && parse_geodata_url(value).is_none() {
-                return Err(invalid(
-                    field,
-                    "geodata source requires a credential-free HTTP(S) URL without a fragment",
-                ));
-            }
-            if value.len() > MAX_GEODATA_URL_BYTES {
-                return Err(invalid(
-                    field,
-                    "geodata source URL must not exceed 4096 bytes",
-                ));
-            }
-        }
         if self.enabled {
             let listen = self
                 .listen
@@ -566,31 +540,6 @@ impl NativeApiConfig {
         }
         Ok(())
     }
-}
-
-/// The longest geodata source URL the configuration or the state db accepts.
-pub const MAX_GEODATA_URL_BYTES: usize = 4096;
-
-/// Parse an administrator-configured direct geodata source without credentials.
-pub fn parse_geodata_url(value: &str) -> Option<url::Url> {
-    if value
-        .bytes()
-        .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || value.contains('\\')
-    {
-        return None;
-    }
-    let (scheme, rest) = value.split_once("://")?;
-    if !matches!(scheme, "http" | "https") || rest.split(['/', '?', '#']).next()?.contains('@') {
-        return None;
-    }
-    let url = url::Url::parse(value).ok()?;
-    (url.has_host()
-        && url.port_or_known_default()? != 0
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none())
-    .then_some(url)
 }
 
 /// Credential syntax shared by configuration admission and HTTP authentication.
@@ -667,12 +616,6 @@ pub struct ExperimentalConfig {
     pub cache_file: CacheFileConfig,
     #[serde(default)]
     pub native_api: NativeApiConfig,
-    /// honk download defaults; the native home of the legacy top-level `assets`.
-    #[serde(
-        default,
-        skip_serializing_if = "crate::assets::AssetsConfig::is_default"
-    )]
-    pub assets: crate::assets::AssetsConfig,
 }
 
 /// Whether `ip` is a Tailscale-assigned address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).

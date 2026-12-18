@@ -1,21 +1,8 @@
-//! Domain predicate matchers, geosite expansion matcher, and their build-local interner.
+//! Domain predicate matchers and their build-local interner.
 
 use super::bounded_any;
 use honk_ebpf_common::ROUTING_FACT_CAPACITY;
 use regex::Regex;
-use std::borrow::Cow;
-use std::sync::Arc;
-
-/// A decoded geosite entry, borrowing its text from the asset when it is
-/// valid UTF-8.
-#[derive(Debug, Clone)]
-pub enum GeositeDomain<'a> {
-    Full(Cow<'a, str>),
-    Domain(Cow<'a, str>),
-    Keyword(Cow<'a, str>),
-    /// Pattern text, compiled only into the matcher's shared `RegexSet`.
-    Regex(Cow<'a, str>),
-}
 
 /// Sorted, deduplicated UTF-8 byte arena for exact/suffix domain lookup.
 ///
@@ -129,25 +116,6 @@ impl CompiledRegexSet {
         })
     }
 
-    /// Geosite assets may carry patterns this engine rejects; like any other
-    /// malformed entry they are skipped with a warning.
-    fn build_skipping_invalid(patterns: Vec<&str>) -> Self {
-        if let Ok(set) = Self::build(patterns.iter().copied()) {
-            return set;
-        }
-        let valid: Vec<&str> = patterns
-            .into_iter()
-            .filter(|pattern| match Regex::new(pattern) {
-                Ok(_) => true,
-                Err(error) => {
-                    tracing::warn!("skipping invalid geosite regex '{}': {}", pattern, error);
-                    false
-                }
-            })
-            .collect();
-        Self::build(valid).unwrap_or_default()
-    }
-
     pub fn is_match_bounded<const BOUNDED: bool>(
         &self,
         domain: &str,
@@ -165,84 +133,15 @@ impl CompiledRegexSet {
     }
 }
 
-/// Fast matcher over a compiled geosite domain list.
-///
-/// Lookup semantics mirror the historical per-entry `match_geosite_domain`:
-/// `Full` is a case-insensitive exact match, `Domain` matches the host itself
-/// or any dot-boundary sub-domain (case-insensitive), `Keyword` is a
-/// case-sensitive substring match, and `Regex` runs against the original
-/// (non-lowercased) domain.
-#[derive(Debug, Clone, Default)]
-pub struct GeositeMatcher {
-    /// Exact host names, stored lowercased.
-    full: CompactDomainSet,
-    /// Dot-boundary suffixes, stored lowercased.
-    suffix: CompactDomainSet,
-    /// Case-sensitive substring automaton for keywords.
-    keyword_ac: Option<aho_corasick::AhoCorasick>,
-    /// Combined regular expressions (matched against the original domain).
-    regex: CompiledRegexSet,
-}
-
-impl GeositeMatcher {
-    pub fn build<'a: 'b, 'b>(domains: impl IntoIterator<Item = &'b GeositeDomain<'a>>) -> Self {
-        let mut full = Vec::new();
-        let mut suffix = Vec::new();
-        let mut keywords: Vec<&str> = Vec::new();
-        let mut regex_patterns: Vec<&str> = Vec::new();
-        for d in domains {
-            match d {
-                GeositeDomain::Full(v) => full.push(lowercase(v)),
-                GeositeDomain::Domain(v) => suffix.push(lowercase(v)),
-                GeositeDomain::Keyword(v) => keywords.push(v),
-                GeositeDomain::Regex(pattern) => regex_patterns.push(pattern),
-            }
-        }
-        let regex = CompiledRegexSet::build_skipping_invalid(regex_patterns);
-        Self {
-            full: CompactDomainSet::from_vec(full),
-            suffix: CompactDomainSet::from_vec(suffix),
-            keyword_ac: (!keywords.is_empty())
-                .then(|| aho_corasick::AhoCorasick::new(&keywords).ok())
-                .flatten(),
-            regex,
-        }
-    }
-
-    pub fn matches(&self, domain: &str) -> bool {
-        self.matches_bounded::<false>(domain, &lowercase(domain), None)
-    }
-
-    fn matches_bounded<const BOUNDED: bool>(
-        &self,
-        domain: &str,
-        lower: &str,
-        deadline: Option<std::time::Instant>,
-    ) -> bool {
-        if self.full.contains(lower) || self.suffix.contains_dot_suffix(lower) {
-            return true;
-        }
-        if let Some(ac) = &self.keyword_ac
-            && ac.is_match(domain)
-        {
-            return true;
-        }
-        self.regex.is_match_bounded::<BOUNDED>(domain, deadline)
-    }
-}
-
 pub(super) type DomainMatcherKey = Vec<(u8, String)>;
 
-/// One `domain(...)` call. Every entry, including expanded geosite codes, is
-/// an alternative: dae ORs the arguments of a single call.
+/// One `domain(...)` call. Every entry is an alternative.
 #[derive(Debug, Clone)]
 pub(super) struct DomainMatcher {
     exact: CompactDomainSet,
     patterns: CompiledRegexSet,
     suffixes: Box<[Box<str>]>,
     keywords: Box<[Box<str>]>,
-    /// One matcher per configured selector, matched as their union.
-    pub(super) geosite: Box<[Arc<GeositeMatcher>]>,
 }
 
 impl DomainMatcher {
@@ -251,8 +150,6 @@ impl DomainMatcher {
         suffixes: &[String],
         keywords: &[String],
         regexes: &[String],
-        geosite_selectors: &[String],
-        matchers: Vec<Arc<GeositeMatcher>>,
     ) -> anyhow::Result<(DomainMatcherKey, Self)> {
         let mut exact = Vec::with_capacity(domains.len());
         let mut pattern_strings = Vec::with_capacity(regexes.len() + domains.len());
@@ -277,11 +174,6 @@ impl DomainMatcher {
             .into_iter()
             .chain(suffixes.iter().cloned().map(|value| (1, value)))
             .chain(keywords.iter().cloned().map(|value| (2, value)))
-            .chain(
-                geosite_selectors
-                    .iter()
-                    .map(|selector| (7, super::geo::normalize_geosite_selector(selector))),
-            )
             .collect::<Vec<_>>();
         key.sort();
         key.dedup();
@@ -292,7 +184,6 @@ impl DomainMatcher {
                 patterns,
                 suffixes: suffixes.iter().map(|s| s.as_str().into()).collect(),
                 keywords: keywords.iter().map(|s| s.as_str().into()).collect(),
-                geosite: matchers.into_boxed_slice(),
             },
         ))
     }
@@ -314,24 +205,6 @@ impl DomainMatcher {
             || bounded_any::<BOUNDED, _>(&self.keywords, deadline, |keyword| {
                 domain.contains(keyword.as_ref())
             })
-            || (!self.geosite.is_empty() && {
-                let lower = lowercase(domain);
-                bounded_any::<BOUNDED, _>(&self.geosite, deadline, |matcher| {
-                    matcher.matches_bounded::<BOUNDED>(domain, &lower, deadline)
-                })
-            })
-    }
-}
-
-/// Geosite sets are stored lowercased; query names almost always already are.
-pub(super) fn lowercase(domain: &str) -> std::borrow::Cow<'_, str> {
-    if domain
-        .bytes()
-        .any(|b| b.is_ascii_uppercase() || !b.is_ascii())
-    {
-        std::borrow::Cow::Owned(domain.to_lowercase())
-    } else {
-        std::borrow::Cow::Borrowed(domain)
     }
 }
 

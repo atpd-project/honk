@@ -207,7 +207,6 @@ fn display(conditions: &[DnsCond]) -> String {
                         DnsDomainMatcher::Suffix(value) => format!("suffix: {value}"),
                         DnsDomainMatcher::Keyword(value) => format!("keyword: {value}"),
                         DnsDomainMatcher::Regex(value) => format!("regex: {value}"),
-                        DnsDomainMatcher::Geosite(value) => format!("geosite: {value}"),
                     })
                     .collect(),
             ),
@@ -228,15 +227,7 @@ fn display(conditions: &[DnsCond]) -> String {
             ),
             DnsCond::Upstream { not, names } => render("upstream", *not, names.clone()),
             DnsCond::ClashMode { not, names } => render("clash_mode", *not, names.clone()),
-            DnsCond::Ip { not, cidrs, geoip } => render(
-                "ip",
-                *not,
-                cidrs
-                    .iter()
-                    .cloned()
-                    .chain(geoip.iter().map(|code| format!("geoip: {code}")))
-                    .collect(),
-            ),
+            DnsCond::Ip { not, cidrs } => render("ip", *not, cidrs.clone()),
             DnsCond::RuleSet { not, tags, .. } => render("rule_set", *not, tags.clone()),
         })
         .collect::<Vec<_>>()

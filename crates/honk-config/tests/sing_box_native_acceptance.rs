@@ -462,45 +462,37 @@ fn untagged_shadowsocks_network_tcp_disables_udp() {
 }
 
 #[test]
-fn providers_use_sing_box_names_and_assets_live_under_experimental() {
+fn providers_use_sing_box_names() {
     let raw = r#"{
       "providers": [
         { "tag": "sub-main", "type": "remote", "url": "https://example.com/sub.txt" }
-      ],
-      "experimental": { "assets": { "route": "direct" } }
+      ]
     }"#;
-    let parsed = Config::check_sing_box_strict(raw).expect("native providers/assets must pass");
-    assert_eq!(parsed.experimental.assets.route, "direct");
+    let parsed = Config::check_sing_box_strict(raw).expect("native providers must pass");
     let serialized = serde_json::to_value(&parsed).expect("serialize");
     let provider = &serialized["providers"][0];
     assert_eq!(provider["tag"], "sub-main");
     assert_eq!(provider["type"], "remote");
     assert!(provider.get("name").is_none());
     assert!(serialized.get("assets").is_none());
-    assert_eq!(serialized["experimental"]["assets"]["route"], "direct");
 
     let reparsed = Config::check_sing_box_strict(&serialized.to_string())
-        .expect("serialized providers/assets must pass strict round-trip");
-    assert_eq!(reparsed.experimental.assets, parsed.experimental.assets);
+        .expect("serialized providers must pass strict round-trip");
     assert_eq!(reparsed.subscriptions.len(), 1);
     assert_eq!(reparsed.subscriptions[0].name, "sub-main");
 
     let mut diagnostics = Vec::new();
-    let ignored_top_level = Config::from_json_str_with_detailed_diagnostics(
-        r#"{"assets":{"route":"direct"},"experimental":{"assets":{"route":"routing"}}}"#,
+    let _ignored_top_level = Config::from_json_str_with_detailed_diagnostics(
+        r#"{"assets":{"route":"direct"}}"#,
         &mut diagnostics,
     )
     .expect("unknown top-level assets is ignored in lenient mode");
-    assert_eq!(ignored_top_level.experimental.assets.route, "routing");
     assert!(
         diagnostics.iter().any(|d| d.code == "unknown-config-field"),
         "{diagnostics:?}"
     );
     assert!(
-        Config::check_sing_box_strict(
-            r#"{"assets":{"route":"direct"},"experimental":{"assets":{"route":"direct"}}}"#
-        )
-        .is_err(),
+        Config::check_sing_box_strict(r#"{"assets":{"route":"direct"}}"#).is_err(),
         "top-level assets must be rejected in strict mode"
     );
 }

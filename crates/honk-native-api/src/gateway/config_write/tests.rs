@@ -272,8 +272,8 @@ fn file_sync_failure_is_invisible_but_directory_sync_failure_keeps_new_bytes() {
 #[test]
 fn binary_staging_preserves_old_files_until_commit_and_reports_directory_failure() {
     let directory = tempfile::tempdir().unwrap();
-    let first = directory.path().join("geosite.dat");
-    let second = directory.path().join("geoip.dat");
+    let first = directory.path().join("first.srs");
+    let second = directory.path().join("second.srs");
     fs::write(&first, [0xff, 0, 1]).unwrap();
     fs::write(&second, [0xfe, 0, 2]).unwrap();
     let first_file = SourceFile::open_binary(&first, LIMIT).unwrap();

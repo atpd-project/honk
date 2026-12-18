@@ -1,5 +1,4 @@
 mod completion;
-mod geodata;
 mod managed_entries;
 mod revisions;
 #[cfg(test)]
@@ -128,7 +127,6 @@ impl Worker {
                 }
                 Work::Replace { reservation, .. }
                 | Work::Create { reservation, .. }
-                | Work::GeoUpdate { reservation, .. }
                 | Work::GroupPatch { reservation, .. }
                 | Work::Reload { reservation }
                 | Work::Import { reservation }
@@ -141,9 +139,6 @@ impl Worker {
             return;
         }
         match work {
-            Work::GeoUpdate { plan, reservation } => {
-                self.perform_geodata(*plan, reservation).await;
-            }
             Work::Manage {
                 mutation,
                 catalog,
@@ -425,8 +420,6 @@ impl Worker {
             let loaded = store
                 .load(&HashMap::new(), &mut diagnostics)
                 .map_err(|error| reject(error, &diagnostics, &[]))?;
-            // Reload admission permits unavailable geo assets; failed fingerprint capture
-            // must not tighten that contract or retain a stale dependency baseline.
             let dependencies = capture
                 .and_then(|(active, data_dir, deferred)| {
                     offline::capture_for_coordinator(
@@ -437,7 +430,6 @@ impl Worker {
                         SourceLimits::DEFAULT,
                         &mut Vec::new(),
                         &deferred,
-                        None,
                     )
                     .ok()
                     .map(|captured| captured.dependencies)
@@ -455,7 +447,6 @@ impl Worker {
                 Some(SourceUpdate {
                     sources: loaded.sources,
                     dependencies,
-                    geo_sources: None,
                 }),
                 diagnostics,
             ))
@@ -750,7 +741,6 @@ fn prepared(
     let update = SourceUpdate {
         sources: validated.sources,
         dependencies: validated.dependencies,
-        geo_sources: None,
     };
     (validated.config, update, diagnostics, committed)
 }

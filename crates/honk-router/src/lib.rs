@@ -9,7 +9,6 @@ use std::{net::IpAddr, sync::Arc};
 
 mod domain;
 mod fingerprint;
-mod geo;
 mod ir;
 #[cfg(any(feature = "ebpf", feature = "test-support", test))]
 mod lan_protection;
@@ -18,21 +17,11 @@ mod lpm;
 #[cfg(feature = "native-api")]
 pub mod native;
 pub mod srs;
-pub use domain::{CompactDomainSet, CompiledRegexSet, GeositeMatcher};
+pub use domain::{CompactDomainSet, CompiledRegexSet};
 use domain::{DomainMatcher, DomainRegistry};
-#[cfg(feature = "native-api")]
-pub use geo::GeoAssetSnapshot;
-pub use geo::{GeoAssets, GeoRequirements, GeoSourceSet};
 pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
-
-// Read-only dat scan API consumed by honk-tool (`geosite`/`geoip`
-// subcommands); separate from the routing hot path.
-pub use geo::{
-    GeoipCategory, GeoipScan, GeositeCategory, GeositeEntry, GeositeKind, GeositeScan,
-    find_geoip_dat, find_geosite_dat,
-};
 const KERNEL_COMM_VISIBLE_LEN: usize = honk_ebpf_common::TASK_COMM_LEN - 1;
 
 fn normalize_process_matcher(name: &str) -> String {
@@ -174,62 +163,8 @@ fn conn_log_id(conn: &ConnectionInfo) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct CompiledRoutes {
-    routes: Arc<[CompiledRoute]>,
-    geo_fingerprint: [u8; 32],
-    geo_requirements: GeoRequirements,
-    #[cfg(feature = "native-api")]
-    geo_assets: Arc<[GeoAssetSnapshot]>,
-}
-
-impl CompiledRoutes {
-    fn new(
-        routes: Vec<CompiledRoute>,
-        geo_fingerprint: [u8; 32],
-        #[cfg(feature = "native-api")] geo_assets: Vec<GeoAssetSnapshot>,
-        geo_requirements: GeoRequirements,
-    ) -> Self {
-        Self {
-            routes: routes.into(),
-            geo_fingerprint,
-            geo_requirements,
-            #[cfg(feature = "native-api")]
-            geo_assets: geo_assets.into(),
-        }
-    }
-}
-
-impl From<Vec<CompiledRoute>> for CompiledRoutes {
-    fn from(routes: Vec<CompiledRoute>) -> Self {
-        let requirements = GeoRequirements::default();
-        let sources = GeoSourceSet::load(&requirements);
-        Self::new(
-            routes,
-            sources.fingerprint(),
-            #[cfg(feature = "native-api")]
-            Vec::new(),
-            requirements,
-        )
-    }
-}
-
-impl std::ops::Deref for CompiledRoutes {
-    type Target = Arc<[CompiledRoute]>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.routes
-    }
-}
-
-impl AsRef<[CompiledRoute]> for CompiledRoutes {
-    fn as_ref(&self) -> &[CompiledRoute] {
-        &self.routes
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct Router {
-    routes: CompiledRoutes,
+    routes: Arc<[CompiledRoute]>,
     fallback: RouteAction,
     domain_matchers: Arc<[DomainMatcher]>,
     direct_marks: Arc<[u32]>,
@@ -240,7 +175,6 @@ pub struct Router {
 impl Router {
     /// Ad-hoc rule set; its fallback carries no configured `must` or mark.
     pub fn new(rules: &[RoutingRule], plain_fallback: &str) -> anyhow::Result<Self> {
-        let sources = GeoSourceSet::load(&GeoRequirements::for_traffic(rules));
         Self::build(
             rules,
             &std::collections::HashMap::new(),
@@ -252,38 +186,26 @@ impl Router {
                 direct_mark_index: None,
             },
             &builtin_clash_modes(),
-            &sources,
             &mut SharedMatchers::default(),
         )
     }
 
     pub fn from_config(routing: &RoutingConfig) -> anyhow::Result<Self> {
-        let sources = GeoSourceSet::load(&GeoRequirements::for_traffic(&routing.rules));
-        Self::from_config_with_geo_sources(routing, &sources)
-    }
-
-    /// Built-in Clash modes only; a `clash_mode()` naming a custom mode fails.
-    pub fn from_config_with_geo_sources(
-        routing: &RoutingConfig,
-        geo_sources: &GeoSourceSet,
-    ) -> anyhow::Result<Self> {
-        Self::from_config_with_modes(routing, &builtin_clash_modes(), geo_sources)
+        Self::from_config_with_modes(routing, &builtin_clash_modes())
     }
 
     /// `modes` is the effective Clash mode list; `clash_mode()` names compile to its ids.
     pub fn from_config_with_modes(
         routing: &RoutingConfig,
         modes: &[String],
-        geo_sources: &GeoSourceSet,
     ) -> anyhow::Result<Self> {
-        Self::from_config_sharing(routing, modes, geo_sources, &mut SharedMatchers::default())
+        Self::from_config_sharing(routing, modes, &mut SharedMatchers::default())
     }
 
     /// Builds with matchers shared with the other router of the same build.
     pub fn from_config_sharing(
         routing: &RoutingConfig,
         modes: &[String],
-        geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
         let fallback = RouteAction {
@@ -300,7 +222,6 @@ impl Router {
             rule_set_fingerprint,
             fallback,
             modes,
-            geo_sources,
             shared,
         )
     }
@@ -311,12 +232,8 @@ impl Router {
         rule_set_fingerprint: [u8; 32],
         mut fallback: RouteAction,
         modes: &[String],
-        geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
-        let requirements = GeoRequirements::for_traffic(rules);
-        let assets = GeoAssets::from_sources(&requirements, geo_sources);
-        let geo_fingerprint = geo_sources.fingerprint_for(&requirements);
         let mut registry = DomainRegistry::default();
         let mut compiled = Vec::with_capacity(rules.len());
 
@@ -329,7 +246,6 @@ impl Router {
                     rule,
                     modes,
                     rule_sets,
-                    &assets,
                     &mut registry,
                     shared,
                 )?;
@@ -408,15 +324,9 @@ impl Router {
         index_for(&mut fallback);
 
         let policy_fingerprint =
-            fingerprint::policy(&compiled, &registry.keys, &fallback, geo_fingerprint);
+            fingerprint::policy(&compiled, &registry.keys, &fallback, rule_set_fingerprint);
         Ok(Self {
-            routes: CompiledRoutes::new(
-                compiled,
-                geo_fingerprint,
-                #[cfg(feature = "native-api")]
-                geo_sources.snapshots(&requirements),
-                requirements,
-            ),
+            routes: compiled.into(),
             fallback,
             domain_matchers: registry.matchers.into(),
             direct_marks: direct_marks.into(),
@@ -456,29 +366,8 @@ impl Router {
         })
     }
 
-    pub fn geo_fingerprint(&self) -> [u8; 32] {
-        self.routes.geo_fingerprint
-    }
-
-    #[cfg(feature = "native-api")]
-    pub fn geo_assets(&self) -> &[GeoAssetSnapshot] {
-        &self.routes.geo_assets
-    }
-
-    pub fn geo_requirements(&self) -> &GeoRequirements {
-        &self.routes.geo_requirements
-    }
-
     pub fn policy_fingerprint(&self) -> [u8; 32] {
         self.policy_fingerprint
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn geosite_matchers(&self) -> Vec<&Arc<GeositeMatcher>> {
-        self.domain_matchers
-            .iter()
-            .flat_map(|matcher| &matcher.geosite)
-            .collect()
     }
 
     pub fn domain_predicate_count(&self) -> usize {
@@ -859,7 +748,6 @@ fn append_conditions(
     rule: &RoutingRule,
     modes: &[String],
     rule_sets: &std::collections::HashMap<String, Arc<srs::SrsRuleSet>>,
-    assets: &GeoAssets<'_>,
     registry: &mut DomainRegistry,
     shared: &mut SharedMatchers,
 ) -> anyhow::Result<()> {
@@ -883,8 +771,6 @@ fn append_conditions(
     let protocols = field!(protocol);
     let process_names = field!(process_name);
     let macs = field!(mac);
-    let geo_ips = field!(geo_ip);
-    let geosites = field!(geosite);
     let ip_versions = field!(ip_version);
     let dscps = field!(dscp);
     let clash_modes = field!(clash_mode);
@@ -1020,34 +906,23 @@ fn append_conditions(
         || !domain_suffixes.is_empty()
         || !domain_keywords.is_empty()
         || !domain_regex.is_empty()
-        || !geosites.is_empty()
     {
-        let mut selectors = Vec::with_capacity(geosites.len());
-        let mut matchers = Vec::with_capacity(geosites.len());
-        for code in geosites {
-            matchers
-                .push(shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))));
-            selectors.push(geo::normalize_geosite_selector(code));
-        }
         let id = registry.intern(DomainMatcher::new(
             domains,
             domain_suffixes,
             domain_keywords,
             domain_regex,
-            &selectors,
-            matchers,
         )?)?;
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::Domain(id),
         });
     }
-    if !ips.is_empty() || !geo_ips.is_empty() {
-        let mut nets: Vec<_> = ips
+    if !ips.is_empty() {
+        let nets: Vec<_> = ips
             .iter()
             .filter_map(|value| parse_ip_net_str(value))
             .collect();
-        nets.extend(assets.geoip_nets(geo_ips));
         conditions.push(CompiledCondition {
             not,
             predicate: CompiledPredicate::DestinationIp(shared.ip(nets)),

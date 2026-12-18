@@ -34,7 +34,6 @@ pub(crate) enum OperationKind {
     Probe,
     ProviderRefresh,
     GroupUpdate,
-    GeodataUpdate,
 }
 
 #[derive(Debug, Serialize)]
@@ -46,7 +45,6 @@ pub(crate) enum OperationResult {
     },
     Probe(super::probes::ProbeResult),
     ProviderRefresh(super::providers::Provider),
-    Geodata(super::geodata::GeoData),
     GroupUpdate {
         group_id: String,
         config_revision: String,
@@ -59,7 +57,6 @@ impl OperationResult {
             Self::Reload { .. } => OperationKind::Reload,
             Self::Probe(_) => OperationKind::Probe,
             Self::ProviderRefresh(_) => OperationKind::ProviderRefresh,
-            Self::Geodata(_) => OperationKind::GeodataUpdate,
             Self::GroupUpdate { .. } => OperationKind::GroupUpdate,
         }
     }
@@ -270,19 +267,6 @@ impl OperationStore {
             && let Some(reservation) = state.reservation(principal, replay)?
         {
             return Ok(reservation);
-        }
-        if kind == OperationKind::GeodataUpdate
-            && state
-                .records
-                .iter()
-                .any(|record| record.kind == kind && record.terminal_at.is_none())
-        {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ErrorCode::StateConflict,
-                "A geodata update is already queued or running.",
-                None,
-            ));
         }
         if state.records.len() == MAX_OPERATIONS {
             state.evict_oldest_terminal()?;

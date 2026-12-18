@@ -461,12 +461,7 @@ fn clash_mode_matches_the_active_mode_id_and_rejects_undeclared_names() {
     let mut dns = honk_config::dns::DnsConfig::default();
     dns.routing.request = request(rules.clone());
     let modes = ["Rule", "Global", "Direct", "Work"].map(String::from);
-    let router = DnsRouter::new_with_geo_sources(
-        &dns,
-        &modes,
-        &honk_router::GeoSourceSet::load(&Default::default()),
-    )
-    .unwrap();
+    let router = DnsRouter::new_with_modes(&dns, &modes).unwrap();
     let select = |mode| {
         router
             .select_request_with_source("example.test", 1, None, mode)
@@ -591,19 +586,16 @@ fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
         }
     }"#;
     let config = honk_config::Config::from_json_str(json).expect("parse config");
-    let sources = honk_router::GeoSourceSet::load(&Default::default());
     let mut shared = honk_router::SharedMatchers::default();
     let _traffic = honk_router::Router::from_config_sharing(
         &config.routing,
         &honk_router::builtin_clash_modes(),
-        &sources,
         &mut shared,
     )
     .expect("compile traffic router");
     let dns_router = DnsRouter::new_sharing(
         &config.dns,
         &honk_router::builtin_clash_modes(),
-        &sources,
         &mut shared,
     )
     .expect("compile dns router");

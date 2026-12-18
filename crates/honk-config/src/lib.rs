@@ -4,7 +4,6 @@
 //! definitions, routing rules, DNS settings, and subscription management.
 //! Configurations use JSON (canonical `honk` JSON or `sing-box` JSON).
 
-pub mod assets;
 pub mod check;
 pub mod config;
 pub mod cron;

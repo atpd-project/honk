@@ -440,7 +440,6 @@ pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
             "logs": "/api/v1/logs",
             "providers": "/api/v1/providers",
             "rules": "/api/v1/rules",
-            "geodata": "/api/v1/geodata",
             "operations": "/api/v1/operations/{operation_id}",
             "auth_setup": link("/api/v1/auth/setup"),
             "auth_login": link("/api/v1/auth/login"),
@@ -475,13 +474,9 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
     let config = &state.observation.configuration;
     let telemetry = &state.observation.telemetry;
     let kinds = super::events::kind_names();
-    let mut providers = state
-        .observation
-        .providers
-        .capability(&state.config.read().await.experimental.assets);
+    let mut providers = state.observation.providers.capability();
     providers["can_manage"] = json!(config.can_manage());
     providers["create_unfetched"] = json!(true);
-    let geodata = super::geodata::capability(state).await;
     let (routing_trace, rules) = {
         let router = state.traffic_router.read().await;
         (
@@ -516,7 +511,6 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
             "datapath": super::datapath::capability(),
             "nodes": {"available": true, "can_manage":config.can_manage()},
             "providers": providers,
-            "geodata": geodata,
             "groups": {"available": true, "config_patch":config.editable(), "selection": true, "max_patch_operations":super::groups::MAX_PATCH_OPERATIONS},
             "probes": state.observation.probes.capability(),
             "connections": {
@@ -533,7 +527,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
             "dns_cache": state.observation.dns.cache_capability(),
             "dns_log": state.observation.dns.log_capability(),
             "dns_rules": dns_rules,
-            "runtime_settings": super::settings::capability(&state.settings, state.geodata.as_ref().is_some()),
+            "runtime_settings": super::settings::capability(&state.settings),
             "operations": {"available":true,"retention_seconds":super::operations::RETENTION.as_secs(),"max_replay_keys":super::operations::MAX_TOMBSTONES},
             "reload": {"available":config.running()},
             "suspend": {"available":false},

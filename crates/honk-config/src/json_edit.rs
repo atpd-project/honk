@@ -341,7 +341,6 @@ pub fn append_subscription_source(
 pub fn remove_subscription_source(
     source: &SourceSnapshot,
     subscription: &Subscription,
-    _assets: &crate::assets::AssetsConfig,
 ) -> Result<Option<String>, SourceEditError> {
     let mut root: Value =
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;

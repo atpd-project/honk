@@ -87,10 +87,6 @@ enum RecordState {
 }
 
 enum Work {
-    GeoUpdate {
-        plan: Box<super::geodata::GeoUpdatePlan>,
-        reservation: Reservation,
-    },
     Manage {
         mutation: super::management::Mutation,
         catalog: Arc<honk_core::observe::catalog::Catalog>,
@@ -266,17 +262,6 @@ impl ConfigService {
         wait.await.map_err(|_| {
             super::management::activation_error("coordinator_stopped", None, None, None, None)
         })?
-    }
-
-    pub(super) fn queue_geodata(
-        &self,
-        plan: super::geodata::GeoUpdatePlan,
-        reservation: Reservation,
-    ) -> Result<(), ApiError> {
-        self.enqueue(Work::GeoUpdate {
-            plan: Box::new(plan),
-            reservation,
-        })
     }
     pub(crate) fn running(&self) -> bool {
         self.sources.available() && self.sender.lock().is_some()

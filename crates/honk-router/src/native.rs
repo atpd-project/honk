@@ -150,12 +150,9 @@ pub(super) fn condition_display(
                     ("suffix: ", field!(domain_suffix)),
                     ("keyword: ", field!(domain_keyword)),
                     ("regex: ", field!(domain_regex)),
-                    ("geosite: ", field!(geosite)),
                 ],
             ),
-            CompiledPredicate::DestinationIp(_) => {
-                ("dip", &[("", field!(ip)), ("geoip: ", field!(geo_ip))])
-            }
+            CompiledPredicate::DestinationIp(_) => ("dip", &[("", field!(ip))]),
             CompiledPredicate::SourceIp(_) => ("sip", &[("", field!(source_ip))]),
             CompiledPredicate::DestinationPort(_) => ("dport", &[("", field!(port))]),
             CompiledPredicate::SourcePort(_) => ("sport", &[("", field!(source_port))]),

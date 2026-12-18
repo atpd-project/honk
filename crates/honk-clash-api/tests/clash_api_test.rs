@@ -291,7 +291,7 @@ async fn test_rules_aggregate_simple_and_preserve_complex() {
                     { "port": ["80", "443"], "outbound": "proxy" },
                     { "domain_suffix": ["example.com"], "domain_keyword": ["tracker"], "outbound": "proxy" },
                     { "not": { "port": ["53"] }, "outbound": "block" },
-                    { "geoip": ["private"], "outbound": "direct", "must": true }
+                    { "ip_cidr": ["10.0.0.0/8"], "outbound": "direct", "must": true }
                 ],
                 "final": "direct"
             }
@@ -338,8 +338,8 @@ async fn test_rules_aggregate_simple_and_preserve_complex() {
                 "proxy": "block"
             },
             {
-                "type": "geoip",
-                "payload": "private",
+                "type": "dip",
+                "payload": "10.0.0.0/8",
                 "proxy": "direct"
             }
         ])

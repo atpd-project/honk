@@ -47,7 +47,7 @@ fn upstream(name: &str) -> RequestScope {
 #[test]
 fn artifact_aware_policy_round_trips_through_persistence_codec() {
     let config = DnsConfig::default();
-    let policy = PolicyId::from_config_with_artifacts(&config, &[1; 32], &[2; 32]).unwrap();
+    let policy = PolicyId::from_config_with_artifacts(&config, &[1; 32]).unwrap();
     let (key, response, _) = fixture(
         IngressProfile::Internal,
         Some(policy.clone()),

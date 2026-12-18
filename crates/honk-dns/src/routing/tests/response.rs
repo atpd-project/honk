@@ -75,7 +75,6 @@ fn cidr_match_preserves_requery_and_fallback() {
                         "192.168.0.0/16".into(),
                         "2001:db8::/32".into(),
                     ],
-                    geoip: vec![],
                 }],
                 action: DnsResponseAction::Upstream("googledns".into()),
             }],
@@ -114,7 +113,6 @@ fn c23_network_forms_share_identity_and_response_behavior() {
                 conditions: vec![DnsCond::Ip {
                     not: false,
                     cidrs: vec![network.into()],
-                    geoip: vec![],
                 }],
                 action: DnsResponseAction::Reject,
             });

@@ -1,6 +1,5 @@
 //! The outbound a control-plane download leaves through, chosen and dialed
-//! the way user traffic is: the external UI archive, geodata updates and
-//! subscriptions.
+//! the way user traffic is: the external UI archive and subscriptions.
 //!
 //! A configured detour forces the node or group it names. Otherwise the
 //! target follows the routing rules: `direct` and `block` are returned for the

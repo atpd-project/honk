@@ -75,13 +75,7 @@ impl DnsResolver {
 
 fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForwarder>> {
     let dns_cache = Arc::new(Mutex::new(DnsCache::new(config.cache.max_size)));
-    let requirements = DnsRouter::geo_requirements(config);
-    let geo_sources = honk_router::GeoSourceSet::load(&requirements);
-    let router = Arc::new(DnsRouter::new_with_geo_sources(
-        config,
-        &honk_router::builtin_clash_modes(),
-        &geo_sources,
-    )?);
+    let router = Arc::new(DnsRouter::new_from_dns_config(config)?);
     let upstreams = config.upstreams();
     let pool = Arc::new(
         UpstreamPool::new(&upstreams, Arc::clone(&router))?

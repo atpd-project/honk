@@ -117,7 +117,7 @@ impl Worker {
                 {
                     return Err(management::unsupported());
                 }
-                remove_subscription_source(main, subscription, &active.experimental.assets)
+                remove_subscription_source(main, subscription)
                     .map_err(|_| management::unsupported())?
                     .ok_or_else(management::unsupported)?
             }
@@ -203,7 +203,7 @@ impl Worker {
                 Some(&self.subscriptions),
                 id,
                 Some(&self.service),
-                |name| super::super::super::geodata::group_id(catalog, name),
+                |name| super::super::super::providers::group_id(catalog, name),
             )
         }
         .ok_or_else(|| {

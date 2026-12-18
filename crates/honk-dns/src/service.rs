@@ -242,11 +242,6 @@ impl DnsService {
         }
     }
 
-    #[cfg(feature = "native-api")]
-    pub fn geo_assets(&self) -> Vec<honk_router::GeoAssetSnapshot> {
-        self.forwarder().routing_snapshot().geo_assets().to_vec()
-    }
-
     fn operation(&self) -> OperationToken {
         let updates = self.flush_generation.subscribe();
         let generation = *updates.borrow();

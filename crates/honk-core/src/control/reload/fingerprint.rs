@@ -158,7 +158,7 @@ mod tests {
             .push(honk_config::routing::RoutingRule {
                 name: String::new(),
                 condition: honk_config::routing::RoutingCondition {
-                    geosite: vec!["cn".into()],
+                    rule_set: vec!["cn".into()],
                     ..Default::default()
                 },
                 outbound: honk_config::routing::RoutingOutbound::Simple("direct".into()),

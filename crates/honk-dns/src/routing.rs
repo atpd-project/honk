@@ -10,10 +10,7 @@ mod compiler {
     };
 
     use super::matcher::{CompiledCond, CompiledQnameSet};
-    use honk_router::{
-        CompactDomainSet, CompiledRegexSet, GeoAssets, GeoRequirements, SharedMatchers,
-        parse_ip_net_str,
-    };
+    use honk_router::{CompactDomainSet, CompiledRegexSet, SharedMatchers, parse_ip_net_str};
 
     #[derive(Clone)]
     pub(super) struct CompiledRequestRule {
@@ -40,22 +37,6 @@ mod compiler {
         pub(super) observed_response_rules: Option<Vec<CompiledResponseRule>>,
     }
 
-    pub(super) fn requirements(
-        request: &DnsRequestRouting,
-        response: &DnsResponseRouting,
-    ) -> GeoRequirements {
-        let mut requirements = GeoRequirements::default();
-        for conditions in request
-            .rules
-            .iter()
-            .map(|rule| rule.conditions.as_slice())
-            .chain(response.rules.iter().map(|rule| rule.conditions.as_slice()))
-        {
-            collect_cond_codes(conditions, &mut requirements);
-        }
-        requirements
-    }
-
     fn positive_qname_matchers(conditions: &[DnsCond]) -> Option<&[DnsDomainMatcher]> {
         match conditions {
             [
@@ -70,7 +51,6 @@ mod compiler {
 
     struct CompileCtx<'a, 'b> {
         modes: &'a [String],
-        assets: &'a GeoAssets<'a>,
         shared: &'b mut SharedMatchers,
         allow_sip: bool,
     }
@@ -79,12 +59,10 @@ mod compiler {
         compiled: &mut Vec<C>,
         pending_action: &mut Option<&'a A>,
         pending_matchers: &mut Vec<&'a DnsDomainMatcher>,
-        ctx: &mut CompileCtx<'_, '_>,
         build_rule: &mut impl FnMut(Vec<CompiledCond>, &'a A, &[DnsCond]) -> C,
     ) -> anyhow::Result<()> {
         if let Some(action) = pending_action.take() {
-            let qnames =
-                compile_qname_matchers(pending_matchers.drain(..), ctx.assets, ctx.shared)?;
+            let qnames = compile_qname_matchers(pending_matchers.drain(..))?;
             compiled.push(build_rule(
                 vec![CompiledCond::Qname { not: false, qnames }],
                 action,
@@ -117,7 +95,6 @@ mod compiler {
                         &mut compiled,
                         &mut pending_action,
                         &mut pending_matchers,
-                        ctx,
                         &mut build_rule,
                     )?;
                 }
@@ -129,18 +106,16 @@ mod compiler {
                 &mut compiled,
                 &mut pending_action,
                 &mut pending_matchers,
-                ctx,
                 &mut build_rule,
             )?;
             let compiled_conds =
-                compile_conditions(conditions, ctx.modes, ctx.assets, ctx.shared, ctx.allow_sip)?;
+                compile_conditions(conditions, ctx.modes, ctx.shared, ctx.allow_sip)?;
             compiled.push(build_rule(compiled_conds, action, conditions));
         }
         flush_qname_batch(
             &mut compiled,
             &mut pending_action,
             &mut pending_matchers,
-            ctx,
             &mut build_rule,
         )?;
         Ok(compiled)
@@ -150,12 +125,10 @@ mod compiler {
         request: &DnsRequestRouting,
         response: &DnsResponseRouting,
         modes: &[String],
-        assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledRouting> {
         let mut ctx = CompileCtx {
             modes,
-            assets,
             shared,
             allow_sip: true,
         };
@@ -192,13 +165,7 @@ mod compiler {
                     .iter()
                     .map(|rule| {
                         Ok(CompiledRequestRule {
-                            conditions: compile_conditions(
-                                &rule.conditions,
-                                modes,
-                                assets,
-                                shared,
-                                true,
-                            )?,
+                            conditions: compile_conditions(&rule.conditions, modes, shared, true)?,
                             action: rule.action.clone(),
                             source_conditions: rule.conditions.clone(),
                         })
@@ -214,13 +181,7 @@ mod compiler {
                     .iter()
                     .map(|rule| {
                         Ok(CompiledResponseRule {
-                            conditions: compile_conditions(
-                                &rule.conditions,
-                                modes,
-                                assets,
-                                shared,
-                                false,
-                            )?,
+                            conditions: compile_conditions(&rule.conditions, modes, shared, false)?,
                             action: rule.action.clone(),
                             source_conditions: rule.conditions.clone(),
                         })
@@ -238,35 +199,9 @@ mod compiler {
         })
     }
 
-    fn collect_cond_codes(conditions: &[DnsCond], requirements: &mut GeoRequirements) {
-        for condition in conditions {
-            match condition {
-                DnsCond::Qname { matchers, .. } => {
-                    for matcher in matchers {
-                        if let DnsDomainMatcher::Geosite(code) = matcher {
-                            requirements.add_geosite(code);
-                        }
-                    }
-                }
-                DnsCond::Ip { geoip: codes, .. } => {
-                    for code in codes {
-                        requirements.add_geoip(code);
-                    }
-                }
-                DnsCond::Sip { .. }
-                | DnsCond::Qtype { .. }
-                | DnsCond::Upstream { .. }
-                | DnsCond::Subtag { .. }
-                | DnsCond::ClashMode { .. }
-                | DnsCond::RuleSet { .. } => {}
-            }
-        }
-    }
-
     fn compile_conditions(
         conditions: &[DnsCond],
         modes: &[String],
-        assets: &GeoAssets<'_>,
         shared: &mut SharedMatchers,
         allow_sip: bool,
     ) -> anyhow::Result<Vec<CompiledCond>> {
@@ -275,7 +210,7 @@ mod compiler {
             .map(|condition| match condition {
                 DnsCond::Qname { not, matchers } => Ok(CompiledCond::Qname {
                     not: *not,
-                    qnames: compile_qname_set(matchers, assets, shared)?,
+                    qnames: compile_qname_set(matchers)?,
                 }),
                 DnsCond::Qtype { not, types } => Ok(CompiledCond::Qtype {
                     not: *not,
@@ -323,15 +258,14 @@ mod compiler {
                     not: *not,
                     names: names.clone(),
                 }),
-                DnsCond::Ip { not, cidrs, geoip } => {
-                    let mut nets = cidrs
+                DnsCond::Ip { not, cidrs } => {
+                    let nets = cidrs
                         .iter()
                         .map(|value| {
                             parse_ip_net_str(value)
                                 .ok_or_else(|| anyhow::anyhow!("invalid DNS response IP or CIDR"))
                         })
                         .collect::<anyhow::Result<Vec<_>>>()?;
-                    nets.extend(assets.geoip_nets(geoip));
                     Ok(CompiledCond::Ip {
                         not: *not,
                         trie: shared.trie(nets),
@@ -359,24 +293,17 @@ mod compiler {
             .collect()
     }
 
-    fn compile_qname_set(
-        matchers: &[DnsDomainMatcher],
-        assets: &GeoAssets<'_>,
-        shared: &mut SharedMatchers,
-    ) -> anyhow::Result<CompiledQnameSet> {
-        compile_qname_matchers(matchers.iter(), assets, shared)
+    fn compile_qname_set(matchers: &[DnsDomainMatcher]) -> anyhow::Result<CompiledQnameSet> {
+        compile_qname_matchers(matchers.iter())
     }
 
     fn compile_qname_matchers<'a>(
         matchers: impl IntoIterator<Item = &'a DnsDomainMatcher>,
-        assets: &GeoAssets<'_>,
-        shared: &mut SharedMatchers,
     ) -> anyhow::Result<CompiledQnameSet> {
         let mut full = Vec::new();
         let mut suffix = Vec::new();
         let mut keywords: Vec<Box<str>> = Vec::new();
         let mut regex_patterns: Vec<&str> = Vec::new();
-        let mut geosite = Vec::new();
         for matcher in matchers {
             match matcher {
                 DnsDomainMatcher::Full(value) => full.push(value.to_lowercase()),
@@ -385,12 +312,6 @@ mod compiler {
                 }
                 DnsDomainMatcher::Keyword(value) => keywords.push(value.as_str().into()),
                 DnsDomainMatcher::Regex(pattern) => regex_patterns.push(pattern.as_str()),
-                DnsDomainMatcher::Geosite(code) => {
-                    // `geosite_domains` already warns when a code expands to nothing.
-                    geosite.push(
-                        shared.geosite(code, || assets.geosite_domains(std::slice::from_ref(code))),
-                    );
-                }
             }
         }
         let regexes = CompiledRegexSet::build(regex_patterns.iter().copied()).map_err(|error| {
@@ -406,7 +327,6 @@ mod compiler {
             suffix: CompactDomainSet::from_vec(suffix),
             keywords: keywords.into_boxed_slice(),
             regexes,
-            geosite: geosite.into_boxed_slice(),
         })
     }
 
@@ -446,7 +366,7 @@ mod matcher {
     use std::net::IpAddr;
     use std::sync::Arc;
 
-    use honk_router::{BinaryLpmTrie, CompactDomainSet, CompiledRegexSet, GeositeMatcher};
+    use honk_router::{BinaryLpmTrie, CompactDomainSet, CompiledRegexSet};
 
     #[derive(Clone)]
     pub(super) struct CompiledQnameSet {
@@ -454,7 +374,6 @@ mod matcher {
         pub(super) suffix: CompactDomainSet,
         pub(super) keywords: Box<[Box<str>]>,
         pub(super) regexes: CompiledRegexSet,
-        pub(super) geosite: Box<[Arc<GeositeMatcher>]>,
     }
 
     impl CompiledQnameSet {
@@ -463,7 +382,6 @@ mod matcher {
                 || self.suffix.contains_dot_suffix(domain)
                 || self.keywords.iter().any(|kw| domain.contains(kw.as_ref()))
                 || self.regexes.is_match(domain)
-                || self.geosite.iter().any(|matcher| matcher.matches(domain))
         }
     }
 
@@ -661,7 +579,7 @@ use tracing::debug;
 use self::compiler::{CompiledRequestRule, CompiledResponseRule, compile, requirements};
 use self::config::{request_upstream, response_upstream};
 use self::matcher::{Evaluation, ResponseContext, eval_conditions};
-use honk_router::{GeoAssets, GeoRequirements, GeoSourceSet, SharedMatchers};
+use honk_router::SharedMatchers;
 
 /// Output of request routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -693,10 +611,6 @@ pub struct DnsRouter {
     response_fallback: DnsResponseAction,
     fixed_domain_ttl: HashMap<String, u32>,
     rule_count: usize,
-    geo_fingerprint: [u8; 32],
-    geo_requirements: GeoRequirements,
-    #[cfg(feature = "native-api")]
-    geo_assets: std::sync::Arc<[honk_router::GeoAssetSnapshot]>,
 }
 
 impl DnsRouter {
@@ -709,68 +623,35 @@ impl DnsRouter {
         fixed_domain_ttl: &HashMap<String, u32>,
     ) -> anyhow::Result<Self> {
         let request = config.effective_request();
-        let requirements = requirements(&request, &config.response);
-        let sources = GeoSourceSet::load(&requirements);
         Self::build(
             &request,
             &config.response,
             &honk_router::builtin_clash_modes(),
             fixed_domain_ttl,
-            &requirements,
-            &sources,
             &mut SharedMatchers::default(),
         )
     }
 
     pub fn new_from_dns_config(dns_config: &DnsConfig) -> anyhow::Result<Self> {
-        let request = dns_config.routing.effective_request();
-        let requirements = requirements(&request, &dns_config.routing.response);
-        let sources = GeoSourceSet::load(&requirements);
-        Self::build(
-            &request,
-            &dns_config.routing.response,
-            &honk_router::builtin_clash_modes(),
-            &dns_config.fixed_domain_ttl,
-            &requirements,
-            &sources,
-            &mut SharedMatchers::default(),
-        )
+        Self::new_with_modes(dns_config, &honk_router::builtin_clash_modes())
     }
 
-    pub fn geo_requirements(dns_config: &DnsConfig) -> GeoRequirements {
-        let request = dns_config.routing.effective_request();
-        requirements(&request, &dns_config.routing.response)
-    }
-
-    pub fn new_with_geo_sources(
-        dns_config: &DnsConfig,
-        modes: &[String],
-        geo_sources: &GeoSourceSet,
-    ) -> anyhow::Result<Self> {
-        Self::new_sharing(
-            dns_config,
-            modes,
-            geo_sources,
-            &mut SharedMatchers::default(),
-        )
+    pub fn new_with_modes(dns_config: &DnsConfig, modes: &[String]) -> anyhow::Result<Self> {
+        Self::new_sharing(dns_config, modes, &mut SharedMatchers::default())
     }
 
     /// Builds with matchers shared with the traffic router of the same build.
     pub fn new_sharing(
         dns_config: &DnsConfig,
         modes: &[String],
-        geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
         let request = dns_config.routing.effective_request();
-        let requirements = requirements(&request, &dns_config.routing.response);
         Self::build(
             &request,
             &dns_config.routing.response,
             modes,
             &dns_config.fixed_domain_ttl,
-            &requirements,
-            geo_sources,
             shared,
         )
     }
@@ -780,13 +661,9 @@ impl DnsRouter {
         response: &DnsResponseRouting,
         modes: &[String],
         fixed_domain_ttl: &HashMap<String, u32>,
-        requirements: &GeoRequirements,
-        geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
     ) -> anyhow::Result<Self> {
-        let uncached = requirements.without_geosite(|code| shared.has_geosite(code));
-        let assets = GeoAssets::from_sources(&uncached, geo_sources);
-        let compiled = compile(request, response, modes, &assets, shared)?;
+        let compiled = compile(request, response, modes, shared)?;
         Ok(Self {
             rule_count: request.rules.len() + response.rules.len(),
             request_rules: compiled.request_rules,
@@ -798,10 +675,6 @@ impl DnsRouter {
             observed_response_rules: compiled.observed_response_rules,
             response_fallback: response.fallback.clone(),
             fixed_domain_ttl: fixed_domain_ttl.clone(),
-            geo_fingerprint: geo_sources.fingerprint_for(requirements),
-            geo_requirements: requirements.clone(),
-            #[cfg(feature = "native-api")]
-            geo_assets: geo_sources.snapshots(requirements).into(),
         })
     }
 
@@ -993,32 +866,6 @@ impl DnsRouter {
 
     pub fn rule_count(&self) -> usize {
         self.rule_count
-    }
-
-    pub fn geo_fingerprint(&self) -> [u8; 32] {
-        self.geo_fingerprint
-    }
-
-    #[cfg(feature = "native-api")]
-    pub fn geo_assets(&self) -> &[honk_router::GeoAssetSnapshot] {
-        &self.geo_assets
-    }
-
-    pub fn geo_requirements_snapshot(&self) -> &GeoRequirements {
-        &self.geo_requirements
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn geosite_matchers(&self) -> Vec<&std::sync::Arc<honk_router::GeositeMatcher>> {
-        self.request_rules
-            .iter()
-            .flat_map(|rule| &rule.conditions)
-            .chain(self.response_rules.iter().flat_map(|rule| &rule.conditions))
-            .filter_map(|condition| match condition {
-                matcher::CompiledCond::Qname { qnames, .. } => Some(qnames.geosite.iter()),
-                _ => None,
-            })
-            .flatten()
-            .collect()
     }
 
     #[cfg(any(test, feature = "test-support"))]

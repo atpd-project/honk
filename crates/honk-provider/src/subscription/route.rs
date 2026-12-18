@@ -51,7 +51,7 @@ impl DownloadFailed {
     }
 
     /// The server answered with a client or server error, as an expired
-    /// subscription token does. Geodata stages the same statuses alike.
+    /// subscription token does.
     pub fn status(subscription: &Subscription, status: http::StatusCode, via: Option<Via>) -> Self {
         Self {
             status: Some(status),

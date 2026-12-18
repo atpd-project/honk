@@ -323,11 +323,13 @@ fn large_config(hosts_path: String) -> Config {
                     ..Default::default()
                 },
                 3 => RoutingCondition {
-                    geosite: vec![["google", "youtube", "geolocation-!cn"][index % 3].into()],
+                    domain_suffix: vec![
+                        ["google.com", "youtube.com", "example.org"][index % 3].into(),
+                    ],
                     ..Default::default()
                 },
                 _ => RoutingCondition {
-                    geo_ip: vec![["private", "cn", "us"][index % 3].into()],
+                    ip: vec![["10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"][index % 3].into()],
                     ..Default::default()
                 },
             };

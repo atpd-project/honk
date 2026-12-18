@@ -89,16 +89,6 @@ struct WireCondition {
     source_mac_address: Vec<String>,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_string_or_list"
-    )]
-    geoip: Vec<String>,
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deser_string_or_list"
-    )]
-    geosite: Vec<String>,
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deser_scalar_list"
     )]
     ip_version: Vec<String>,
@@ -241,8 +231,6 @@ impl WireCondition {
             process_name: c.process_name.clone(),
             mac: c.mac.clone(),
             source_mac_address: Vec::new(),
-            geoip: c.geo_ip.clone(),
-            geosite: c.geosite.clone(),
             ip_version: c.ip_version.clone(),
             dscp: c.dscp.clone(),
             clash_mode: c.clash_mode.clone(),
@@ -276,8 +264,6 @@ impl WireCondition {
             process_name: c.process_name.clone(),
             mac: c.mac.clone(),
             source_mac_address: Vec::new(),
-            geoip: c.geo_ip.clone(),
-            geosite: c.geosite.clone(),
             ip_version: c.ip_version.clone(),
             dscp: c.dscp.clone(),
             clash_mode: c.clash_mode.clone(),
@@ -310,8 +296,6 @@ impl WireCondition {
             && self.process_name.is_empty()
             && self.mac.is_empty()
             && self.source_mac_address.is_empty()
-            && self.geoip.is_empty()
-            && self.geosite.is_empty()
             && self.ip_version.is_empty()
             && self.dscp.is_empty()
             && self.clash_mode.is_empty()
@@ -333,8 +317,12 @@ impl WireCondition {
         self.source_port
             .extend(self.source_port_range.drain(..).map(normalize_port_range));
         self.mac.append(&mut self.source_mac_address);
-        if self.ip_is_private && !self.geoip.iter().any(|g| g == "private") {
-            self.geoip.push("private".to_owned());
+        if self.ip_is_private {
+            for cidr in PRIVATE_IP_CIDRS {
+                if !self.ip_cidr.iter().any(|c| c == cidr) {
+                    self.ip_cidr.push((*cidr).to_owned());
+                }
+            }
         }
         if self.source_ip_is_private {
             for cidr in PRIVATE_IP_CIDRS {
@@ -359,8 +347,6 @@ impl WireCondition {
             protocol: self.protocol,
             process_name: self.process_name,
             mac: self.mac,
-            geo_ip: self.geoip,
-            geosite: self.geosite,
             ip_version: self.ip_version,
             dscp: self.dscp,
             clash_mode: self.clash_mode,
@@ -390,8 +376,6 @@ impl WireCondition {
             protocol: self.protocol,
             process_name: self.process_name,
             mac: self.mac,
-            geo_ip: self.geoip,
-            geosite: self.geosite,
             ip_version: self.ip_version,
             dscp: self.dscp,
             clash_mode: self.clash_mode,
@@ -557,10 +541,6 @@ pub struct RoutingCondition {
     #[serde(default)]
     pub mac: Vec<String>,
     #[serde(default)]
-    pub geo_ip: Vec<String>,
-    #[serde(default)]
-    pub geosite: Vec<String>,
-    #[serde(default)]
     pub ip_version: Vec<String>,
     #[serde(default)]
     pub dscp: Vec<String>,
@@ -625,10 +605,6 @@ pub struct RoutingNotCondition {
     #[serde(default)]
     pub mac: Vec<String>,
     #[serde(default)]
-    pub geo_ip: Vec<String>,
-    #[serde(default)]
-    pub geosite: Vec<String>,
-    #[serde(default)]
     pub ip_version: Vec<String>,
     #[serde(default)]
     pub dscp: Vec<String>,
@@ -659,9 +635,7 @@ impl RoutingCondition {
             ("suffix", self.domain_suffix.as_slice()),
             ("keyword", self.domain_keyword.as_slice()),
             ("regex", self.domain_regex.as_slice()),
-            ("geosite", self.geosite.as_slice()),
             ("dip", self.ip.as_slice()),
-            ("geoip", self.geo_ip.as_slice()),
             ("src_ip", self.source_ip.as_slice()),
             ("dport", self.port.as_slice()),
             ("sport", self.source_port.as_slice()),
@@ -1037,17 +1011,16 @@ mod tests {
     #[test]
     fn clash_rule_parts_picks_first_condition_kind() {
         let cond = RoutingCondition {
-            geosite: vec!["category-dev".into()],
+            rule_set: vec!["category-dev".into()],
             ..Default::default()
         };
         assert_eq!(
             cond.clash_rule_parts(),
-            Some(("geosite", "category-dev".to_string()))
+            Some(("rule_set", "category-dev".to_string()))
         );
 
         let cond = RoutingCondition {
             ip: vec!["1.0.0.0/8".into()],
-            geo_ip: vec!["telegram".into()],
             ..Default::default()
         };
         assert_eq!(

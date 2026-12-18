@@ -296,7 +296,7 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                     writer.string(&exact(name, "condition upstream")?)?;
                 }
             }
-            DnsCond::Ip { not, cidrs, geoip } => {
+            DnsCond::Ip { not, cidrs } => {
                 writer.byte(3);
                 writer.byte(u8::from(*not));
                 writer.len(cidrs.len())?;
@@ -306,10 +306,6 @@ fn conditions(writer: &mut Writer, values: &[DnsCond]) -> Result<(), PolicyError
                             value: "<redacted>".into(),
                         })?;
                     writer.string(&network.to_string())?;
-                }
-                writer.len(geoip.len())?;
-                for value in geoip {
-                    writer.string(&exact(value, "GeoIP code")?)?;
                 }
             }
             DnsCond::RuleSet {
@@ -345,7 +341,6 @@ fn domain_matcher(writer: &mut Writer, matcher: &DnsDomainMatcher) -> Result<(),
             })?;
             (3, value.clone())
         }
-        DnsDomainMatcher::Geosite(value) => (4, exact(value, "geosite code")?),
     };
     writer.byte(kind);
     writer.string(&value)

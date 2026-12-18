@@ -10,7 +10,6 @@ mod datapath;
 pub(crate) mod dns;
 pub(crate) mod events;
 pub(crate) mod flows;
-pub(crate) mod geodata;
 mod groups;
 mod handlers;
 mod hashed_asset;
@@ -64,8 +63,6 @@ pub struct NativeState {
     security: security::Security,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
-    /// Stored geodata sources and the update schedule; absent without a state db.
-    pub(crate) geodata: Option<Arc<geodata::Sources>>,
     ui: Option<ui::Ui>,
     instance_id: String,
     started_at: SystemTime,
@@ -164,12 +161,11 @@ impl NativeState {
         started: Instant,
     ) -> anyhow::Result<Self> {
         let config = control.config_handle();
-        let (settings, mcp, geodata_file, clash_secret, data_dir) = {
+        let (settings, mcp, clash_secret, data_dir) = {
             let config = config.read().await;
             (
                 config.experimental.native_api.clone(),
                 config.mcp().cloned(),
-                config.experimental.assets.geodata.clone(),
                 config.experimental.clash_api.secret.clone(),
                 std::path::PathBuf::from(&config.global().data_dir),
             )
@@ -212,27 +208,12 @@ impl NativeState {
         } else {
             None
         };
-        let geodata = match control.state_db() {
-            Some(db) => match geodata::Sources::open(db, &settings, &geodata_file) {
-                Ok(sources) => Some(Arc::new(sources)),
-                Err(error @ geodata::SourcesError::ScheduleUnavailable) => return Err(error.into()),
-                Err(geodata::SourcesError::Storage(error)) => {
-                    tracing::warn!(
-                        %error,
-                        "geodata settings cannot be stored; geodata sources are not configurable"
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
         observation.telemetry.discover().await;
         let phase = control.observe_phase();
         observation.configuration.attach_phase(phase.clone());
         Ok(Self {
             security: security::Security::new(&settings, listen),
             auth,
-            geodata,
             ui: ui::load(&settings.ui).await?,
             settings,
             mcp,

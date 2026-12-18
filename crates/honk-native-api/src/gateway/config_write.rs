@@ -78,7 +78,7 @@ impl SourceFile {
             }
             (honk_core::configuration::digest(&bytes), bytes.len() as u64)
         } else {
-            // Only text needs its bytes whole; a geodata asset is hashed as it is read.
+            // Only text needs its bytes whole; binary files are hashed as they are read.
             stream_digest(&file, max_bytes)?
         };
         if metadata.len() != length

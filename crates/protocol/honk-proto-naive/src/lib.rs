@@ -246,7 +246,7 @@ async fn connect_tls_stream(
     node: &Node,
     tcp: Option<TcpStream>,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let tls = node
         .tls()
@@ -360,7 +360,7 @@ pub async fn dial_cold_stream(
     target_domain: Option<&str>,
     config: &NaiveConfig,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     let session = if config.quic {
         anyhow::ensure!(
@@ -399,7 +399,7 @@ pub async fn dial_pooled_stream(
     target_domain: Option<&str>,
     config: &NaiveConfig,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     if let Some(session) = pool.next_usable(config.quic) {
         match tokio::time::timeout(
@@ -452,7 +452,7 @@ pub async fn dial_naive_tcp(
     target: SocketAddr,
     target_domain: Option<&str>,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<ProxyStream> {
     let config = node
         .naive()
@@ -497,7 +497,7 @@ pub async fn dial_naive_with_tcp(
     target_domain: Option<&str>,
     tcp: TcpStream,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<ProxyStream> {
     let config = node
         .naive()
@@ -570,7 +570,7 @@ pub async fn warm_naive_pool(
     pool: &NaivePool,
     node: &Node,
     connect_timeout: Duration,
-    retain_io_error: fn(&io::Error) -> bool,
+    retain_io_error: fn(&io::Error) -> Option<io::Error>,
 ) -> anyhow::Result<()> {
     if pool.live_session_count() > 0 {
         return Ok(());

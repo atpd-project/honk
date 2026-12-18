@@ -597,5 +597,5 @@ pub fn increment_nonce(nonce: &mut [u8]) {
 }
 
 pub fn encode_target_address(target: SocketAddr, domain: Option<&str>) -> anyhow::Result<Vec<u8>> {
-    addr::encode_address(target, domain)
+    addr::encode_address(target, domain).map_err(Into::into)
 }

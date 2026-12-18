@@ -197,7 +197,11 @@ impl DnsCache {
                 "DNS cache capacity clamped"
             );
         }
-        let shard_count = capacity.min(MAX_CACHE_SHARDS);
+        let shard_count = if capacity >= MAX_CACHE_SHARDS * 4 {
+            MAX_CACHE_SHARDS
+        } else {
+            capacity.min(16)
+        };
         let quotient = capacity / shard_count;
         let remainder = capacity % shard_count;
         let shards = (0..shard_count)

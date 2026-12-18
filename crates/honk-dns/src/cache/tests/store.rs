@@ -182,10 +182,15 @@ fn entry_count_eviction_releases_answer_bytes() {
 
 #[test]
 fn shard_capacities_sum_exactly_and_clamp_count() {
-    for capacity in (1..=65).chain([10_000, 99_999, 100_000]) {
+    for capacity in (1..=33).chain([255, 256, 10_000, 99_999, 100_000]) {
         let cache = DnsCache::new(capacity);
         let capacities = cache.shard_capacities();
-        assert_eq!(capacities.len(), capacity.min(64));
+        let expected_shards = if capacity >= 256 {
+            64
+        } else {
+            capacity.min(16)
+        };
+        assert_eq!(capacities.len(), expected_shards);
         assert_eq!(capacities.iter().sum::<usize>(), capacity);
         assert!(capacities.windows(2).all(|pair| pair[0] >= pair[1]));
         assert!(capacities.windows(2).all(|pair| pair[0] - pair[1] <= 1));

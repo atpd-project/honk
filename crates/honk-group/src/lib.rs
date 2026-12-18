@@ -1,3 +1,12 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::clone_on_ref_ptr,
+        clippy::redundant_clone,
+        clippy::needless_collect
+    )
+)]
+
 //! Outbound group selection, alive tracking, route health, and URLTest probing.
 //!
 //! ## Modules

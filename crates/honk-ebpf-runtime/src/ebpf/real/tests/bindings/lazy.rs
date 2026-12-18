@@ -102,12 +102,13 @@ fn start_with_read(
 
 impl Started {
     /// The watcher's reconcile, continuing from startup's episode state.
-    fn watch(&mut self) -> Watch {
+    fn watch(&mut self) -> Watch<()> {
         let (commands, _rx) = mpsc::channel(4);
         Watch::new(
             self.ebpf.clone(),
             self.config.clone(),
             commands,
+            || (),
             Reconciler::default(),
             self.degradations.clone(),
             self.handoff.take().expect("watch once").state,
@@ -520,6 +521,7 @@ fn watcher_binds_on_an_event_from_the_subscription_startup_opened() {
                 started.ebpf.clone(),
                 started.config.clone(),
                 commands,
+                || TestNetworkChanged,
                 started.degradations.clone(),
                 handoff,
             );

@@ -56,6 +56,7 @@ fn watcher_reconcile_binds_reprograms_writes_accept_ra_and_releases() {
             ebpf.clone(),
             Arc::new(RwLock::new(Arc::new(config))),
             commands,
+            || (),
             Reconciler::default(),
             Arc::default(),
             InterfaceState::default(),

@@ -76,11 +76,11 @@ class PrepareTests(unittest.TestCase):
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(calls, [
             ["test", "-p", "honk-core", "--features", "ebpf,native-api", "--lib",
-             "--test", "ebpf_datapath_test", "--no-run", "--message-format=json"],
+             "--test", "ebpf_datapath_test", "--no-run", "--message-format=json-render-diagnostics"],
             ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native-api", "--lib",
-             "--no-run", "--message-format=json"],
-            ["test", "-p", "honk-nfqueue", "--lib", "--no-run", "--message-format=json"],
-            ["test", "-p", "honk-outbound", "--lib", "--no-run", "--message-format=json"],
+             "--no-run", "--message-format=json-render-diagnostics"],
+            ["test", "-p", "honk-nfqueue", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+            ["test", "-p", "honk-outbound", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
         ])
 
     def test_each_cargo_failure_stops_preparation(self):

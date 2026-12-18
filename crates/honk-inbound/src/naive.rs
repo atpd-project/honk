@@ -16,10 +16,11 @@ use tracing::debug;
 
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
 
-pub async fn spawn(
+pub(crate) async fn spawn(
     cfg: NaiveInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    mut shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
     let auth_headers: Arc<Vec<(String, String)>> = Arc::new(
         cfg.effective_users()
@@ -36,37 +37,76 @@ pub async fn spawn(
     }
     let tls_acceptor = crate::tls::ServerTlsAcceptor::from_tls_config(cfg.tls.as_ref(), "naive")?;
     let listener = crate::bind_tcp_listener(listen).await?;
+    let limiter = crate::InboundConnLimiter::default_limits();
     let name = cfg.tag.clone();
 
     Ok(tokio::spawn(async move {
         loop {
-            let (stream, peer) = match listener.accept().await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    debug!(inbound = %name, error = %err, "naive accept error");
-                    continue;
-                }
+            let (stream, peer) = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                res = crate::accept_with_backoff(&listener) => match res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        debug!(inbound = %name, error = %err, "naive accept error");
+                        break;
+                    }
+                },
+            };
+            let Some(permit) = limiter.try_acquire(peer.ip()) else {
+                debug!(inbound = %name, %peer, "naive connection limit reached; dropping");
+                continue;
             };
             let _ = stream.set_nodelay(true);
             let tls_acceptor = tls_acceptor.clone();
             let auth_headers = Arc::clone(&auth_headers);
             let router = Arc::clone(&router);
             let name = name.clone();
+            let mut conn_shutdown = shutdown.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let carrier: Box<dyn honk_adapter::AsyncReadWrite> = match tls_acceptor {
-                    Some(acceptor) => match acceptor.accept(stream).await {
-                        Ok(Some(crate::tls::AcceptedTlsStream::Standard(s))) => Box::new(s),
-                        Ok(Some(crate::tls::AcceptedTlsStream::Reality(s))) => Box::new(s),
-                        Ok(None) => return,
-                        Err(err) => {
-                            debug!(inbound = %name, %peer, error = %err, "naive TLS accept failed");
-                            return;
+                    Some(acceptor) => {
+                        let is_reality =
+                            matches!(acceptor, crate::tls::ServerTlsAcceptor::Reality(_));
+                        let accept_res = if is_reality {
+                            tokio::select! {
+                                _ = conn_shutdown.cancelled() => return,
+                                res = acceptor.accept(stream) => Ok(res),
+                            }
+                        } else {
+                            tokio::select! {
+                                _ = conn_shutdown.cancelled() => return,
+                                res = tokio::time::timeout(
+                                    crate::DEFAULT_HANDSHAKE_TIMEOUT,
+                                    acceptor.accept(stream),
+                                ) => res,
+                            }
+                        };
+                        match accept_res {
+                            Ok(Ok(Some(crate::tls::AcceptedTlsStream::Standard(s)))) => Box::new(s),
+                            Ok(Ok(Some(crate::tls::AcceptedTlsStream::Reality(s)))) => Box::new(s),
+                            Ok(Ok(None)) => return,
+                            Ok(Err(err)) => {
+                                debug!(inbound = %name, %peer, error = %err, "naive TLS accept failed");
+                                return;
+                            }
+                            Err(_) => {
+                                debug!(inbound = %name, %peer, "naive TLS handshake timed out");
+                                return;
+                            }
                         }
-                    },
+                    }
                     None => Box::new(stream),
                 };
-                if let Err(err) =
-                    serve_h2_connection(carrier, peer, auth_headers, name.clone(), router).await
+                if let Err(err) = serve_h2_connection(
+                    carrier,
+                    peer,
+                    auth_headers,
+                    name.clone(),
+                    router,
+                    conn_shutdown,
+                )
+                .await
                 {
                     debug!(inbound = %name, %peer, error = %err, "naive H2 connection ended");
                 }
@@ -127,20 +167,33 @@ async fn serve_h2_connection<S>(
     auth_headers: Arc<Vec<(String, String)>>,
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
+    mut shutdown: crate::InboundShutdown,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let mut conn = h2::server::Builder::new()
+    let handshake = h2::server::Builder::new()
         .initial_window_size(4 * 1024 * 1024)
         .initial_connection_window_size(8 * 1024 * 1024)
         .max_frame_size(64 * 1024)
         .max_concurrent_streams(1024)
-        .handshake::<S, Bytes>(carrier)
-        .await
-        .map_err(io::Error::other)?;
+        .handshake::<S, Bytes>(carrier);
+    let mut conn = tokio::select! {
+        _ = shutdown.cancelled() => return Ok(()),
+        res = tokio::time::timeout(crate::DEFAULT_HANDSHAKE_TIMEOUT, handshake) => {
+            res.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "naive H2 handshake timed out"))?
+                .map_err(io::Error::other)?
+        }
+    };
 
-    while let Some(res) = conn.accept().await {
+    loop {
+        let next = tokio::select! {
+            _ = shutdown.cancelled() => return Ok(()),
+            res = conn.accept() => res,
+        };
+        let Some(res) = next else {
+            break;
+        };
         let (req, mut respond) = match res {
             Ok(pair) => pair,
             Err(err) => return Err(io::Error::other(err)),
@@ -148,6 +201,7 @@ where
         let auth_headers = Arc::clone(&auth_headers);
         let router = Arc::clone(&router);
         let inbound_name = inbound_name.clone();
+        let mut stream_shutdown = shutdown.clone();
         tokio::spawn(async move {
             if req.method() != http::Method::CONNECT {
                 let resp = http::Response::builder()
@@ -221,7 +275,10 @@ where
             };
             let h2_io = H2ConnectStream::new(req.into_body(), send_stream);
             let client_stream = NaivePaddingStream::new(h2_io, padding_type);
-            relay_bidirectional(client_stream, outbound, &inbound_name).await;
+            tokio::select! {
+                _ = stream_shutdown.cancelled() => {}
+                _ = relay_bidirectional(client_stream, outbound, &inbound_name) => {}
+            }
         });
     }
     Ok(())
@@ -366,6 +423,7 @@ mod tests {
         let auth_headers = Arc::new(vec![("alice".to_owned(), auth.clone())]);
         let peer: SocketAddr = "127.0.0.1:46000".parse().unwrap();
 
+        let (_shutdown_tx, shutdown) = crate::InboundShutdown::new_pair();
         let server_task = tokio::spawn(async move {
             serve_h2_connection(
                 server_io,
@@ -373,6 +431,7 @@ mod tests {
                 auth_headers,
                 "naive-in".to_owned(),
                 Arc::new(EchoRouter),
+                shutdown,
             )
             .await
         });

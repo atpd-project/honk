@@ -42,18 +42,192 @@ mod vless;
 #[cfg(feature = "server-inbounds")]
 mod vmess;
 
+use std::collections::HashMap;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use honk_adapter::AsyncReadWrite;
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::InboundConfig;
+use parking_lot::Mutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+
+/// Default handshake timeout applied to inbound TLS/protocol handshakes.
+#[allow(dead_code)]
+pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default idle timeout for unauthenticated REALITY fallback splice tunnels.
+#[allow(dead_code)]
+pub(crate) const FALLBACK_SPLICE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default maximum concurrent inbound connections per listener.
+#[allow(dead_code)]
+pub(crate) const DEFAULT_MAX_INBOUND_CONNS: usize = 4096;
+/// Default maximum concurrent inbound connections from a single source IP.
+#[allow(dead_code)]
+pub(crate) const DEFAULT_MAX_CONNS_PER_IP: usize = 256;
+
+/// Shared shutdown signal broadcast to inbound listeners and their active
+/// connection tasks when [`InboundServer::shutdown`] or [`Drop`] runs.
+#[derive(Clone, Debug)]
+pub(crate) struct InboundShutdown {
+    rx: watch::Receiver<bool>,
+}
+
+impl InboundShutdown {
+    #[allow(dead_code)]
+    pub(crate) fn new_pair() -> (watch::Sender<bool>, Self) {
+        let (tx, rx) = watch::channel(false);
+        (tx, Self { rx })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_triggered(&self) -> bool {
+        *self.rx.borrow()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn cancelled(&mut self) {
+        if *self.rx.borrow() {
+            return;
+        }
+        let _ = self.rx.wait_for(|&stopped| stopped).await;
+    }
+}
+
+/// Global + per-source-IP inbound connection concurrency limiter with RAII release.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub(crate) struct InboundConnLimiter {
+    global: Arc<Semaphore>,
+    per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    max_per_ip: usize,
+}
+
+/// RAII connection permit returned by [`InboundConnLimiter::try_acquire`].
+#[allow(dead_code)]
+pub(crate) struct ConnPermit {
+    _global: OwnedSemaphorePermit,
+    per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        let mut map = self.per_ip.lock();
+        if let Some(count) = map.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl InboundConnLimiter {
+    pub(crate) fn new(max_total: usize, max_per_ip: usize) -> Self {
+        Self {
+            global: Arc::new(Semaphore::new(max_total)),
+            per_ip: Arc::new(Mutex::new(HashMap::new())),
+            max_per_ip,
+        }
+    }
+
+    pub(crate) fn default_limits() -> Self {
+        Self::new(DEFAULT_MAX_INBOUND_CONNS, DEFAULT_MAX_CONNS_PER_IP)
+    }
+
+    pub(crate) fn try_acquire(&self, ip: IpAddr) -> Option<ConnPermit> {
+        if self.max_per_ip == 0 {
+            return None;
+        }
+        let global = Arc::clone(&self.global).try_acquire_owned().ok()?;
+        let ip = normalize_ip(ip);
+        let mut map = self.per_ip.lock();
+        let count = map.entry(ip).or_insert(0);
+        if *count >= self.max_per_ip {
+            return None;
+        }
+        *count += 1;
+        Some(ConnPermit {
+            _global: global,
+            per_ip: Arc::clone(&self.per_ip),
+            ip,
+        })
+    }
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+fn is_transient_accept_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        return matches!(
+            code,
+            libc::EMFILE
+                | libc::ENFILE
+                | libc::ENOBUFS
+                | libc::ENOMEM
+                | libc::ECONNABORTED
+                | libc::EPROTO
+        );
+    }
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error() {
+        // WSAEMFILE (10024), WSAENOBUFS (10055)
+        return matches!(code, 10024 | 10055);
+    }
+    false
+}
+
+/// Accepts a TCP connection with exponential backoff (5ms..500ms) on transient
+/// resource/handshake errors (`EMFILE`/`ENFILE`/`ECONNABORTED`, etc.) so an
+/// accept loop never spins at 100% CPU under FD exhaustion.
+#[allow(dead_code)]
+pub(crate) async fn accept_with_backoff(
+    listener: &tokio::net::TcpListener,
+) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    const INITIAL_BACKOFF: Duration = Duration::from_millis(5);
+    const MAX_BACKOFF: Duration = Duration::from_millis(500);
+    let mut backoff = INITIAL_BACKOFF;
+    loop {
+        match listener.accept().await {
+            Ok(pair) => return Ok(pair),
+            Err(err) if is_transient_accept_error(&err) => {
+                warn!(
+                    error = %err,
+                    backoff_ms = backoff.as_millis() as u64,
+                    "transient TCP accept error; backing off"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
 
 /// Manages active inbound server listeners and aborts them cleanly on drop.
 pub struct InboundServer {
     tasks: Vec<JoinHandle<()>>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl InboundServer {
@@ -61,7 +235,24 @@ impl InboundServer {
         inbounds: &[InboundConfig],
         router: Arc<dyn InboundRouter>,
     ) -> anyhow::Result<Self> {
-        let mut tasks = Vec::new();
+        let (shutdown_tx, shutdown) = InboundShutdown::new_pair();
+        let mut server = Self {
+            tasks: Vec::new(),
+            shutdown_tx,
+        };
+        if let Err(err) = server.start_all(inbounds, router, shutdown).await {
+            server.abort_and_drain().await;
+            return Err(err);
+        }
+        Ok(server)
+    }
+
+    async fn start_all(
+        &mut self,
+        inbounds: &[InboundConfig],
+        router: Arc<dyn InboundRouter>,
+        shutdown: InboundShutdown,
+    ) -> anyhow::Result<()> {
         for cfg in inbounds {
             cfg.validate().map_err(anyhow::Error::msg)?;
             let cfg = cfg.clone();
@@ -70,7 +261,7 @@ impl InboundServer {
                 continue;
             }
             if let InboundConfig::Tun(tun_cfg) = cfg {
-                tasks.push(tun::spawn(*tun_cfg, router).await?);
+                self.tasks.push(tun::spawn(*tun_cfg, router).await?);
                 continue;
             }
             let listen = cfg.listen_addr().map_err(anyhow::Error::msg)?;
@@ -84,52 +275,54 @@ impl InboundServer {
             );
             match cfg {
                 InboundConfig::Mixed(c) => {
-                    tasks.push(mixed::spawn(*c, listen, router).await?);
+                    self.tasks.push(mixed::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Ss(c) => {
                     if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
                     {
-                        tasks.extend(ss2022::spawn(*c, listen, cipher, router).await?);
+                        self.tasks
+                            .extend(ss2022::spawn(*c, listen, cipher, router).await?);
                     } else {
-                        tasks.extend(ss::spawn(*c, listen, router).await?);
+                        self.tasks.extend(ss::spawn(*c, listen, router).await?);
                     }
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Vless(c) => {
-                    tasks.push(vless::spawn(*c, listen, router).await?);
+                    self.tasks.push(vless::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Vmess(c) => {
-                    tasks.push(vmess::spawn(*c, listen, router).await?);
+                    self.tasks.push(vmess::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Hysteria2(c) => {
-                    tasks.push(hysteria2::spawn(*c, listen, router).await?);
+                    self.tasks.push(hysteria2::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Trojan(c) => {
-                    tasks.push(trojan::spawn(*c, listen, router).await?);
+                    self.tasks.push(trojan::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::AnyTls(c) => {
-                    tasks.push(anytls::spawn(*c, listen, router).await?);
+                    self.tasks.push(anytls::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Tuic(c) => {
-                    tasks.push(tuic::spawn(*c, listen, router).await?);
+                    self.tasks.push(tuic::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Naive(c) => {
-                    tasks.push(naive::spawn(*c, listen, router).await?);
+                    self.tasks
+                        .push(naive::spawn(*c, listen, router, shutdown.clone()).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::Snell(c) => {
-                    tasks.push(snell::spawn(*c, listen, router).await?);
+                    self.tasks.push(snell::spawn(*c, listen, router).await?);
                 }
                 #[cfg(feature = "server-inbounds")]
                 InboundConfig::ShadowTls(c) => {
-                    tasks.push(shadow_tls::spawn(*c, listen).await?);
+                    self.tasks.push(shadow_tls::spawn(*c, listen).await?);
                 }
                 #[cfg(not(feature = "server-inbounds"))]
                 InboundConfig::Ss(_)
@@ -150,34 +343,47 @@ impl InboundServer {
                     unreachable!("handled before listen_addr")
                 }
                 InboundConfig::Redirect(c) => {
-                    tasks.push(redirect::spawn(c, listen, router).await?);
+                    self.tasks
+                        .push(redirect::spawn(c, listen, router, shutdown.clone()).await?);
                 }
                 InboundConfig::TProxy(c) => {
-                    tasks.extend(tproxy::spawn(c, listen, router).await?);
+                    self.tasks.extend(tproxy::spawn(c, listen, router).await?);
                 }
                 InboundConfig::Direct(c) => {
-                    tasks.extend(direct::spawn(c, listen, router).await?);
+                    self.tasks.extend(direct::spawn(c, listen, router).await?);
                 }
                 InboundConfig::Cloudflared(c) => {
-                    tasks.push(cloudflared::spawn(c, listen, router).await?);
+                    self.tasks
+                        .push(cloudflared::spawn(c, listen, router).await?);
                 }
             }
         }
-        Ok(Self { tasks })
+        Ok(())
     }
 
-    pub fn shutdown(mut self) {
+    fn stop_all(&mut self) {
+        let _ = self.shutdown_tx.send(true);
         for task in self.tasks.drain(..) {
             task.abort();
         }
+    }
+
+    async fn abort_and_drain(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        for task in self.tasks.drain(..) {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_all();
     }
 }
 
 impl Drop for InboundServer {
     fn drop(&mut self) {
-        for task in self.tasks.drain(..) {
-            task.abort();
-        }
+        self.stop_all();
     }
 }
 
@@ -1152,5 +1358,153 @@ mod relay_downcast_tests {
         assert!((*boxed).as_any().is::<TcpStream>());
         let tcp = boxed.into_any().downcast::<TcpStream>();
         assert!(tcp.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use honk_config::inbound::MixedInboundConfig;
+    use tokio::net::TcpListener;
+
+    struct NoopRouter;
+
+    #[async_trait]
+    impl InboundRouter for NoopRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+    }
+
+    #[tokio::test]
+    async fn start_rolls_back_previous_listeners_on_partial_failure() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port1 = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = blocker.local_addr().unwrap().port();
+
+        let inbounds = vec![
+            InboundConfig::Mixed(Box::new(MixedInboundConfig {
+                tag: "m1".to_owned(),
+                listen: Some("127.0.0.1".to_owned()),
+                listen_port: Some(port1),
+                udp: false,
+                ..Default::default()
+            })),
+            InboundConfig::Mixed(Box::new(MixedInboundConfig {
+                tag: "m2".to_owned(),
+                listen: Some("127.0.0.1".to_owned()),
+                listen_port: Some(port2),
+                udp: false,
+                ..Default::default()
+            })),
+        ];
+
+        let res = InboundServer::start(&inbounds, Arc::new(NoopRouter)).await;
+        assert!(res.is_err(), "second inbound should fail on port conflict");
+
+        let rebound = TcpListener::bind(("127.0.0.1", port1)).await;
+        assert!(
+            rebound.is_ok(),
+            "first listener must be aborted and its port rebound immediately after rollback"
+        );
+        drop(blocker);
+    }
+
+    #[test]
+    fn conn_limiter_enforces_global_and_per_ip_caps_with_raii_release() {
+        let limiter = InboundConnLimiter::new(3, 2);
+        let ip_a: IpAddr = "127.0.0.1".parse().unwrap();
+        let ip_a_v6_mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let ip_b: IpAddr = "127.0.0.2".parse().unwrap();
+
+        let p1 = limiter.try_acquire(ip_a).expect("first permit for ip_a");
+        let p2 = limiter.try_acquire(ip_a).expect("second permit for ip_a");
+        assert!(
+            limiter.try_acquire(ip_a).is_none(),
+            "per-IP cap must reject 3rd permit for ip_a"
+        );
+        assert!(
+            limiter.try_acquire(ip_a_v6_mapped).is_none(),
+            "IPv4-mapped IPv6 must share ip_a per-IP bucket"
+        );
+
+        let p3 = limiter.try_acquire(ip_b).expect("first permit for ip_b");
+        assert!(
+            limiter.try_acquire(ip_b).is_none(),
+            "global cap (3) must reject 4th total permit"
+        );
+
+        drop(p1);
+        let p4 = limiter
+            .try_acquire(ip_a)
+            .expect("dropping p1 must release both global and per-IP capacity");
+        assert!(limiter.try_acquire(ip_b).is_none());
+
+        drop(p2);
+        drop(p3);
+        drop(p4);
+        assert!(
+            limiter.per_ip.lock().is_empty(),
+            "per-IP map must clean up zero-count entries on drop"
+        );
+        assert_eq!(limiter.global.available_permits(), 3);
+    }
+
+    #[tokio::test]
+    async fn shutdown_signals_cancellation_and_aborts_tracked_tasks() {
+        let (shutdown_tx, mut child_shutdown) = InboundShutdown::new_pair();
+        let (child_done_tx, child_done_rx) = tokio::sync::oneshot::channel();
+        let child_task = tokio::spawn(async move {
+            child_shutdown.cancelled().await;
+            assert!(child_shutdown.is_triggered());
+            let _ = child_done_tx.send(());
+        });
+
+        let (tracked_dropped_tx, tracked_dropped_rx) = tokio::sync::oneshot::channel();
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let tracked_task = tokio::spawn(async move {
+            let _guard = DropSignal(Some(tracked_dropped_tx));
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+
+        let server = InboundServer {
+            tasks: vec![tracked_task],
+            shutdown_tx,
+        };
+        server.shutdown();
+
+        tokio::time::timeout(Duration::from_secs(2), child_done_rx)
+            .await
+            .expect("child task should observe shutdown cancellation promptly")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), tracked_dropped_rx)
+            .await
+            .expect("tracked listener task should be aborted promptly")
+            .unwrap();
+        child_task.await.unwrap();
     }
 }

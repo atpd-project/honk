@@ -12,7 +12,7 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use base64::{Engine as _, engine::general_purpose};
@@ -91,8 +91,11 @@ pub(crate) async fn accept(
     mut stream: TcpStream,
     cfg: &RealityServerConfig,
 ) -> io::Result<RealityAcceptResult> {
+    let handshake_deadline = tokio::time::Instant::now() + crate::DEFAULT_HANDSHAKE_TIMEOUT;
     let mut record_hdr = [0u8; 5];
-    stream.read_exact(&mut record_hdr).await?;
+    tokio::time::timeout_at(handshake_deadline, stream.read_exact(&mut record_hdr))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "REALITY handshake timed out"))??;
     let record_len = u16::from_be_bytes([record_hdr[3], record_hdr[4]]) as usize;
     if record_hdr[0] != TLS_RECORD_HANDSHAKE || record_len == 0 || record_len > MAX_CLIENT_HELLO_LEN
     {
@@ -104,7 +107,9 @@ pub(crate) async fn accept(
 
     let mut raw = vec![0u8; 5 + record_len];
     raw[..5].copy_from_slice(&record_hdr);
-    stream.read_exact(&mut raw[5..]).await?;
+    tokio::time::timeout_at(handshake_deadline, stream.read_exact(&mut raw[5..]))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "REALITY handshake timed out"))??;
 
     let handshake = &raw[5..];
     let Some(auth_key) = authenticate_client_hello(handshake, cfg) else {
@@ -114,17 +119,112 @@ pub(crate) async fn accept(
 
     let acceptor = build_ephemeral_acceptor(&auth_key).map_err(io::Error::other)?;
     let prepended = PrependStream::new(stream, raw);
-    let tls_stream = tokio_boring::accept(&acceptor, prepended)
-        .await
-        .map_err(|e| io::Error::other(format!("REALITY BoringSSL accept failed: {e}")))?;
+    let tls_stream = tokio::time::timeout_at(
+        handshake_deadline,
+        tokio_boring::accept(&acceptor, prepended),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "REALITY handshake timed out"))?
+    .map_err(|e| io::Error::other(format!("REALITY BoringSSL accept failed: {e}")))?;
     Ok(RealityAcceptResult::Authenticated(tls_stream))
 }
 
-async fn fallback_splice(mut client: TcpStream, initial: &[u8], dest: &str) -> io::Result<()> {
-    let mut remote = TcpStream::connect(dest).await?;
+async fn fallback_splice(client: TcpStream, initial: &[u8], dest: &str) -> io::Result<()> {
+    fallback_splice_with_timeout(
+        client,
+        initial,
+        dest,
+        crate::DEFAULT_HANDSHAKE_TIMEOUT,
+        crate::FALLBACK_SPLICE_IDLE_TIMEOUT,
+    )
+    .await
+}
+
+async fn fallback_splice_with_timeout(
+    mut client: TcpStream,
+    initial: &[u8],
+    dest: &str,
+    connect_timeout: Duration,
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    let mut remote = tokio::time::timeout(connect_timeout, TcpStream::connect(dest))
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "REALITY fallback connect timed out",
+            )
+        })??;
     let _ = remote.set_nodelay(true);
-    remote.write_all(initial).await?;
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
+    tokio::time::timeout(connect_timeout, remote.write_all(initial))
+        .await
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "REALITY fallback write timed out")
+        })??;
+    let _ = copy_bidirectional_idle_timeout(&mut client, &mut remote, idle_timeout).await;
+    Ok(())
+}
+
+async fn copy_bidirectional_idle_timeout<A, B>(
+    a: &mut A,
+    b: &mut B,
+    idle_timeout: Duration,
+) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut a_buf = [0u8; 16 * 1024];
+    let mut b_buf = [0u8; 16 * 1024];
+    let mut a_eof = false;
+    let mut b_eof = false;
+    let sleep = tokio::time::sleep(idle_timeout);
+    tokio::pin!(sleep);
+
+    while !(a_eof && b_eof) {
+        tokio::select! {
+            _ = &mut sleep => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "REALITY fallback splice idle timeout",
+                ));
+            }
+            res = a.read(&mut a_buf), if !a_eof => {
+                match res? {
+                    0 => {
+                        a_eof = true;
+                        let _ = b.shutdown().await;
+                    }
+                    n => {
+                        tokio::time::timeout(idle_timeout, b.write_all(&a_buf[..n]))
+                            .await
+                            .map_err(|_| io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "REALITY fallback splice write timed out",
+                            ))??;
+                        sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    }
+                }
+            }
+            res = b.read(&mut b_buf), if !b_eof => {
+                match res? {
+                    0 => {
+                        b_eof = true;
+                        let _ = a.shutdown().await;
+                    }
+                    n => {
+                        tokio::time::timeout(idle_timeout, a.write_all(&b_buf[..n]))
+                            .await
+                            .map_err(|_| io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "REALITY fallback splice write timed out",
+                            ))??;
+                        sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -499,5 +599,58 @@ mod tests {
         let cert = X509::from_der(&der).expect("BoringSSL parses synthesized REALITY cert");
         assert_eq!(cert.public_key().unwrap().id(), Id::ED25519);
         assert_eq!(cert.signature().as_slice(), expected_sig.as_slice());
+    }
+
+    #[tokio::test]
+    async fn fallback_splice_idle_timeout_terminates_idle_connection() {
+        let (mut a_srv, _a_cli) = tokio::io::duplex(1024);
+        let (mut b_srv, _b_cli) = tokio::io::duplex(1024);
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            copy_bidirectional_idle_timeout(&mut a_srv, &mut b_srv, Duration::from_millis(50)),
+        )
+        .await
+        .expect("idle timeout must fire promptly")
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+
+        let dest_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dest_addr = dest_listener.local_addr().unwrap();
+        let dest_task = tokio::spawn(async move {
+            let (mut remote, _) = dest_listener.accept().await.unwrap();
+            let mut init = [0u8; 5];
+            remote.read_exact(&mut init).await.unwrap();
+            assert_eq!(&init, b"GET /");
+            // Stay idle until fallback_splice closes the connection on timeout.
+            let mut eof = [0u8; 1];
+            let n = remote.read(&mut eof).await.unwrap();
+            assert_eq!(n, 0);
+        });
+
+        let front_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_addr = front_listener.local_addr().unwrap();
+        let (client_hold, accepted) =
+            tokio::join!(TcpStream::connect(front_addr), front_listener.accept());
+        let _client_hold = client_hold.unwrap();
+        let (server_side, _) = accepted.unwrap();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            fallback_splice_with_timeout(
+                server_side,
+                b"GET /",
+                &dest_addr.to_string(),
+                Duration::from_secs(1),
+                Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("fallback_splice_with_timeout must terminate idle connection")
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), dest_task)
+            .await
+            .expect("dest peer must observe EOF after idle timeout")
+            .unwrap();
     }
 }

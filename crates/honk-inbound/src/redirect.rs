@@ -94,54 +94,71 @@ mod platform {
         cfg: RedirectInboundConfig,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
+        mut shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<JoinHandle<()>> {
         let listener = crate::bind_tcp_listener(listen).await?;
+        let limiter = crate::InboundConnLimiter::default_limits();
         let name = cfg.tag;
         Ok(tokio::spawn(async move {
             loop {
-                match listener.accept().await {
-                    Ok((stream, src_addr)) => {
-                        let _ = stream.set_nodelay(true);
-                        let router = Arc::clone(&router);
-                        let name = name.clone();
-                        tokio::spawn(async move {
-                            let orig_dst = match original_dst(&stream) {
-                                Ok(dst) if stream.local_addr().ok() != Some(dst) => dst,
-                                Ok(dst) => {
-                                    debug!(
-                                        inbound = %name,
-                                        %src_addr,
-                                        %dst,
-                                        "ignoring direct non-redirected connection to listener"
-                                    );
-                                    return;
-                                }
-                                Err(err) => {
-                                    debug!(inbound = %name, %src_addr, error = %err, "redirect SO_ORIGINAL_DST lookup failed");
-                                    return;
-                                }
-                            };
-                            let meta = InboundMeta {
-                                inbound_name: name.clone(),
-                                inbound_type: "redirect",
-                                protocol: "redirect",
-                                auth_user: None,
-                                src_addr,
-                            };
-                            match router.open_tcp(&meta, &TargetAddr::Ip(orig_dst)).await {
-                                Ok(upstream) => {
-                                    crate::relay_bidirectional(stream, upstream, &name).await;
-                                }
-                                Err(err) => {
-                                    debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP dial failed");
-                                }
+                let (stream, src_addr) = tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    res = crate::accept_with_backoff(&listener) => match res {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            warn!(inbound = %name, error = %err, "redirect TCP accept error");
+                            break;
+                        }
+                    },
+                };
+                let Some(permit) = limiter.try_acquire(src_addr.ip()) else {
+                    debug!(inbound = %name, %src_addr, "redirect connection limit reached; dropping");
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                let router = Arc::clone(&router);
+                let name = name.clone();
+                let mut conn_shutdown = shutdown.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let orig_dst = match original_dst(&stream) {
+                        Ok(dst) if stream.local_addr().ok() != Some(dst) => dst,
+                        Ok(dst) => {
+                            debug!(
+                                inbound = %name,
+                                %src_addr,
+                                %dst,
+                                "ignoring direct non-redirected connection to listener"
+                            );
+                            return;
+                        }
+                        Err(err) => {
+                            debug!(inbound = %name, %src_addr, error = %err, "redirect SO_ORIGINAL_DST lookup failed");
+                            return;
+                        }
+                    };
+                    let meta = InboundMeta {
+                        inbound_name: name.clone(),
+                        inbound_type: "redirect",
+                        protocol: "redirect",
+                        auth_user: None,
+                        src_addr,
+                    };
+                    let upstream = tokio::select! {
+                        _ = conn_shutdown.cancelled() => return,
+                        res = router.open_tcp(&meta, &TargetAddr::Ip(orig_dst)) => match res {
+                            Ok(u) => u,
+                            Err(err) => {
+                                debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP dial failed");
+                                return;
                             }
-                        });
+                        },
+                    };
+                    tokio::select! {
+                        _ = conn_shutdown.cancelled() => {}
+                        _ = crate::relay_bidirectional(stream, upstream, &name) => {}
                     }
-                    Err(err) => {
-                        warn!(inbound = %name, error = %err, "redirect TCP accept error");
-                    }
-                }
+                });
             }
         }))
     }
@@ -161,6 +178,7 @@ mod platform {
         _cfg: RedirectInboundConfig,
         _listen: SocketAddr,
         _router: Arc<dyn InboundRouter>,
+        _shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<JoinHandle<()>> {
         anyhow::bail!("redirect inbound (SO_ORIGINAL_DST) is only supported on Linux")
     }
@@ -170,8 +188,9 @@ pub(crate) async fn spawn(
     cfg: RedirectInboundConfig,
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
-    platform::spawn(cfg, listen, router).await
+    platform::spawn(cfg, listen, router, shutdown).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -25,6 +25,9 @@ pub mod util;
 
 pub use dialer::{Dialer, OutboundDialer};
 pub use quic::boring as quic_boring;
-pub use stream::{Http1Head, PrependStream, ProxyStream, read_http1_head};
+pub use stream::{
+    FramePoison, FrameWrite, Http1Head, PrependStream, ProxyStream, network_allows_udp,
+    read_http1_head,
+};
 pub use tasks::AbortOnDrop;
 pub use util::{connect_marked, connect_marked_addr, connect_outbound, udp_marked_bind};

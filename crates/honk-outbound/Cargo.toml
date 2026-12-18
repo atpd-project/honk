@@ -13,9 +13,13 @@ honk-ebpf-common.workspace = true
 honk-transport.workspace = true
 honk-proto-direct.workspace = true
 honk-proto-http.workspace = true
+honk-proto-naive = { workspace = true, optional = true }
+honk-proto-shadowsocks.workspace = true
 honk-proto-shadowtls.workspace = true
+honk-proto-snell.workspace = true
 honk-proto-socks.workspace = true
 honk-proto-tailscale.workspace = true
+honk-proto-trojan.workspace = true
 honk-proto-wireguard = { workspace = true, optional = true }
 honk-proto-masque = { workspace = true, optional = true }
 tokio.workspace = true
@@ -68,6 +72,7 @@ h3-quinn.workspace = true
 
 [dev-dependencies]
 honk-proto-shadowtls = { workspace = true, features = ["test-util"] }
+honk-proto-snell = { workspace = true, features = ["test-util"] }
 honk-transport = { workspace = true, features = ["test-util"] }
 chrono.workspace = true
 rcgen.workspace = true
@@ -82,6 +87,8 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
+default = ["with-naive-outbound"]
+with-naive-outbound = ["dep:honk-proto-naive"]
 tailscale = [
     "honk-proto-tailscale/tailscale",
     "dep:honk-proto-wireguard",

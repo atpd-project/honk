@@ -1,0 +1,20 @@
+[package]
+name = "honk-proto-trojan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-proto-shadowsocks.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

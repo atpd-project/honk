@@ -1,0 +1,24 @@
+[package]
+name = "honk-proto-naive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-proto-http.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

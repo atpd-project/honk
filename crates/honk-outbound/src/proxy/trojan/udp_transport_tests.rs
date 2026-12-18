@@ -1,6 +1,8 @@
+use super::super::addr;
 use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Independent peer-side codec: addresses are spelled out byte by byte so
 /// the production encoder and decoder are not what verifies each other.
@@ -69,17 +71,7 @@ fn transport_over<S: AsyncReadWrite + 'static>(
     target: SocketAddr,
     domain: Option<&str>,
 ) -> TrojanUdpTransport {
-    let (rd, wr) = tokio::io::split(Box::new(stream) as Box<dyn AsyncReadWrite>);
-    TrojanUdpTransport {
-        writer: tokio::sync::Mutex::new(wr),
-        poison: crate::proxy::FramePoison::default(),
-        reader: tokio::sync::Mutex::new(rd),
-        addr_header: addr::encode_address(target, domain).unwrap(),
-        domain: domain.map(Box::from),
-        relay_addr: target,
-        exit: None,
-        tls_handoff: Some(false),
-    }
+    TrojanUdpTransport::from_stream(Box::new(stream), target, domain, Some(false)).unwrap()
 }
 
 /// send_packet frames `addr|len|CRLF|payload`; recv_packet unframes the

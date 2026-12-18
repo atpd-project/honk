@@ -62,9 +62,13 @@ honk-platform = { path = "crates/honk-platform" }
 honk-proto-direct = { path = "crates/protocol/honk-proto-direct" }
 honk-proto-http = { path = "crates/protocol/honk-proto-http" }
 honk-proto-masque = { path = "crates/protocol/honk-proto-masque" }
+honk-proto-naive = { path = "crates/protocol/honk-proto-naive" }
+honk-proto-shadowsocks = { path = "crates/protocol/honk-proto-shadowsocks" }
 honk-proto-shadowtls = { path = "crates/protocol/honk-proto-shadowtls" }
+honk-proto-snell = { path = "crates/protocol/honk-proto-snell" }
 honk-proto-socks = { path = "crates/protocol/honk-proto-socks" }
 honk-proto-tailscale = { path = "crates/protocol/honk-proto-tailscale" }
+honk-proto-trojan = { path = "crates/protocol/honk-proto-trojan" }
 honk-proto-wireguard = { path = "crates/protocol/honk-proto-wireguard" }
 honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }

@@ -1,7 +1,5 @@
 use super::*;
-use crate::proxy::shadowsocks::{
-    CipherConf, ShadowsocksHandler, hkdf_sha1_derive, increment_nonce,
-};
+use crate::{CipherConf, hkdf_sha1_derive, increment_nonce, master_key};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const METHOD: &str = "aes-128-gcm";
@@ -41,7 +39,7 @@ async fn authenticated_stream_corruption_is_a_node_failure() {
         .unwrap();
     let (mut peer, _) = listener.accept().await.unwrap();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let (send, recv) = ciphers(&master, &[7; 16], &[9; 16]);
     let mut stream = legacy_stream(client, send, recv);
     peer.write_all(&[0; 18]).await.unwrap();
@@ -49,9 +47,11 @@ async fn authenticated_stream_corruption_is_a_node_failure() {
         .await
         .unwrap()
         .unwrap_err();
-    assert_eq!(
-        crate::ScoreOutcome::from_io_error(&error),
-        crate::ScoreOutcome::NodeFailure
+    assert!(
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<honk_transport::error::NodeFailure>())
+            .is_some()
     );
 }
 
@@ -63,7 +63,7 @@ async fn poll_write_contract_under_backpressure() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![7u8; conf.salt_len];
     let s2c_salt = vec![9u8; conf.salt_len];
     let (send_cipher, peer_read_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
@@ -79,7 +79,7 @@ async fn poll_write_contract_under_backpressure() {
         let mut pending_len = None;
         let mut nonce = vec![0u8; 12];
         let conf = CipherConf::for_method(METHOD).unwrap();
-        let m = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+        let m = master_key(PASSWORD, conf.key_len);
         let mut subkey = vec![0u8; conf.key_len];
         hkdf_sha1_derive(&m, &peer_salt, &mut subkey);
         let read_cipher = AeadCipher::new(METHOD, &subkey).unwrap();
@@ -140,7 +140,7 @@ async fn legacy_deferred_response_salt() {
 
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let m = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+        let m = master_key(PASSWORD, conf.key_len);
         // Client salt, then the header chunk (sealed).
         let mut c2s_salt = vec![0u8; conf.salt_len];
         sock.read_exact(&mut c2s_salt).await.unwrap();
@@ -190,7 +190,7 @@ async fn legacy_deferred_response_salt() {
     });
 
     let node_server = TcpStream::connect(addr).await.unwrap();
-    let send_master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let send_master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![7u8; conf.salt_len];
     let mut send_subkey = vec![0u8; conf.key_len];
     hkdf_sha1_derive(&send_master, &c2s_salt, &mut send_subkey);
@@ -229,7 +229,7 @@ async fn truncated_tail_is_unexpected_eof() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![7u8; conf.salt_len];
     let s2c_salt = vec![9u8; conf.salt_len];
     let (send_cipher, peer_read_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
@@ -245,7 +245,7 @@ async fn truncated_tail_is_unexpected_eof() {
     // Manually place a truncated chunk into the recv path: seal a chunk
     // with the peer's cipher, feed only half of it via the socket.
     let mut sealed = Vec::new();
-    let peer_master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let peer_master = master_key(PASSWORD, conf.key_len);
     let mut sub = vec![0u8; conf.key_len];
     hkdf_sha1_derive(&peer_master, &s2c_salt, &mut sub);
     let s2c = AeadCipher::new(METHOD, &sub).unwrap();
@@ -269,10 +269,11 @@ async fn tcp_carrier_samples_transport_pressure() {
         .await
         .unwrap();
     let (mut peer, _) = listener.accept().await.unwrap();
-    let quality = std::sync::Arc::new(crate::transport_quality::TransportQuality::default());
+    let quality =
+        std::sync::Arc::new(honk_transport::transport_quality::TransportQuality::default());
     quality.enable();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let (send, recv) = ciphers(&master, &[7; 16], &[9; 16]);
     let mut stream = quality
         .scope(async move { legacy_stream(client, send, recv) })
@@ -348,14 +349,14 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
         ) -> (
             Self::Read,
             Self::Write,
-            crate::transport_quality::tcp::TcpPressure,
+            honk_transport::transport_quality::tcp::TcpPressure,
         ) {
             let (duplex, _) = tokio::io::duplex(64);
             let (rd, _) = tokio::io::split(duplex);
             (
                 rd,
                 self,
-                crate::transport_quality::tcp::TcpPressure::default(),
+                honk_transport::transport_quality::tcp::TcpPressure::default(),
             )
         }
 
@@ -365,7 +366,7 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
     }
 
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![7u8; conf.salt_len];
     let s2c_salt = vec![9u8; conf.salt_len];
     let (send_cipher, dummy_recv) = ciphers(&master, &c2s_salt, &s2c_salt);
@@ -378,7 +379,7 @@ async fn poll_write_pipelines_partial_flushes_without_reordering() {
     };
     let mut stream = SsStream::<PartialFlushTransport> {
         write_half: transport,
-        pressure: crate::transport_quality::tcp::TcpPressure::default(),
+        pressure: honk_transport::transport_quality::tcp::TcpPressure::default(),
         peer_authenticated: true,
         read_half: None,
         send_cipher,
@@ -454,7 +455,7 @@ async fn idle_ss_stream_defers_batch_allocations_and_seals_aligned_batch() {
     let mut server_sock = accept.await.unwrap();
 
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let (send, recv) = ciphers(&master, &[7; 16], &[9; 16]);
     let mut stream = legacy_stream(client, send, recv);
 
@@ -551,14 +552,14 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
         ) -> (
             Self::Read,
             Self::Write,
-            crate::transport_quality::tcp::TcpPressure,
+            honk_transport::transport_quality::tcp::TcpPressure,
         ) {
             let (duplex, _) = tokio::io::duplex(64);
             let (rd, _) = tokio::io::split(duplex);
             (
                 rd,
                 self,
-                crate::transport_quality::tcp::TcpPressure::default(),
+                honk_transport::transport_quality::tcp::TcpPressure::default(),
             )
         }
 
@@ -568,7 +569,7 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
     }
 
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let (send_cipher, dummy_recv) = ciphers(&master, &[7; 16], &[9; 16]);
     let (verify_cipher, _) = ciphers(&master, &[7; 16], &[9; 16]);
 
@@ -577,7 +578,7 @@ async fn poll_write_pipelines_when_flush_pends_at_zero_offset() {
             sent: Vec::new(),
             pending: true,
         },
-        pressure: crate::transport_quality::tcp::TcpPressure::default(),
+        pressure: honk_transport::transport_quality::tcp::TcpPressure::default(),
         peer_authenticated: true,
         read_half: None,
         send_cipher,
@@ -652,7 +653,7 @@ async fn ss2022_64k_chunks_with_small_caller_buffer_do_not_stall() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![7u8; conf.salt_len];
     let s2c_salt = vec![9u8; conf.salt_len];
     let (send_cipher, recv_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
@@ -710,7 +711,7 @@ async fn carry_fast_path_decrypts_unaligned_chunks_and_detects_truncated_eof() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![3u8; conf.salt_len];
     let s2c_salt = vec![5u8; conf.salt_len];
     let (send_cipher, recv_cipher) = ciphers(&master, &c2s_salt, &s2c_salt);
@@ -794,7 +795,7 @@ async fn carry_fast_path_decrypts_unaligned_chunks_and_detects_truncated_eof() {
 #[tokio::test]
 async fn ss2022_direct_decrypt_handles_fragmentation_zero_len_and_truncated_eof() {
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let c2s_salt = vec![11u8; conf.salt_len];
     let s2c_salt = vec![13u8; conf.salt_len];
 
@@ -954,12 +955,12 @@ fn poll_read_coalesces_bulk_chunks_and_preserves_trailing_errors() {
         ) -> (
             Self::Read,
             Self::Write,
-            crate::transport_quality::tcp::TcpPressure,
+            honk_transport::transport_quality::tcp::TcpPressure,
         ) {
             (
                 self,
                 tokio::io::sink(),
-                crate::transport_quality::tcp::TcpPressure::default(),
+                honk_transport::transport_quality::tcp::TcpPressure::default(),
             )
         }
 
@@ -986,7 +987,7 @@ fn poll_read_coalesces_bulk_chunks_and_preserves_trailing_errors() {
     };
 
     let conf = CipherConf::for_method(METHOD).unwrap();
-    let master = ShadowsocksHandler::master_key(PASSWORD, conf.key_len);
+    let master = master_key(PASSWORD, conf.key_len);
     let mut cx = Context::from_waker(std::task::Waker::noop());
 
     // 1. Legacy copy_direct coalesces two 16,383-byte chunks and surfaces a trailing error after progress.

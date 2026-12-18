@@ -19,10 +19,11 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::aead::{Aead, NONCE_LEN, TAG_LEN};
 use super::cipher::snell_kdf;
-use super::handler::SnellHandler;
+use super::dial::open_tcp_udp_stream;
 use super::udp::SnellUdpTransport;
 use super::v4::increment_nonce;
-use crate::proxy::{FramePoison, MultiTargetTransport, PacketTransport};
+use honk_adapter::{MultiTargetTransport, PacketTransport};
+use honk_transport::FramePoison;
 
 const HEADER_VERSION: u8 = 4;
 const REQUEST_VERSION: u8 = 1;
@@ -359,7 +360,7 @@ impl SnellQuicProxyTransport {
         target: SocketAddr,
     ) -> io::Result<tokio::task::AbortHandle> {
         let tx = self.recv_tx.clone();
-        crate::runtime::spawn_owned(async move {
+        honk_transport::tasks::spawn_owned(async move {
             let mut buf = vec![0u8; MAX_DATAGRAM_BYTES];
             while let Ok(n) = socket.recv(&mut buf).await {
                 if n == 0 {
@@ -378,7 +379,7 @@ impl SnellQuicProxyTransport {
         transport: Arc<SnellUdpTransport>,
     ) -> io::Result<tokio::task::AbortHandle> {
         let tx = self.recv_tx.clone();
-        crate::runtime::spawn_owned(async move {
+        honk_transport::tasks::spawn_owned(async move {
             let mut buf = vec![0u8; MAX_DATAGRAM_BYTES];
             while let Ok((n, from)) = transport.recv_packet(&mut buf).await {
                 if tx.send((buf[..n].to_vec(), from)).await.is_err() {
@@ -438,7 +439,7 @@ impl MultiTargetTransport for SnellQuicProxyTransport {
         if data.is_empty() {
             return Ok(());
         }
-        let effective_domain = crate::proxy::addr::dialed_name(self.domain.as_deref(), domain);
+        let effective_domain = honk_transport::addr::dialed_name(self.domain.as_deref(), domain);
         if effective_domain.is_some_and(|name| name.len() > 255) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -467,10 +468,12 @@ impl MultiTargetTransport for SnellQuicProxyTransport {
                 {
                     state.quic_sockets.remove(&oldest_key);
                 }
-                use crate::dialer::Dialer as _;
-                let std_sock =
-                    crate::dialer::OutboundDialer::from_node(&self.node, self.connect_timeout)
-                        .bind_udp_std(self.server_addr.is_ipv6())?;
+                use honk_transport::dialer::Dialer as _;
+                let std_sock = honk_transport::dialer::OutboundDialer::from_node(
+                    &self.node,
+                    self.connect_timeout,
+                )
+                .bind_udp_std(self.server_addr.is_ipv6())?;
                 std_sock.connect(self.server_addr)?;
                 std_sock.set_nonblocking(true)?;
                 let socket = Arc::new(tokio::net::UdpSocket::from_std(std_sock)?);
@@ -529,14 +532,10 @@ impl MultiTargetTransport for SnellQuicProxyTransport {
             if let Some(existing) = self.state.lock().await.tcp_fallback.clone() {
                 existing
             } else {
-                let opened = SnellHandler::open_tcp_udp_stream(
-                    &self.node,
-                    target,
-                    effective_domain,
-                    self.connect_timeout,
-                )
-                .await
-                .map_err(|e| io::Error::other(format!("snell quic proxy fallback: {e}")))?;
+                let opened =
+                    open_tcp_udp_stream(&self.node, target, effective_domain, self.connect_timeout)
+                        .await
+                        .map_err(|e| io::Error::other(format!("snell quic proxy fallback: {e}")))?;
                 let reader = self.spawn_tcp_reader(Arc::clone(&opened))?;
                 let mut state = self.state.lock().await;
                 state.tcp_fallback = Some(Arc::clone(&opened));

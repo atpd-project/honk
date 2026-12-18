@@ -448,12 +448,13 @@ async fn official_vision_peers_switch_inner_tls_to_direct() {
         tls.skip_cert_verify = true;
         tls.sni = Some("localhost".into());
         let timeout = std::time::Duration::from_secs(5);
-        let vision = VLessHandler::new()
-            .dial(&node, target, None, timeout)
-            .await
-            .unwrap()
-            .into_vision_splice()
-            .unwrap();
+        let vision = crate::proxy::vless::VisionSplice::from_proxy_stream(
+            VLessHandler::new()
+                .dial(&node, target, None, timeout)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let raw_ready = vision.ready_signal();
         let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
         connector.set_verify(SslVerifyMode::NONE);

@@ -834,17 +834,18 @@ async fn vision_downlink_direct_drains_buffered_tls_plaintext_before_the_raw_soc
 
     let node = vision_node("06060606-0606-0606-0606-060606060606", port);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let mut vision = VLessHandler::new()
-            .dial(
-                &node,
-                "127.0.0.1:443".parse().unwrap(),
-                None,
-                std::time::Duration::from_secs(5),
-            )
-            .await
-            .unwrap()
-            .into_vision_splice()
-            .unwrap();
+        let mut vision = crate::proxy::vless::VisionSplice::from_proxy_stream(
+            VLessHandler::new()
+                .dial(
+                    &node,
+                    "127.0.0.1:443".parse().unwrap(),
+                    None,
+                    std::time::Duration::from_secs(5),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let ready = vision.ready_signal();
         vision.write_all(&inner_hello).await.unwrap();
         vision.flush().await.unwrap();
@@ -941,17 +942,18 @@ async fn vision_downlink_direct_returns_read_ahead_raw_bytes_before_lending_the_
 
     let node = vision_node("06060606-0606-0606-0606-060606060606", port);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let mut vision = VLessHandler::new()
-            .dial(
-                &node,
-                "127.0.0.1:443".parse().unwrap(),
-                None,
-                std::time::Duration::from_secs(5),
-            )
-            .await
-            .unwrap()
-            .into_vision_splice()
-            .unwrap();
+        let mut vision = crate::proxy::vless::VisionSplice::from_proxy_stream(
+            VLessHandler::new()
+                .dial(
+                    &node,
+                    "127.0.0.1:443".parse().unwrap(),
+                    None,
+                    std::time::Duration::from_secs(5),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let ready = vision.ready_signal();
         vision.write_all(&inner_hello).await.unwrap();
         vision.flush().await.unwrap();

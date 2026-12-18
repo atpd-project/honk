@@ -1,0 +1,523 @@
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use honk_adapter::{AsyncReadWrite, MultiTargetTransport};
+use honk_config::node::Node;
+use honk_transport::dialer::{Dialer as _, OutboundDialer};
+use honk_transport::obfs::{HttpObfs, TlsObfs};
+use honk_transport::{ProxyStream, network_allows_udp};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::TcpStream;
+use tracing::debug;
+
+use crate::pool::{PoolStream, SnellPool};
+use crate::protocol::{
+    Snell, connect_request_with_user, udp_request_with_user, write_header_with_user,
+    write_udp_header_with_user,
+};
+use crate::quic_proxy::SnellQuicProxyTransport;
+use crate::udp::SnellUdpTransport;
+use crate::v3::SnellV3Cipher;
+use crate::v6::{SnellV6Mode, V6Codec};
+
+/// What Snell version label the handler uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnellVersion {
+    V3,
+    V4,
+    V5,
+    V6,
+}
+
+impl SnellVersion {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            3 => Some(Self::V3),
+            4 => Some(Self::V4),
+            5 => Some(Self::V5),
+            6 => Some(Self::V6),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V3 => "v3",
+            Self::V4 => "v4",
+            Self::V5 => "v5",
+            Self::V6 => "v6",
+        }
+    }
+}
+
+/// Local half-close progress. It ends at the flushed zero chunk: every
+/// Snell server version aborts the whole session on transport EOF, dropping
+/// any reply the upstream has yet to send, so the write side stays open until
+/// the connection is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalHalfClose {
+    Open,
+    WritingZero,
+    FlushingZero,
+    Sent,
+    Failed,
+}
+
+/// Stream wrapping `Snell<Box<dyn AsyncReadWrite>>` with half-close zero-chunk emission on `poll_shutdown`
+/// and connection reuse pool return on `Drop`.
+pub struct SnellStream {
+    inner: Option<Snell<Box<dyn AsyncReadWrite>>>,
+    local_half_close: LocalHalfClose,
+    pool: Option<Arc<SnellPool>>,
+    reuse_failed: bool,
+}
+
+impl std::fmt::Debug for SnellStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnellStream")
+            .field("inner", &self.inner)
+            .field("local_half_close", &self.local_half_close)
+            .field("pool", &self.pool.is_some())
+            .field("reuse_failed", &self.reuse_failed)
+            .finish()
+    }
+}
+
+impl SnellStream {
+    pub fn new(inner: Snell<Box<dyn AsyncReadWrite>>) -> Self {
+        Self {
+            inner: Some(inner),
+            local_half_close: LocalHalfClose::Open,
+            pool: None,
+            reuse_failed: false,
+        }
+    }
+
+    pub fn pooled(inner: Snell<Box<dyn AsyncReadWrite>>, pool: Arc<SnellPool>) -> Self {
+        Self {
+            inner: Some(inner),
+            local_half_close: LocalHalfClose::Open,
+            pool: Some(pool),
+            reuse_failed: false,
+        }
+    }
+
+    pub fn inner_mut(&mut self) -> Option<&mut Snell<Box<dyn AsyncReadWrite>>> {
+        self.inner.as_mut()
+    }
+}
+
+impl AsyncRead for SnellStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "snell stream closed",
+            )));
+        };
+        let result = Pin::new(inner).poll_read(cx, buf);
+        if matches!(&result, Poll::Ready(Err(_))) {
+            self.reuse_failed = true;
+        }
+        result
+    }
+}
+
+impl AsyncWrite for SnellStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "snell stream closed",
+            )));
+        };
+        let result = Pin::new(inner).poll_write(cx, buf);
+        if matches!(&result, Poll::Ready(Err(_))) {
+            self.reuse_failed = true;
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "snell stream closed",
+            )));
+        };
+        let result = Pin::new(inner).poll_flush(cx);
+        if matches!(&result, Poll::Ready(Err(_))) {
+            self.reuse_failed = true;
+        }
+        result
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        loop {
+            match this.local_half_close {
+                LocalHalfClose::Open => {
+                    this.local_half_close = LocalHalfClose::WritingZero;
+                }
+                LocalHalfClose::WritingZero => {
+                    let Some(inner) = this.inner.as_mut() else {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::NotConnected,
+                            "snell stream closed",
+                        )));
+                    };
+                    match Pin::new(inner).poll_write(cx, &[]) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(Err(e)) => {
+                            this.local_half_close = LocalHalfClose::Failed;
+                            this.reuse_failed = true;
+                            return Poll::Ready(Err(e));
+                        }
+                        Poll::Ready(Ok(n)) if n > 0 => continue,
+                        Poll::Ready(Ok(_)) => {
+                            this.local_half_close = LocalHalfClose::FlushingZero;
+                        }
+                    }
+                }
+                LocalHalfClose::FlushingZero => {
+                    let Some(inner) = this.inner.as_mut() else {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::NotConnected,
+                            "snell stream closed",
+                        )));
+                    };
+                    match Pin::new(inner).poll_flush(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(Err(e)) => {
+                            this.local_half_close = LocalHalfClose::Failed;
+                            this.reuse_failed = true;
+                            return Poll::Ready(Err(e));
+                        }
+                        Poll::Ready(Ok(())) => {
+                            this.local_half_close = LocalHalfClose::Sent;
+                        }
+                    }
+                }
+                LocalHalfClose::Sent => return Poll::Ready(Ok(())),
+                LocalHalfClose::Failed => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "snell: previous shutdown attempt failed",
+                    )));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SnellStream {
+    fn drop(&mut self) {
+        let (Some(mut snell), Some(pool)) = (self.inner.take(), self.pool.take()) else {
+            return;
+        };
+        if !self.reuse_failed
+            && snell.peer_half_closed()
+            && matches!(self.local_half_close, LocalHalfClose::Sent)
+        {
+            snell.reset_reply_state();
+            pool.put(snell);
+        }
+    }
+}
+
+pub fn build_snell(
+    node: &Node,
+    stream: Box<dyn AsyncReadWrite>,
+) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
+    build_snell_with_mode(node, stream, false)
+}
+
+pub fn build_snell_with_mode(
+    node: &Node,
+    stream: Box<dyn AsyncReadWrite>,
+    stream_mode: bool,
+) -> anyhow::Result<(Snell<Box<dyn AsyncReadWrite>>, SnellVersion)> {
+    let config = node
+        .snell()
+        .ok_or_else(|| anyhow::anyhow!("missing snell config"))?;
+    let psk = config
+        .psk
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("snell: psk is required"))?;
+    if psk.is_empty() {
+        anyhow::bail!("snell: psk must not be empty");
+    }
+
+    let version = config.version.unwrap_or(4);
+    let version = SnellVersion::from_u8(version)
+        .ok_or_else(|| anyhow::anyhow!("snell: unsupported version {version}"))?;
+
+    let mode = match config.mode.as_deref() {
+        Some(m) => {
+            SnellV6Mode::parse(m).ok_or_else(|| anyhow::anyhow!("snell: invalid v6 mode '{m}'"))?
+        }
+        None => SnellV6Mode::Default,
+    };
+    if version != SnellVersion::V6 && config.mode.is_some() {
+        anyhow::bail!("snell: mode is only supported with version 6");
+    }
+
+    let host = || {
+        config
+            .obfs_host
+            .clone()
+            .unwrap_or_else(|| node.host().to_string())
+    };
+    let stream: Box<dyn AsyncReadWrite> = match config.obfs.as_deref() {
+        None => stream,
+        Some(_) if version == SnellVersion::V6 => {
+            anyhow::bail!("snell: obfs is not supported by snell v6")
+        }
+        Some("http") => {
+            let uri = config.obfs_uri.as_deref().unwrap_or("/");
+            Box::new(HttpObfs::new_with_uri(
+                stream,
+                host(),
+                node.port,
+                uri.to_owned(),
+            )?)
+        }
+        Some("tls") => Box::new(TlsObfs::new(stream, host())?),
+        Some(other) => anyhow::bail!("snell: unsupported obfs mode '{other}'"),
+    };
+
+    let psk_bytes: Arc<[u8]> = Arc::from(psk.as_bytes());
+    let snell = match version {
+        SnellVersion::V3 => {
+            let cipher = match config.cipher.as_deref() {
+                Some(c) => SnellV3Cipher::parse(c)
+                    .ok_or_else(|| anyhow::anyhow!("snell: unsupported v3 cipher '{c}'"))?,
+                None => SnellV3Cipher::Aes128Gcm,
+            };
+            Snell::new_v3_with_cipher(stream, psk_bytes, cipher)
+        }
+        SnellVersion::V4 | SnellVersion::V5 => Snell::new(stream, psk_bytes),
+        SnellVersion::V6 => {
+            let codec = V6Codec::new(mode, psk.as_bytes());
+            if stream_mode {
+                Snell::new_v6_stream(stream, psk_bytes, codec)
+            } else {
+                Snell::new_v6(stream, psk_bytes, codec)
+            }
+        }
+    };
+    Ok((snell, version))
+}
+
+pub async fn open_udp_transport(
+    node: &Node,
+    target: SocketAddr,
+    domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<dyn MultiTargetTransport>> {
+    if !network_allows_udp(node) {
+        anyhow::bail!(
+            "Snell UDP: node network {:?} does not include \"udp\"",
+            node.network()
+        );
+    }
+    if let Some(config) = node.snell()
+        && config.quic_proxy
+        && config.version.unwrap_or(4) >= 5
+    {
+        let psk = config
+            .psk
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("snell: psk is required"))?;
+        let resolution = honk_transport::bootstrap::resolve(node.host());
+        let (resolved, selection) =
+            honk_transport::flow_observation::observe_resolution(resolution).await;
+        let ip = resolved?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("snell quic_proxy: resolved no addresses"))?;
+        if let Some(selection) = selection {
+            selection.selected_ip(ip);
+        }
+        let server_addr = SocketAddr::new(ip, node.port);
+        let psk_bytes: Arc<[u8]> = Arc::from(psk.as_bytes());
+        let userkey = config.userkey.as_deref().unwrap_or("").as_bytes().to_vec();
+        return Ok(Arc::new(SnellQuicProxyTransport::new(
+            node.clone(),
+            target,
+            domain,
+            psk_bytes,
+            userkey,
+            server_addr,
+            connect_timeout,
+        )));
+    }
+    Ok(open_tcp_udp_stream(node, target, domain, connect_timeout).await?)
+}
+
+pub async fn open_tcp_udp_stream(
+    node: &Node,
+    target: SocketAddr,
+    domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<Arc<SnellUdpTransport>> {
+    if !network_allows_udp(node) {
+        anyhow::bail!(
+            "Snell UDP: node network {:?} does not include \"udp\"",
+            node.network()
+        );
+    }
+    let addr = format!("{}:{}", node.host(), node.port);
+    debug!("Snell UDP: connecting to {} for target {}", addr, target);
+    let stream = OutboundDialer::from_node(node, connect_timeout)
+        .dial_tcp(&addr)
+        .await?;
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+    let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
+    let (mut snell, version) = build_snell(node, boxed)?;
+
+    let userkey = node.snell().and_then(|c| c.userkey.as_deref());
+    if version == SnellVersion::V6 {
+        snell.defer_request(udp_request_with_user(userkey)?)?;
+        snell.flush().await?;
+    } else {
+        write_udp_header_with_user(&mut snell, userkey).await?;
+    }
+    snell.read_reply().await?;
+
+    Ok(Arc::new(SnellUdpTransport::new(snell, target, domain)))
+}
+
+pub async fn dial_tcp(
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    let addr = format!("{}:{}", node.host(), node.port);
+    debug!("Snell: connecting to {} for target {}", addr, target);
+    let stream = OutboundDialer::from_node(node, connect_timeout)
+        .dial_tcp(&addr)
+        .await?;
+    dial_with_tcp(node, target, target_domain, stream, connect_timeout).await
+}
+
+pub async fn dial_with_tcp(
+    node: &Node,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    stream: TcpStream,
+    _connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+
+    let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
+    let (mut snell, version) = build_snell_with_mode(node, boxed, true)?;
+
+    let (host, port) = if let Some(domain) = target_domain {
+        (domain.to_string(), target.port())
+    } else {
+        (target.ip().to_string(), target.port())
+    };
+
+    let userkey = node.snell().and_then(|c| c.userkey.as_deref());
+    if version == SnellVersion::V6 {
+        let req = connect_request_with_user(&host, port, true, userkey)?;
+        snell.defer_request(req)?;
+    } else {
+        write_header_with_user(&mut snell, &host, port, false, userkey).await?;
+    }
+
+    let wrapped = SnellStream::new(snell);
+    Ok(ProxyStream {
+        stream: Box::new(wrapped),
+        target_addr: target,
+        target_domain: target_domain.map(str::to_string),
+    })
+}
+
+pub async fn dial_pooled(
+    node: &Node,
+    pool: Arc<SnellPool>,
+    target: SocketAddr,
+    target_domain: Option<&str>,
+    connect_timeout: Duration,
+) -> anyhow::Result<ProxyStream> {
+    let config = node.snell();
+    let host = target_domain.map_or_else(|| target.ip().to_string(), str::to_string);
+    let port = target.port();
+    let userkey = config.and_then(|c| c.userkey.as_deref());
+    let v6_request = config
+        .is_some_and(|c| c.version == Some(6))
+        .then(|| connect_request_with_user(&host, port, true, userkey))
+        .transpose()?;
+    let into_stream = |snell| ProxyStream {
+        stream: Box::new(SnellStream::pooled(snell, Arc::clone(&pool))),
+        target_addr: target,
+        target_domain: target_domain.map(str::to_string),
+    };
+
+    while let Some(mut snell) = pool.take_idle() {
+        snell.reset_reply_state();
+        if let Err(e) = start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await
+        {
+            debug!("snell: pooled connection unusable: {e}");
+            continue;
+        }
+        if let Some(observer) = honk_transport::flow_observation::current() {
+            observer.publish(
+                honk_transport::flow_observation::FlowEvent::TransportAttached {
+                    server_addr: None,
+                    resolution_location:
+                        honk_transport::flow_observation::ResolutionLocation::Reused,
+                },
+            );
+        }
+        return Ok(into_stream(snell));
+    }
+
+    let addr = format!("{}:{}", node.host(), node.port);
+    debug!("Snell: connecting to {} for target {}", addr, target);
+    let stream = OutboundDialer::from_node(node, connect_timeout)
+        .dial_tcp(&addr)
+        .await?;
+    honk_transport::flow_observation::milestone(
+        honk_transport::flow_observation::Milestone::TransportReady,
+    );
+    let boxed: Box<dyn AsyncReadWrite> = Box::new(stream);
+    let (mut snell, _) = build_snell_with_mode(node, boxed, true)?;
+    start_session(&mut snell, v6_request.as_deref(), &host, port, userkey).await?;
+    Ok(into_stream(snell))
+}
+
+/// Opens a `CommandConnectV2` session. v6 carries the request in the session's
+/// first record, so a stale pooled conn surfaces on first use rather than here.
+async fn start_session(
+    snell: &mut PoolStream,
+    v6_request: Option<&[u8]>,
+    host: &str,
+    port: u16,
+    userkey: Option<&str>,
+) -> io::Result<()> {
+    match v6_request {
+        Some(request) => snell.defer_request(request.to_vec()),
+        None => write_header_with_user(snell, host, port, true, userkey).await,
+    }
+}

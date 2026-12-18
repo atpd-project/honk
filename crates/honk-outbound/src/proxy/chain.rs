@@ -261,7 +261,7 @@ fn hop_carrier(
     // Stock tunneled handlers do not return Vision. A custom handler can
     // nevertheless return a native spliceable stream instead of a new codec.
     #[cfg(feature = "rprx")]
-    if !targets_next_hop && ProxyStream::is_vision_splice_stream(concrete) {
+    if !targets_next_hop && crate::proxy::vless::VisionSplice::is_vision_splice_stream(concrete) {
         return stream;
     }
     Box::new(HopCarrier {

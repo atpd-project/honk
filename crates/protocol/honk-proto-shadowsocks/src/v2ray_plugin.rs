@@ -4,14 +4,13 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
 
 use honk_config::node::{
     Node, OutboundConfig, StreamTransportOptions, TlsOptions, V2RayPluginConfig, V2RayPluginMode,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::proxy::AsyncReadWrite;
+use honk_adapter::AsyncReadWrite;
 
 const STATUS_NEW: u8 = 0x01;
 const STATUS_KEEP: u8 = 0x02;
@@ -23,7 +22,7 @@ const MAX_MUX_META: usize = 512;
 const MUX_TARGET_DOMAIN: &[u8] = b"v1.mux.cool";
 const MUX_TARGET_PORT: u16 = 9527;
 
-pub(super) fn derived_plugin_node(node: &Node, plugin: &V2RayPluginConfig) -> Node {
+pub fn derived_plugin_node(node: &Node, plugin: &V2RayPluginConfig) -> Node {
     let host = plugin
         .host
         .clone()
@@ -62,43 +61,6 @@ pub(super) fn derived_plugin_node(node: &Node, plugin: &V2RayPluginConfig) -> No
     derived
 }
 
-pub(super) async fn wrap_websocket_stream(
-    node: &Node,
-    carrier: Box<dyn AsyncReadWrite>,
-    plugin: &V2RayPluginConfig,
-    connect_timeout: Duration,
-) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    anyhow::ensure!(
-        plugin.mode == V2RayPluginMode::Websocket,
-        "v2ray-plugin mode=quic cannot wrap an existing TCP carrier"
-    );
-    let derived = derived_plugin_node(node, plugin);
-    let wrapped = crate::proxy::transport::wrap_tunnel(
-        &derived,
-        carrier,
-        crate::proxy::TunnelDialOptions::new(connect_timeout),
-    )
-    .await?;
-    if plugin.mux > 0 {
-        Ok(Box::new(V2RayMuxStream::new(wrapped)))
-    } else {
-        Ok(wrapped)
-    }
-}
-
-pub(super) async fn dial_quic_stream(
-    node: &Node,
-    plugin: &V2RayPluginConfig,
-    connect_timeout: Duration,
-) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
-    anyhow::ensure!(
-        plugin.mode == V2RayPluginMode::Quic,
-        "expected v2ray-plugin mode=quic"
-    );
-    let derived = derived_plugin_node(node, plugin);
-    crate::proxy::transport::maybe_tls_wrap(&derived, None, connect_timeout).await
-}
-
 fn push_new_frame(out: &mut Vec<u8>) {
     let meta_len = 2 + 1 + 1 + 1 + 2 + 1 + 1 + MUX_TARGET_DOMAIN.len();
     out.extend_from_slice(&(meta_len as u16).to_be_bytes());
@@ -134,7 +96,7 @@ enum ReadState {
 }
 
 /// Single-stream Mux.Cool adapter (`mux > 0` in `v2ray-plugin`).
-pub(super) struct V2RayMuxStream {
+pub struct V2RayMuxStream {
     inner: Box<dyn AsyncReadWrite>,
     read_state: ReadState,
     read_eof: bool,
@@ -153,7 +115,7 @@ impl std::fmt::Debug for V2RayMuxStream {
 }
 
 impl V2RayMuxStream {
-    pub(super) fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
+    pub fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
         Self {
             inner,
             read_state: ReadState::HeaderLen {

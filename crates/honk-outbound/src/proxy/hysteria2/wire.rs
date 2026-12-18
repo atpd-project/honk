@@ -5,6 +5,8 @@ use bytes::Bytes;
 
 use crate::proxy::addr::dialed_domain_peer;
 
+#[cfg(test)]
+pub(crate) use honk_transport::h3_wire::MAX_FIELD_SECTION;
 pub use honk_transport::h3_wire::varint::{
     random_padding, read_varint_stream, skip_bytes, varint_len, write_varint,
 };

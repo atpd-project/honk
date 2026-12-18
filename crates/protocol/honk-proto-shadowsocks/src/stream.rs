@@ -9,8 +9,8 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use crate::proxy::AsyncReadWrite;
-use crate::transport_quality::tcp::TcpPressure;
+use honk_adapter::AsyncReadWrite;
+use honk_transport::transport_quality::tcp::TcpPressure;
 #[cfg(test)]
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
@@ -23,7 +23,7 @@ use super::{
     AeadCipher, CHUNK_MAX_LEN, CipherConf, RELAY_BATCH, decrypt_chunks_in_place, hkdf_sha1_derive,
     seal_chunks_append,
 };
-use crate::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
+use honk_transport::tx_pipeline::{PIPELINE_BULK_THRESHOLD, PIPELINE_MIN_WRITE, TxPipeline};
 
 /// Send/recv batch buffers (256 KiB aligned batch + chunk/tag overhead), allocated
 /// lazily so idle connections keep near-zero staging memory while bulk streams
@@ -43,7 +43,7 @@ type PrologueFuture<R> = Pin<
 /// halves and keeps its pressure sampler; a boxed stream (e.g. an inner
 /// proxy hop) splits through `tokio::io::split` and has no physical socket
 /// to sample.
-pub(crate) trait SsTransport: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+pub trait SsTransport: AsyncRead + AsyncWrite + Unpin + Send + 'static {
     type Read: AsyncRead + Unpin + Send + 'static;
     type Write: AsyncWrite + Unpin + Send + 'static;
 
@@ -83,7 +83,7 @@ impl SsTransport for Box<dyn AsyncReadWrite> {
 }
 
 /// Inline Shadowsocks codec over a carrier with a deferred response prologue.
-pub(crate) struct SsStream<T: SsTransport> {
+pub struct SsStream<T: SsTransport> {
     write_half: T::Write,
     pressure: TcpPressure,
     peer_authenticated: bool,
@@ -116,7 +116,7 @@ pub(crate) struct SsStream<T: SsTransport> {
 
 impl<T: SsTransport> SsStream<T> {
     #[cfg(test)]
-    pub(crate) fn new(
+    pub fn new(
         inner: T,
         send_cipher: AeadCipher,
         send_nonce: Vec<u8>,
@@ -152,7 +152,7 @@ impl<T: SsTransport> SsStream<T> {
 
     /// 2022 constructor: the response prologue is deferred to the read
     /// path (see [`PrologueFuture`]).
-    pub(crate) fn new_2022(
+    pub fn new_2022(
         inner: T,
         send_cipher: AeadCipher,
         send_nonce: Vec<u8>,
@@ -188,7 +188,7 @@ impl<T: SsTransport> SsStream<T> {
 
     /// Legacy constructor: only the request side (salt + header chunk) is
     /// written in `dial`; the response salt is read from the read path.
-    pub(crate) fn new_legacy(
+    pub fn new_legacy(
         inner: T,
         send_cipher: AeadCipher,
         send_nonce: Vec<u8>,
@@ -387,7 +387,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         this.recv_failed = true;
                         let err = io::Error::new(
                             io::ErrorKind::InvalidData,
-                            crate::proxy::NodeFailure(e),
+                            honk_transport::error::NodeFailure(e),
                         );
                         if total_plain > 0 {
                             this.pending_error = Some(err);
@@ -530,7 +530,10 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                 )
                 .map_err(|e| {
                     this.recv_failed = true;
-                    io::Error::new(io::ErrorKind::InvalidData, crate::proxy::NodeFailure(e))
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        honk_transport::error::NodeFailure(e),
+                    )
                 })?;
                 if out_len > 0 {
                     this.peer_authenticated = true;
@@ -716,10 +719,10 @@ impl<T: SsTransport> SsStream<T> {
 
 /// Legacy response prologue: read the server's salt (may be delayed until
 /// the first target payload — hence read from the read path, not `dial`).
-pub(crate) struct LegacyPrologue {
-    pub(crate) conf: CipherConf,
-    pub(crate) master_key: Vec<u8>,
-    pub(crate) method: String,
+pub struct LegacyPrologue {
+    pub conf: CipherConf,
+    pub master_key: Vec<u8>,
+    pub method: String,
 }
 
 impl LegacyPrologue {
@@ -740,9 +743,9 @@ impl LegacyPrologue {
 
 /// 2022 response prologue: everything needed to read and validate the
 /// server's fixed response header once the request is out.
-pub(crate) struct Ss2022Prologue {
-    pub(crate) method: super::aead2022::Ss2022Method,
-    pub(crate) request_salt: Vec<u8>,
+pub struct Ss2022Prologue {
+    pub method: super::aead2022::Ss2022Method,
+    pub request_salt: Vec<u8>,
 }
 
 impl Ss2022Prologue {
@@ -769,27 +772,30 @@ impl Ss2022Prologue {
         let fixed = recv_cipher.open(&recv_nonce, &fixed_buf).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                crate::proxy::NodeFailure(anyhow!(e)),
+                honk_transport::error::NodeFailure(anyhow!(e)),
             )
         })?;
         increment_nonce(&mut recv_nonce);
         if fixed[0] != super::aead2022::HEADER_TYPE_SERVER {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                crate::proxy::NodeFailure(anyhow!("bad response header type {}", fixed[0])),
+                honk_transport::error::NodeFailure(anyhow!(
+                    "bad response header type {}",
+                    fixed[0]
+                )),
             ));
         }
         let ts = u64::from_be_bytes(fixed[1..9].try_into().expect("8-byte timestamp"));
         if unix_timestamp().abs_diff(ts) > 30 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                crate::proxy::NodeFailure(anyhow!("bad response timestamp")),
+                honk_transport::error::NodeFailure(anyhow!("bad response timestamp")),
             ));
         }
         if fixed[9..9 + method.key_len] != self.request_salt[..] {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                crate::proxy::NodeFailure(anyhow!("response request-salt mismatch")),
+                honk_transport::error::NodeFailure(anyhow!("response request-salt mismatch")),
             ));
         }
         let first_len = u16::from_be_bytes([fixed[fixed_len - 2], fixed[fixed_len - 1]]) as usize;
@@ -799,7 +805,7 @@ impl Ss2022Prologue {
         let first_payload = recv_cipher.open(&recv_nonce, &first).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                crate::proxy::NodeFailure(anyhow!(e)),
+                honk_transport::error::NodeFailure(anyhow!(e)),
             )
         })?;
         increment_nonce(&mut recv_nonce);

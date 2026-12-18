@@ -2344,9 +2344,13 @@ dependencies = [
  "honk-proto-direct",
  "honk-proto-http",
  "honk-proto-masque",
+ "honk-proto-naive",
+ "honk-proto-shadowsocks",
  "honk-proto-shadowtls",
+ "honk-proto-snell",
  "honk-proto-socks",
  "honk-proto-tailscale",
+ "honk-proto-trojan",
  "honk-proto-wireguard",
  "honk-transport",
  "http",
@@ -2455,6 +2459,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-proto-naive"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "h2",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-http",
+ "honk-transport",
+ "http",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-shadowsocks"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "blake3",
+ "boring",
+ "boring-sys",
+ "chacha20poly1305 0.11.0",
+ "foreign-types",
+ "hkdf",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "libc",
+ "md-5",
+ "rand 0.10.4",
+ "sha1 0.11.0",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "honk-proto-shadowtls"
 version = "0.1.0"
 dependencies = [
@@ -2474,6 +2522,25 @@ dependencies = [
  "tokio",
  "tokio-boring",
  "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "honk-proto-snell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "blake2",
+ "boring",
+ "honk-adapter",
+ "honk-config",
+ "honk-transport",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "tokio",
  "tracing",
 ]
 
@@ -2501,6 +2568,20 @@ dependencies = [
  "honk-tailscale",
  "honk-transport",
  "parking_lot 0.13.0",
+ "tokio",
+]
+
+[[package]]
+name = "honk-proto-trojan"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "honk-adapter",
+ "honk-config",
+ "honk-proto-shadowsocks",
+ "honk-transport",
+ "sha2 0.11.3",
  "tokio",
 ]
 

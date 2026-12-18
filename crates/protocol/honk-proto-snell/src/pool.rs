@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::protocol::Snell;
-use crate::proxy::AsyncReadWrite;
+use honk_adapter::AsyncReadWrite;
 
 pub type PoolStream = Snell<Box<dyn AsyncReadWrite>>;
 

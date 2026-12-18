@@ -206,3 +206,101 @@ pub async fn write_request<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
     };
     crate::flow_observation::request_write(std::pin::pin!(write)).await
 }
+
+/// Poison flag of a reliable stream that carries every destination's frames.
+///
+/// A write cancelled or failed partway leaves a partial frame, so the flag
+/// stays set until the frame completes; dropping the guard never clears it.
+/// Callers already hold the stream's writer lock, so `begin` is not a CAS.
+#[derive(Debug, Default)]
+pub struct FramePoison(std::sync::atomic::AtomicBool);
+
+impl FramePoison {
+    /// Fails fast on a torn stream without marking a new write in flight.
+    pub fn check(&self) -> std::io::Result<()> {
+        if self.is_set() {
+            return Err(honk_adapter::FrameInterrupted.into());
+        }
+        Ok(())
+    }
+
+    /// Marks a frame write in flight. From here the write can leave a partial
+    /// frame, so the datagram is `admitted`: a later deadline tears the stream
+    /// rather than staying packet-local congestion.
+    pub fn begin(
+        &self,
+        admitted: Option<&std::sync::atomic::AtomicBool>,
+    ) -> std::io::Result<FrameWrite<'_>> {
+        self.check()?;
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(admitted) = admitted {
+            admitted.store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(FrameWrite(&self.0))
+    }
+
+    /// The caller serializes the frame writer. TLS can take custody on its
+    /// first poll even if it returns Pending. A byte-counting socket or queue
+    /// takes custody only when it reports a positive write.
+    pub async fn write_checked<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        writer: &mut W,
+        frame: &[u8],
+        admitted: Option<&std::sync::atomic::AtomicBool>,
+        tls_handoff: bool,
+        current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        use tokio::io::AsyncWriteExt;
+
+        self.check()?;
+        let accepted = if tls_handoff {
+            if !current() {
+                return Err(honk_adapter::PacketRejection::Cancelled.into());
+            }
+            0
+        } else {
+            let n = std::future::poll_fn(|cx| {
+                if !current() {
+                    return std::task::Poll::Ready(Err(
+                        honk_adapter::PacketRejection::Cancelled.into()
+                    ));
+                }
+                std::pin::Pin::new(&mut *writer).poll_write(cx, frame)
+            })
+            .await?;
+            if n == 0 {
+                return Err(Error::from(ErrorKind::WriteZero));
+            }
+            n
+        };
+        let write = self.begin(admitted)?;
+        writer.write_all(&frame[accepted..]).await?;
+        writer.flush().await?;
+        write.complete();
+        Ok(())
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[must_use]
+pub struct FrameWrite<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl FrameWrite<'_> {
+    pub fn complete(self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Shared dial-time network gate: no `network` restriction means UDP is allowed;
+/// otherwise the comma-separated list must contain "udp".
+pub fn network_allows_udp(node: &honk_config::node::Node) -> bool {
+    node.network().is_none_or(|network| {
+        network
+            .split(',')
+            .any(|entry| entry.trim().eq_ignore_ascii_case("udp"))
+    })
+}

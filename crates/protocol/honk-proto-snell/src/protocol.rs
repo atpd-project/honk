@@ -1180,7 +1180,7 @@ mod tests {
     async fn write_packet_frame_v6_larger_frame_limit() {
         let (a, _b) = tokio::io::duplex(1 << 18);
         let psk: Arc<[u8]> = Arc::from(b"test-psk".as_slice());
-        let codec = V6Codec::new(super::super::v6::SnellV6Mode::Default, &psk);
+        let codec = V6Codec::new(crate::v6::SnellV6Mode::Default, &psk);
         let mut client = Snell::new_v6(a, Arc::clone(&psk), codec);
 
         assert_eq!(client.max_packet_frame_len(), V6_MAX_RECORD_PAYLOAD);
@@ -1195,7 +1195,7 @@ mod tests {
     async fn new_v6_stream_roundtrips_bulk_payload() {
         let (a, b) = tokio::io::duplex(1 << 18);
         let psk: Arc<[u8]> = Arc::from(b"test-psk".as_slice());
-        let codec = V6Codec::new(super::super::v6::SnellV6Mode::Default, &psk);
+        let codec = V6Codec::new(crate::v6::SnellV6Mode::Default, &psk);
         let mut client = Snell::new_v6_stream(a, Arc::clone(&psk), codec.clone());
         let mut server = V6Conn::new_stream(b, psk, codec);
 

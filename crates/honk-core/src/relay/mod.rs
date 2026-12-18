@@ -63,7 +63,7 @@ pub async fn relay_proxy(
             Err(proxy) => proxy,
         };
         #[cfg(feature = "rprx")]
-        let proxy = match proxy.into_vision_splice() {
+        let proxy = match honk_outbound::proxy::vless::VisionSplice::from_proxy_stream(proxy) {
             Ok(vision) => {
                 return vision::relay_vision(client, vision, client_addr, target_addr, progress)
                     .await;

@@ -29,20 +29,20 @@ use tracing::debug;
 
 use super::{AeadCipher, UdpDatagram, increment_nonce};
 
-const HEADER_TYPE_CLIENT: u8 = 0;
-pub(crate) const HEADER_TYPE_SERVER: u8 = 1;
+pub const HEADER_TYPE_CLIENT: u8 = 0;
+pub const HEADER_TYPE_SERVER: u8 = 1;
 /// sing-shadowsocks2 `MaxPaddingLength`.
 const MAX_PADDING_LENGTH: usize = 900;
 /// sing-shadowsocks2 `PacketMinimalHeaderSize`.
 const UDP_MINIMAL_PACKET_SIZE: usize = 30;
 /// XChaCha20-Poly1305 nonce size (sing-shadowsocks2 `PacketNonceSize`).
-const UDP_XNONCE_SIZE: usize = 24;
+pub const UDP_XNONCE_SIZE: usize = 24;
 /// AEAD tag size.
-pub(crate) const TAG_LEN: usize = 16;
+pub const TAG_LEN: usize = 16;
 /// AEAD nonce size for the stream ciphers.
-pub(crate) const NONCE_LEN: usize = 12;
+pub const NONCE_LEN: usize = 12;
 
-pub(crate) fn unix_timestamp() -> u64 {
+pub fn unix_timestamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -55,21 +55,21 @@ pub(crate) fn unix_timestamp() -> u64 {
 /// by `:`. With multiple PSKs the *last* one is the encryption PSK and all
 /// preceding ones are identity PSKs used for Extensible Identity Headers
 /// (EIH, AES methods only).
-pub(crate) struct Ss2022Method {
+pub struct Ss2022Method {
     method: String,
-    pub(crate) key_len: usize,
-    psks: Vec<Vec<u8>>,
+    pub key_len: usize,
+    pub psks: Vec<Vec<u8>>,
     /// `psk_hashes[i] = BLAKE3(psks[i + 1])[..16]` — the EIH plaintexts.
     ///
     /// sing-shadowsocks2 uses `blake3.Sum512(psk)[:16]`; BLAKE3 XOF output
     /// is a prefix stream, so the first 16 bytes equal the first 16 bytes of
     /// the standard 32-byte `blake3::hash` output (verified against the Go
     /// implementation).
-    psk_hashes: Vec<[u8; 16]>,
+    pub psk_hashes: Vec<[u8; 16]>,
 }
 
 impl Ss2022Method {
-    pub(crate) fn new(method: &str, password: &str) -> anyhow::Result<Self> {
+    pub fn new(method: &str, password: &str) -> anyhow::Result<Self> {
         use base64::Engine;
         let lower = method.to_lowercase();
         let (key_len, is_chacha) = match lower.as_str() {
@@ -118,12 +118,12 @@ impl Ss2022Method {
         })
     }
 
-    fn is_chacha(&self) -> bool {
+    pub fn is_chacha(&self) -> bool {
         self.method.contains("chacha20")
     }
 
     /// The last PSK: encrypts the actual traffic.
-    fn encryption_psk(&self) -> &[u8] {
+    pub fn encryption_psk(&self) -> &[u8] {
         &self.psks[self.psks.len() - 1]
     }
 
@@ -136,11 +136,11 @@ impl Ss2022Method {
         blake3::derive_key("shadowsocks 2022 session subkey", &material)[..self.key_len].to_vec()
     }
 
-    pub(crate) fn session_subkey(&self, salt: &[u8]) -> Vec<u8> {
+    pub fn session_subkey(&self, salt: &[u8]) -> Vec<u8> {
         self.session_subkey_with(self.encryption_psk(), salt)
     }
 
-    pub(crate) fn aead(&self, subkey: &[u8]) -> anyhow::Result<AeadCipher> {
+    pub fn aead(&self, subkey: &[u8]) -> anyhow::Result<AeadCipher> {
         AeadCipher::new(&self.method, subkey)
     }
 
@@ -151,7 +151,7 @@ impl Ss2022Method {
     /// `EIH_i = AES-ECB(identity_subkey_i, psk_hashes[i])` with
     /// `identity_subkey_i = blake3::derive_key("shadowsocks 2022 identity
     /// subkey", psk_i || salt)` and `psk_hashes[i] = BLAKE3(psk_{i+1})[..16]`.
-    fn tcp_identity_headers(&self, salt: &[u8]) -> anyhow::Result<Vec<u8>> {
+    pub fn tcp_identity_headers(&self, salt: &[u8]) -> anyhow::Result<Vec<u8>> {
         let mut out = Vec::with_capacity((self.psks.len() - 1) * 16);
         for (i, psk) in self.psks.iter().take(self.psks.len() - 1).enumerate() {
             let mut material = Vec::with_capacity(psk.len() + salt.len());
@@ -169,13 +169,13 @@ impl Ss2022Method {
 
 /// Raw AES block cipher (single-block ECB), used for EIH blocks and the UDP
 /// separate header. Reuses the `aes` crate re-exported by `aes-gcm`.
-pub(crate) enum AesBlock {
+pub enum AesBlock {
     Aes128(Box<aes_gcm::aes::Aes128>),
     Aes256(Box<aes_gcm::aes::Aes256>),
 }
 
 impl AesBlock {
-    pub(crate) fn new(key: &[u8]) -> anyhow::Result<Self> {
+    pub fn new(key: &[u8]) -> anyhow::Result<Self> {
         use aes_gcm::aes::cipher::KeyInit;
         match key.len() {
             16 => Ok(Self::Aes128(Box::new(
@@ -188,7 +188,7 @@ impl AesBlock {
         }
     }
 
-    pub(crate) fn encrypt(&self, data: &mut [u8; 16]) {
+    pub fn encrypt(&self, data: &mut [u8; 16]) {
         use aes_gcm::aes::cipher::BlockCipherEncrypt;
         match self {
             Self::Aes128(c) => c.encrypt_block(data.into()),
@@ -196,7 +196,7 @@ impl AesBlock {
         }
     }
 
-    pub(crate) fn decrypt(&self, data: &mut [u8; 16]) {
+    pub fn decrypt(&self, data: &mut [u8; 16]) {
         use aes_gcm::aes::cipher::BlockCipherDecrypt;
         match self {
             Self::Aes128(c) => c.decrypt_block(data.into()),
@@ -208,36 +208,42 @@ impl AesBlock {
 /// BLAKE3 keyed-hash XOF stream, mirroring sing-shadowsocks2
 /// `Blake3KeyedHash` (32-byte random key, XOF used as a CSPRNG for the
 /// chacha UDP session id and per-packet nonces).
-struct Blake3Xof(blake3::OutputReader);
+pub struct Blake3Xof(blake3::OutputReader);
 
 impl Blake3Xof {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut key = [0u8; 32];
         rand::rng().fill_bytes(&mut key);
         Self::with_key(key)
     }
 
-    fn with_key(key: [u8; 32]) -> Self {
+    pub fn with_key(key: [u8; 32]) -> Self {
         Self(blake3::Hasher::new_keyed(&key).finalize_xof())
     }
 
-    fn fill(&mut self, buf: &mut [u8]) {
+    pub fn fill(&mut self, buf: &mut [u8]) {
         use std::io::Read;
         self.0
             .read_exact(buf)
             .expect("BLAKE3 XOF output is infallible");
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         let mut b = [0u8; 8];
         self.fill(&mut b);
         u64::from_be_bytes(b)
     }
 }
 
+impl Default for Blake3Xof {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Sliding-window replay filter (port of sing-shadowsocks2
 /// `slidingwindow.go`: 128 blocks of 64 bits).
-struct SlidingWindow {
+pub struct SlidingWindow {
     last: u64,
     ring: [u64; 128],
 }
@@ -249,14 +255,14 @@ const SW_BIT_MASK: u64 = (1 << SW_BLOCK_BIT_LOG) - 1;
 const SW_SIZE: u64 = (SW_RING_BLOCKS - 1) << SW_BLOCK_BIT_LOG;
 
 impl SlidingWindow {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             last: 0,
             ring: [0; 128],
         }
     }
 
-    fn check(&self, counter: u64) -> bool {
+    pub fn check(&self, counter: u64) -> bool {
         if counter > self.last {
             return true;
         }
@@ -268,7 +274,7 @@ impl SlidingWindow {
         self.ring[block_index as usize] >> bit_index & 1 == 0
     }
 
-    fn add(&mut self, counter: u64) {
+    pub fn add(&mut self, counter: u64) {
         let block_index = counter >> SW_BLOCK_BIT_LOG;
         if counter > self.last {
             let mut last_block_index = self.last >> SW_BLOCK_BIT_LOG;
@@ -284,12 +290,18 @@ impl SlidingWindow {
     }
 }
 
+impl Default for SlidingWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Dial a Shadowsocks 2022 TCP connection: write the request (salt, EIH,
 /// header chunks) and return the codec stream. The response prologue
 /// (salt + validated fixed header) is driven lazily from the read path —
 /// reading it inline would deadlock against servers that only answer after
 /// the first client payload chunk.
-pub(crate) async fn dial_stream<T: super::stream::SsTransport>(
+pub async fn dial_stream<T: super::stream::SsTransport>(
     mut server: T,
     method: Ss2022Method,
     socks_header: Vec<u8>,
@@ -377,9 +389,9 @@ enum ServerSessionSlot {
 /// One session per UDP transport, whatever destinations it carries: random
 /// session id, monotonically increasing packet id for outgoing packets, and
 /// current/previous server session replay windows on the receive path.
-pub(crate) struct Ss2022UdpSession {
+pub struct Ss2022UdpSession {
     method: Ss2022Method,
-    session_id: u64,
+    pub session_id: u64,
     next_packet_id: u64,
     /// AES methods: AEAD keyed with `SessionKey(last psk, session_id)`.
     send_cipher: Option<AeadCipher>,
@@ -396,7 +408,7 @@ pub(crate) struct Ss2022UdpSession {
 }
 
 impl Ss2022UdpSession {
-    pub(crate) fn new(method: Ss2022Method) -> anyhow::Result<Self> {
+    pub fn new(method: Ss2022Method) -> anyhow::Result<Self> {
         let (session_id, send_cipher, header_blocks, xchacha_cipher, xof) = if method.is_chacha() {
             let mut xof = Blake3Xof::new();
             let session_id = xof.next_u64();
@@ -438,7 +450,7 @@ impl Ss2022UdpSession {
     }
 
     /// Encapsulate one payload datagram for the server.
-    pub(crate) fn seal_packet(
+    pub fn seal_packet(
         &mut self,
         socks: &[u8],
         target_port: u16,
@@ -517,11 +529,11 @@ impl Ss2022UdpSession {
     }
 
     /// Decapsulate one datagram from the server.
-    pub(crate) fn open_packet(&mut self, packet: &[u8]) -> anyhow::Result<UdpDatagram> {
+    pub fn open_packet(&mut self, packet: &[u8]) -> anyhow::Result<UdpDatagram> {
         self.open_packet_at(packet, unix_timestamp())
     }
 
-    fn open_packet_at(&mut self, packet: &[u8], now: u64) -> anyhow::Result<UdpDatagram> {
+    pub fn open_packet_at(&mut self, packet: &[u8], now: u64) -> anyhow::Result<UdpDatagram> {
         if let Some(xchacha) = &self.xchacha_cipher {
             if packet.len() < UDP_XNONCE_SIZE + UDP_MINIMAL_PACKET_SIZE {
                 anyhow::bail!("UDP packet too short");
@@ -679,6 +691,3 @@ impl Ss2022UdpSession {
         Ok(19 + padding_len)
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -9,9 +9,7 @@ use honk_config::node::Node;
 use tokio::net::TcpStream;
 
 pub(super) use honk_proto_http::{
-    AbortOnDrop, H2ConnectStream, H2FlushDriverGuard, H2FlushState, H2FlushTrackIo, H3Session,
-    basic_auth_header, dial_h3_session, format_authority, open_h2_connect_stream,
-    open_h3_connect_stream,
+    AbortOnDrop, H2ConnectStream, H2FlushDriverGuard, H2FlushTrackIo,
 };
 
 use super::{AsyncReadWrite, ProbeableOutbound, ProxyStream, TcpOutbound, TunnelDialOptions};

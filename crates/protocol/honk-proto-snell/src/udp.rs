@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::protocol::{COMMAND_UDP_FORWARD, PacketFrameProgress, Snell};
-use crate::proxy::{AsyncReadWrite, FramePoison, MultiTargetTransport, PacketTransport};
+use honk_adapter::{AsyncReadWrite, MultiTargetTransport, PacketTransport};
+use honk_transport::FramePoison;
 
 pub(crate) fn build_request_frame(addr: &SocketAddr, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(1 + 1 + 16 + 2 + payload.len());
@@ -149,7 +150,7 @@ impl SnellUdpTransport {
         data: &[u8],
         admitted: Option<&std::sync::atomic::AtomicBool>,
     ) -> io::Result<()> {
-        let domain = crate::proxy::addr::dialed_name(self.domain.as_deref(), domain);
+        let domain = honk_transport::addr::dialed_name(self.domain.as_deref(), domain);
         if domain.is_some_and(|name| name.len() > 255) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -243,7 +244,3 @@ impl MultiTargetTransport for SnellUdpTransport {
         self.poison.is_set()
     }
 }
-
-#[cfg(test)]
-#[path = "udp_tests.rs"]
-mod udp_tests;

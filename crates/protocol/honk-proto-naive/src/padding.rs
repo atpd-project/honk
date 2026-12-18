@@ -7,7 +7,7 @@ use std::task::{Context, Poll, ready};
 use rand::RngExt as _;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(super) const NUM_FIRST_PADDINGS: usize = 8;
+pub const NUM_FIRST_PADDINGS: usize = 8;
 const PADDING_HEADER_SIZE: usize = 3;
 const MAX_PADDING_SIZE: usize = 255;
 const MAX_PAYLOAD_PER_FRAME: usize = 64 * 1024 - PADDING_HEADER_SIZE - MAX_PADDING_SIZE;

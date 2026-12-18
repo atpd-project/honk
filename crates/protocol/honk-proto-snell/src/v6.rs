@@ -797,7 +797,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for V6Conn<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::snell::v4::is_zero_chunk;
+    use crate::v4::is_zero_chunk;
     use sha2::{Digest, Sha256};
     use std::future::Future;
     use std::time::Duration;

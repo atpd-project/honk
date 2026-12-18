@@ -1,0 +1,31 @@
+[package]
+name = "honk-proto-snell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+argon2.workspace = true
+async-trait.workspace = true
+blake2.workspace = true
+boring.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+test-util = []
+
+[lints]
+workspace = true

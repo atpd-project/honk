@@ -1,25 +1,17 @@
-//! Snell v3–v6 TCP outbound; codecs ported from meow-rs (see README acknowledgments).
+//! Snell v3–v6 TCP/UDP outbound adapter delegating to `honk-proto-snell`.
 
-pub mod aead;
-pub mod cipher;
 pub mod handler;
-#[cfg(test)]
-pub mod obfs_server;
-pub mod pool;
-pub mod protocol;
-pub mod quic_proxy;
-pub mod udp;
-pub mod v3;
-pub mod v4;
-pub mod v6;
-pub mod v6_shape;
 
-pub use crate::proxy::obfs::{HttpObfs, TlsObfs};
-pub use handler::{SnellHandler, SnellStream, SnellVersion};
-pub use pool::SnellPool;
-pub use protocol::{Snell, connect_request, write_header, write_zero_chunk};
-pub use udp::SnellUdpTransport;
-pub use v6::{SnellV6Mode, V6Codec};
+pub use handler::SnellHandler;
+#[cfg(test)]
+pub use honk_proto_snell::obfs_server;
+pub use honk_proto_snell::{
+    HttpObfs, Snell, SnellPool, SnellStream, SnellUdpTransport, SnellV6Mode, SnellVersion, TlsObfs,
+    V6Codec, aead, cipher, connect_request, pool, protocol, quic_proxy, udp, v3, v4, v6, v6_shape,
+    write_header, write_zero_chunk,
+};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod udp_tests;

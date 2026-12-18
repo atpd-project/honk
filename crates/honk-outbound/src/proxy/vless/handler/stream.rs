@@ -1028,31 +1028,29 @@ pub struct VisionSplice {
     ready: Arc<AtomicBool>,
 }
 
-impl ProxyStream {
+impl VisionSplice {
     pub(in crate::proxy) fn is_vision_splice_stream(stream: &dyn std::any::Any) -> bool {
         stream.is::<VisionTls>()
     }
 
     /// Returns the carrier as a [`VisionSplice`] when it is an unencrypted
     /// Vision TLS/REALITY stream owned by nothing else.
-    pub fn into_vision_splice(self) -> Result<VisionSplice, Self> {
+    pub fn from_proxy_stream(proxy: ProxyStream) -> Result<Self, ProxyStream> {
         // Vtable dispatch required — see `into_tcp_stream`.
-        if !Self::is_vision_splice_stream((*self.stream).as_any()) {
-            return Err(self);
+        if !Self::is_vision_splice_stream((*proxy.stream).as_any()) {
+            return Err(proxy);
         }
-        let stream = self
+        let stream = proxy
             .stream
             .into_any()
             .downcast::<VisionTls>()
             .expect("Vision carrier type checked above");
-        Ok(VisionSplice {
+        Ok(Self {
             stream,
             ready: Arc::default(),
         })
     }
-}
 
-impl VisionSplice {
     /// Set after every I/O call that leaves [`Self::raw_parts`] available.
     pub fn ready_signal(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.ready)

@@ -409,7 +409,7 @@ impl XhttpRuntime {
         runtime: &Arc<H>,
         timeout: Duration,
     ) -> anyhow::Result<()> {
-        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        let host: Arc<dyn XhttpHost> = Arc::<H>::clone(runtime);
         anyhow::ensure!(!self.is_retired(), "XHTTP runtime retired");
         for peer in self.peers() {
             let dial_runtime = Arc::clone(&host);
@@ -445,7 +445,7 @@ impl XhttpRuntime {
         tcp: Option<TcpStream>,
         timeout: Duration,
     ) -> anyhow::Result<(Box<dyn AsyncReadWrite>, XhttpPreparation)> {
-        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        let host: Arc<dyn XhttpHost> = Arc::<H>::clone(runtime);
         let state = PreparationState::new(Arc::clone(self), self.upload.clone());
         let download = self
             .download

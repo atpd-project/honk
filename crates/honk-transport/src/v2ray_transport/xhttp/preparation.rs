@@ -82,7 +82,7 @@ impl PreparationState {
         tcp: Arc<Mutex<Option<TcpStream>>>,
         timeout: Duration,
     ) -> anyhow::Result<(Arc<XhttpSession>, SessionPermit<XhttpSession>)> {
-        let host: Arc<dyn XhttpHost> = Arc::clone(runtime);
+        let host: Arc<dyn XhttpHost> = Arc::<H>::clone(runtime);
         self.reserve_dyn(&host, tcp, timeout).await
     }
 

@@ -20,6 +20,9 @@ pub mod endpoint;
 pub mod flow_control;
 pub mod metrics;
 pub mod path_health;
+pub mod stream;
+
+pub use stream::{QuicBiStream, StreamDropGuard};
 
 #[cfg(target_os = "linux")]
 pub use endpoint::gso_transmit_segments;

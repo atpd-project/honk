@@ -1043,11 +1043,11 @@ impl EbpfBackend for RealEbpfBackend {
     fn conn_state_lookup(&self, key: &TuplesKey) -> anyhow::Result<Option<ConnState>> {
         self.flow_lookup("CONN_STATE_MAP", key)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn tcp_conn_state_store(&mut self, k: &TuplesKey, s: &ConnState) -> anyhow::Result<()> {
         self.flow_insert("CONN_STATE_MAP", k, s)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn udp_conn_state_store(&mut self, k: &TuplesKey, s: &ConnState) -> anyhow::Result<()> {
         self.flow_insert("CONN_STATE_MAP", k, s)
     }
@@ -1204,7 +1204,7 @@ impl EbpfBackend for RealEbpfBackend {
     fn redirect_track_lookup(&self, k: &RedirectTuple) -> anyhow::Result<Option<RedirectEntry>> {
         self.flow_lookup("REDIRECT_TRACK", k)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn redirect_track_store(&mut self, k: &RedirectTuple, e: &RedirectEntry) -> anyhow::Result<()> {
         self.flow_insert("REDIRECT_TRACK", k, e)
     }

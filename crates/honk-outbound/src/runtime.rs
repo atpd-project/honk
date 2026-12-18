@@ -27,11 +27,11 @@ mod vless;
 
 #[cfg(feature = "owned-tasks")]
 pub use admission::PinnedServers;
+pub use admission::{CapturedDialAdmission, DialPermit, DialScope, capture_dial_admission};
 pub(crate) use admission::{
-    CapturedDialAdmission, admit_physical_dial, admit_replacement_dial, capture_dial_admission,
-    capture_dial_scope, start_scoped_dial, try_capture_dial_admission,
+    admit_physical_dial, admit_replacement_dial, capture_dial_scope, start_scoped_dial,
+    try_capture_dial_admission,
 };
-pub use admission::{DialPermit, DialScope};
 #[cfg(any(feature = "rprx", test))]
 pub use vless::VlessRuntime;
 
@@ -527,7 +527,7 @@ impl NodeRuntime {
     }
 
     /// Validate a node before any one-shot runtime state is cloned or built.
-    pub(crate) fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
         honk_config::node::validate_node_collection(std::slice::from_ref(node))
             .map_err(RuntimeRegistryError::Admission)
     }
@@ -573,7 +573,7 @@ impl NodeRuntime {
         Ok(Self::ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(Self::build_ephemeral(node)),
         }
@@ -950,7 +950,7 @@ impl OutboundRuntimeRegistry {
         .map(|(registry, _)| registry)
     }
 
-    pub(crate) fn admitted_chain_runtime(
+    pub fn admitted_chain_runtime(
         &self,
         node: &Node,
     ) -> Result<Arc<NodeRuntime>, RuntimeRegistryError> {
@@ -1004,7 +1004,7 @@ impl OutboundRuntimeRegistry {
         Ok(self.ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(NodeRuntime::build_ephemeral_with_vless_carriers(
                 node,
@@ -1248,7 +1248,7 @@ impl OutboundRuntimeRegistry {
         self.get_ref(id).cloned()
     }
 
-    pub(crate) fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
+    pub fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
         self.nodes.get(id)
     }
 

@@ -580,7 +580,14 @@ impl InboundRouter for UserspaceRouter {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
                     let stream = match effective_target {
-                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
+                        TargetAddr::Ip(addr) => tokio::time::timeout(
+                            state.connect_timeout,
+                            tokio::net::TcpStream::connect(*addr),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
                         TargetAddr::Domain(host, port) => {
                             let addrs =
                                 Self::resolve_domain_addrs(&state, host, *port, meta.src_addr)
@@ -588,7 +595,17 @@ impl InboundRouter for UserspaceRouter {
                             let addr = addrs.first().copied().ok_or_else(|| {
                                 io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS lookup empty")
                             })?;
-                            tokio::net::TcpStream::connect(addr).await?
+                            tokio::time::timeout(
+                                state.connect_timeout,
+                                tokio::net::TcpStream::connect(addr),
+                            )
+                            .await
+                            .map_err(|_| {
+                                io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "direct TCP connect timed out",
+                                )
+                            })??
                         }
                     };
                     let _ = stream.set_nodelay(true);

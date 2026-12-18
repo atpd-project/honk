@@ -70,7 +70,8 @@ impl ServerTransport {
             return Ok(Self::Raw);
         };
         match cfg.transport.trim().to_ascii_lowercase().as_str() {
-            "" | "tcp" | "quic" => Ok(Self::Raw),
+            "" | "tcp" => Ok(Self::Raw),
+            "quic" => anyhow::bail!("quic transport is not supported on TCP inbound carrier"),
             "ws" => Ok(Self::Ws {
                 path: normalize_transport_path(cfg.ws_path.as_deref(), "/"),
                 early_data_header: cfg.ws_early_data_header.clone(),

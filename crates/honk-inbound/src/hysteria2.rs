@@ -99,6 +99,7 @@ pub async fn spawn(
     transport.receive_window((12 * 1024 * 1024u32).into());
     transport.send_window(12 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(256u32.into());
+    transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
     if let Some(down) = cfg.down_mbps.filter(|&v| v > 0) {

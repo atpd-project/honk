@@ -195,11 +195,24 @@ impl InboundRouter for CoreInboundRouter {
             Route::Direct { .. } => {
                 #[cfg(not(target_os = "windows"))]
                 let stream = {
+                    let connect_timeout = self.connect_timeout;
                     let stream = match effective_target {
-                        TargetAddr::Ip(addr) => tokio::net::TcpStream::connect(*addr).await?,
-                        TargetAddr::Domain(domain, p) => {
-                            tokio::net::TcpStream::connect((domain.as_str(), *p)).await?
-                        }
+                        TargetAddr::Ip(addr) => tokio::time::timeout(
+                            connect_timeout,
+                            tokio::net::TcpStream::connect(*addr),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
+                        TargetAddr::Domain(domain, p) => tokio::time::timeout(
+                            connect_timeout,
+                            tokio::net::TcpStream::connect((domain.as_str(), *p)),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+                        })??,
                     };
                     let _ = stream.set_nodelay(true);
                     stream

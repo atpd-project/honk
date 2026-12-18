@@ -360,11 +360,13 @@ async fn unavailable_cron_rejects_a_mixed_settings_patch_without_partial_changes
         setup_rules(root, files);
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["assets"] = json!({
-            "geodata": {
-                "auto_update": false,
-                "cron": "0 4 * * *",
-                "checksum": false
+        parsed["experimental"] = json!({
+            "assets": {
+                "geodata": {
+                    "auto_update": false,
+                    "cron": "0 4 * * *",
+                    "checksum": false
+                }
             }
         });
         *main = serde_json::to_string_pretty(&parsed).unwrap();

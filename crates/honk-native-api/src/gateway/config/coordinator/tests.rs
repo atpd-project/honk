@@ -192,7 +192,7 @@ fn db_import_secret_copy_keeps_its_status_details_and_reason() {
     let state = directory.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
-    main["global"]["data_dir"] = json!(state.display().to_string());
+    main["inbounds"][0]["data_dir"] = json!(state.display().to_string());
     std::fs::write(&entry, serde_json::to_string_pretty(&main).unwrap()).unwrap();
     let mut startup =
         super::super::super::store::DatabaseStartup::open(&entry, &state, &mut Vec::new()).unwrap();

@@ -317,15 +317,18 @@ pub fn append_subscription_source(
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     let root_obj = root.as_object_mut().ok_or_else(SourceEditError::default)?;
     let subs = root_obj
-        .entry("subscriptions")
+        .entry("providers")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
         .ok_or_else(SourceEditError::default)?;
 
-    if subs
-        .iter()
-        .any(|existing| existing.get("name").and_then(Value::as_str) == Some(name))
-    {
+    if subs.iter().any(|existing| {
+        existing
+            .get("tag")
+            .or_else(|| existing.get("name"))
+            .and_then(Value::as_str)
+            == Some(name)
+    }) {
         return Err(SourceEditError::default());
     }
 
@@ -343,10 +346,7 @@ pub fn remove_subscription_source(
     let mut root: Value =
         serde_json::from_str(&source.content).map_err(|_| SourceEditError::default())?;
     let root_obj = root.as_object_mut().ok_or_else(SourceEditError::default)?;
-    let Some(subs) = root_obj
-        .get_mut("subscriptions")
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(subs) = root_obj.get_mut("providers").and_then(Value::as_array_mut) else {
         return Ok(None);
     };
 

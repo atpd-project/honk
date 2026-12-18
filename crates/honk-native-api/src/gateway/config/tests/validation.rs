@@ -6,8 +6,9 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    candidate_val["subscriptions"] = json!([{
-        "name": "private",
+    candidate_val["providers"] = json!([{
+        "type": "remote",
+        "tag": "private",
         "url": format!("http://{}/private-candidate-token", listener.local_addr().unwrap())
     }]);
     let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();

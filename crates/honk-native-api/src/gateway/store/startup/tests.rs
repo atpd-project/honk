@@ -39,15 +39,12 @@ fn tree(data_dir: &Path) -> (tempfile::TempDir, PathBuf) {
 
 fn assert_removed_warnings(diagnostics: &[DetailedDiagnostic]) {
     assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    for (notice, key) in diagnostics
-        .iter()
-        .zip(["probe_allowed_cidrs", "probe_allowed_ports"])
-    {
+    for (notice, key) in diagnostics.iter().zip(["path", "cache_id"]) {
         assert_eq!(
             notice.setting.to_string(),
-            format!("experimental.native_api.{key}")
+            format!("experimental.cache_file.{key}")
         );
-        assert_eq!(notice.code, "legacy-config-warning");
+        assert_eq!(notice.code, "legacy-cache-file");
         assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
     }
 }
@@ -57,13 +54,13 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (directory, entry) = tree(&data_dir);
-    let removed = "\"probe_allowed_cidrs\"";
+    let removed = "\"cache_id\"";
     let mut parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
     parsed["experimental"] = serde_json::json!({
-        "native_api": {
-            "probe_allowed_cidrs": ["PRIVATE"],
-            "probe_allowed_ports": ["0", "65536", "invalid"]
+        "cache_file": {
+            "path": "PRIVATE/cache.db",
+            "cache_id": "legacy-id"
         }
     });
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
@@ -115,8 +112,9 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
             "filters": ["name(edge)"]
         }
     ]);
-    parsed["subscriptions"] = serde_json::json!([{
-        "name": "feed",
+    parsed["providers"] = serde_json::json!([{
+        "type": "remote",
+        "tag": "feed",
         "url": "http://127.0.0.1:9/feed"
     }]);
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();

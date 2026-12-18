@@ -219,22 +219,18 @@ fn structured_group_failure_retains_original_index_in_map_and_sequence_forms() {
         serde_json::from_str::<serde_json::Value>(input).unwrap()["outbounds"].clone();
     let sequence = [
         "log",
-        "global",
         "inbounds",
         "outbounds",
         "endpoints",
         "route",
         "dns",
-        "subscriptions",
-        "assets",
+        "providers",
         "experimental",
     ]
     .map(|field| {
         let value = sequence[field].take();
-        if value.is_null() && matches!(field, "inbounds" | "endpoints" | "subscriptions") {
+        if value.is_null() && matches!(field, "inbounds" | "endpoints" | "providers") {
             serde_json::json!([])
-        } else if value.is_null() && matches!(field, "global" | "assets") {
-            serde_json::json!({})
         } else {
             value
         }

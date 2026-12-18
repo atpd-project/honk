@@ -358,10 +358,10 @@ async fn managed_provider_options_are_advertised_validated_and_written() {
     .await;
     let main: Value =
         serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap()).unwrap();
-    let subs = main["subscriptions"].as_array().unwrap();
+    let subs = main["providers"].as_array().unwrap();
     assert!(
         subs.iter().any(|sub| {
-            sub["name"] == "optioned"
+            sub["tag"] == "optioned"
                 && sub["url"] == "https://example.test/sub"
                 && sub["user_agent"] == "clash.meta"
                 && sub["update_interval"] == 3600
@@ -370,7 +370,7 @@ async fn managed_provider_options_are_advertised_validated_and_written() {
     );
     assert!(
         subs.iter()
-            .any(|sub| { sub["name"] == "quoted-ua" && sub["user_agent"] == "PRIVATE'\"agent" }),
+            .any(|sub| { sub["tag"] == "quoted-ua" && sub["user_agent"] == "PRIVATE'\"agent" }),
         "{main}"
     );
     fixture.shutdown().await;
@@ -399,11 +399,11 @@ async fn managed_provider_names_outside_bare_tags_are_written_as_json_strings() 
             serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap())
                 .unwrap();
         assert!(
-            main["subscriptions"]
+            main["providers"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|sub| sub["name"] == name && sub["url"] == url),
+                .any(|sub| sub["tag"] == name && sub["url"] == url),
             "{main}"
         );
         let path = format!("{PROVIDERS}/{}", provider["id"].as_str().unwrap());
@@ -419,11 +419,13 @@ async fn managed_provider_options_follow_assets_subscription_defaults() {
     let fixture = Fixture::new_custom(Access::Admin, false, |_, originals| {
         let main = originals.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["assets"] = json!({
-            "subscription": {
-                "ua": "clash.meta",
-                "interval": 3600,
-                "cache": false
+        parsed["experimental"] = json!({
+            "assets": {
+                "subscription": {
+                    "ua": "clash.meta",
+                    "interval": 3600,
+                    "cache": false
+                }
             }
         });
         *main = serde_json::to_string_pretty(&parsed).unwrap();
@@ -453,8 +455,8 @@ async fn managed_provider_options_follow_assets_subscription_defaults() {
     let main: Value =
         serde_json::from_str(&std::fs::read_to_string(fixture.path("main.json")).unwrap()).unwrap();
     assert!(
-        main["subscriptions"].as_array().unwrap().iter().any(|sub| {
-            sub["name"] == "daily"
+        main["providers"].as_array().unwrap().iter().any(|sub| {
+            sub["tag"] == "daily"
                 && sub["url"] == "https://example.test/sub"
                 && sub["update_interval"] == 86400
         }),

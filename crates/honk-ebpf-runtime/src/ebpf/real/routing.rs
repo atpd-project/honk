@@ -52,7 +52,7 @@ pub struct RoutingMaps {
 
 pub struct Target {
     fd: ProgramFd,
-    function_id: u32,
+    pub function_id: u32,
     btf: Btf,
 }
 

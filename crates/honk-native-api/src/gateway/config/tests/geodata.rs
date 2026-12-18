@@ -401,7 +401,7 @@ async fn repeated_update_with_hosts_and_split_dns_assets_retains_available_metad
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
         parsed["route"]["rules"] = json!([{"geosite": ["test"], "outbound": "block"}]);
-        parsed["global"]["data_dir"] = json!(root.join("state/../state").to_str().unwrap());
+        parsed["inbounds"][0]["data_dir"] = json!(root.join("state/../state").to_str().unwrap());
         parsed["dns"] = json!({
             "use_host": [hosts.display().to_string()],
             "rules": [{
@@ -453,7 +453,8 @@ async fn cached_subscription_rows_are_fenced_without_filesystem_guards() {
         setup(root, files, server.address);
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
-        parsed["subscriptions"] = json!([{"name": "cached", "url": "http://127.0.0.1:9/cached"}]);
+        parsed["providers"] =
+            json!([{"type": "remote", "tag": "cached", "url": "http://127.0.0.1:9/cached"}]);
         *main = serde_json::to_string_pretty(&parsed).unwrap();
     })
     .await;

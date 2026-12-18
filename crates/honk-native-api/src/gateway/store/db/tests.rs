@@ -164,7 +164,10 @@ fn retention_keeps_fifty_revisions_and_the_active_one() {
         let number = store
             .promote(write(
                 &store,
-                &format!("{{\"global\":{{\"tproxy_port\":{}}}}}\n", 20000 + index),
+                &format!(
+                    "{{\"inbounds\":[{{\"type\":\"ebpf\",\"tag\":\"ebpf-in\",\"tproxy_port\":{}}}]}}\n",
+                    20000 + index
+                ),
             ))
             .unwrap();
         assert_eq!(number, index + 2);

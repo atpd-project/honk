@@ -572,8 +572,8 @@ fn dns_rule_set_shares_loaded_srs_with_traffic_router() {
     let json = r#"{
         "dns": {
             "servers": [
-                { "tag": "direct-dns", "address": "223.5.5.5" },
-                { "tag": "remote-dns", "address": "1.1.1.1" }
+                { "tag": "direct-dns", "type": "udp", "server": "223.5.5.5" },
+                { "tag": "remote-dns", "type": "udp", "server": "1.1.1.1" }
             ],
             "rules": [
                 { "rule_set": "cn-inline", "server": "direct-dns" },

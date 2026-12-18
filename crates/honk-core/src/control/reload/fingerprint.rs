@@ -60,7 +60,18 @@ pub(in crate::control) fn effective_config_unchanged(
     candidate: &mut Config,
 ) -> bool {
     normalize_reload_metadata(current, candidate);
-    current == candidate
+    current.log == candidate.log
+        && current.inbounds == candidate.inbounds
+        && current.nodes().eq(candidate.nodes())
+        && current.groups().eq(candidate.groups())
+        && current.endpoints == candidate.endpoints
+        && current.subscriptions == candidate.subscriptions
+        && current.routing == candidate.routing
+        && current.dns == candidate.dns
+        && current.experimental == candidate.experimental
+        && current.http_clients == candidate.http_clients
+        && current.services == candidate.services
+        && current.certificate_providers == candidate.certificate_providers
 }
 
 /// Equal configurations may still come from a fresh source table, which later
@@ -173,8 +184,10 @@ mod tests {
     fn effective_config_ignores_only_runtime_metadata() {
         let mut current = Config::default();
         current.push_node(honk_config::node::Node::default());
-        let mut repeated = honk_config::node::Group::default();
-        repeated.name = "repeated".into();
+        let repeated = honk_config::node::Group {
+            name: "repeated".into(),
+            ..Default::default()
+        };
         let mut effective = repeated.clone();
         effective.id = uuid::Uuid::new_v4();
         effective.created_at += chrono::Duration::seconds(2);

@@ -31,7 +31,7 @@ pub type ReceiveTracePreparation =
     Box<dyn FnOnce() -> Option<Arc<super::receive_trace::ReceiveTrace>> + Send>;
 
 /// Owns the original relocation FDs even when a blocking load outlives its caller.
-pub(super) struct ProgramLoader {
+pub struct ProgramLoader {
     object: Mutex<Ebpf>,
     _maps: KernelMaps,
     #[cfg(feature = "native-api")]
@@ -106,7 +106,7 @@ impl ProgramLoader {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
+    pub fn object(&self) -> parking_lot::MutexGuard<'_, Ebpf> {
         self.object.lock()
     }
 

@@ -1058,11 +1058,7 @@ async fn test_put_and_patch_without_content_type() {
 async fn test_configs_additive_safe_diagnostics_snapshot() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("private-input.json");
-    std::fs::write(
-        &path,
-        r#"{"experimental":{"native_api":{"probe_allowed_cidrs":["private-raw-scalar"]}}}"#,
-    )
-    .unwrap();
+    std::fs::write(&path, r#"{"unknown_private_key":"private-raw-scalar"}"#).unwrap();
     let mut file_diagnostics = Vec::new();
     let mut config =
         Config::from_file_with_detailed_diagnostics(path.to_str().unwrap(), &mut file_diagnostics)

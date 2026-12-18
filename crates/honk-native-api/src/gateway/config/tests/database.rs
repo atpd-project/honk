@@ -94,7 +94,7 @@ async fn restart_only_changes_are_refused_before_recording() {
     let before = fixture.get(CONFIG).await;
     let main = source(&before, &fixture.originals["main.json"]);
     let mut candidate_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    candidate_val["global"]["log_level"] = json!("debug");
+    candidate_val["log"] = json!({"level": "debug"});
     let candidate = serde_json::to_string_pretty(&candidate_val).unwrap();
     let failure = error(
         fixture.replace(main, &candidate).send().await.unwrap(),
@@ -160,7 +160,7 @@ async fn listener_settings_data_dir_and_secrets_stay_read_only() {
         .content;
     assert!(!stored_auth.contains(SECRET));
     let mut moved_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    moved_val["global"]["data_dir"] = json!(fixture.path("moved").display().to_string());
+    moved_val["inbounds"][0]["data_dir"] = json!(fixture.path("moved").display().to_string());
     let moved = serde_json::to_string_pretty(&moved_val).unwrap();
     assert_ne!(moved, fixture.originals["main.json"]);
     let mut auth_record_logs: Value = serde_json::from_str(&stored_auth).unwrap();
@@ -289,7 +289,8 @@ async fn file_mode_has_export_but_no_import_or_revisions() {
 async fn import_preserves_subscription_declarations() {
     let fixture = Fixture::new_db(Access::Admin).await;
     let mut edited_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    edited_val["subscriptions"] = json!([{"name": "feed", "url": "http://127.0.0.1:9/feed"}]);
+    edited_val["providers"] =
+        json!([{"type": "remote", "tag": "feed", "url": "http://127.0.0.1:9/feed"}]);
     let edited = serde_json::to_string_pretty(&edited_val).unwrap();
     std::fs::write(fixture.path("etc/main.json"), &edited).unwrap();
     let terminal = operation(

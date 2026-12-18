@@ -159,14 +159,14 @@ for kernel_test in \
   control::tests::vlan_frames::netns_vlan_host_connection_on_parent_wan_is_native \
   control::tests::vlan_frames::netns_vlan_device_wan_intercepts_host_connection \
   control::tests::vlan_frames::netns_macsec_upper_device_lan_flow_is_classified \
-  ebpf::real::routing::tests::dns_ownership::tcx::unsupported_lan_ingress_frames_continue_tcx_without_marking; do
+  ebpf_routing_tests::dns_ownership::tcx::unsupported_lan_ingress_frames_continue_tcx_without_marking; do
   test "$("$HONK_CORE_TEST_BIN" "$kernel_test" --exact --ignored --list --format terse)" = "$kernel_test: test"
 done
 "$HONK_CORE_TEST_BIN" netns --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-netns.log"
 watcher_test=ebpf::real::iface_watch::tests::route_only_change_wakes_network_subscription
-test "$("$HONK_CORE_TEST_BIN" "$watcher_test" --exact --ignored --list --format terse)" = "$watcher_test: test"
-"$HONK_CORE_TEST_BIN" "$watcher_test" --exact --ignored --test-threads=1 \
+test "$("$HONK_EBPF_RUNTIME_TEST_BIN" "$watcher_test" --exact --ignored --list --format terse)" = "$watcher_test: test"
+"$HONK_EBPF_RUNTIME_TEST_BIN" "$watcher_test" --exact --ignored --test-threads=1 \
   2>&1 | tee "$log_dir/honk-core-iface-watch.log"
 native_lifecycle_test=control::lifecycle::tests::ordinary_shutdown_preserves_live_tcp_until_graceful_completion
 test "$("$HONK_CORE_TEST_BIN" "$native_lifecycle_test" --exact --ignored --list --format terse)" = "$native_lifecycle_test: test"

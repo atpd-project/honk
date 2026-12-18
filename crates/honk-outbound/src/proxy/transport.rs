@@ -1744,15 +1744,14 @@ mod tls_wrap_tests {
     use boring::pkey::PKey;
     use boring::ssl::{SslAcceptor, SslMethod};
     use boring::x509::X509;
-    use honk_config::node::Node;
-    use honk_config::types::NodeProtocol;
+    use honk_config::node::{Node, OutboundConfig};
 
     use super::{MaybeTls, maybe_tls_wrap_concrete};
 
     fn test_node() -> Node {
         let mut node = Node {
             name: "t".into(),
-            protocol: NodeProtocol::Trojan,
+            outbound: OutboundConfig::Trojan(Default::default()),
             host: "127.0.0.1".into(),
             port: 443,
             ..Default::default()

@@ -27,7 +27,6 @@ mod vless;
 
 #[cfg(feature = "owned-tasks")]
 pub use admission::PinnedServers;
-pub(crate) use admission::pinned_server_address;
 pub(crate) use admission::{
     CapturedDialAdmission, admit_physical_dial, admit_replacement_dial, capture_dial_admission,
     capture_dial_scope, start_scoped_dial, try_capture_dial_admission,

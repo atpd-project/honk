@@ -235,12 +235,12 @@ pub fn new_owned_quic_endpoint(
 }
 
 #[cfg(feature = "owned-tasks")]
-pub(super) fn capture_owner() -> Option<std::sync::Weak<TaskOwner>> {
+pub fn capture_owner() -> Option<std::sync::Weak<TaskOwner>> {
     OWNER.try_with(Clone::clone).ok().flatten()
 }
 
 #[cfg(feature = "owned-tasks")]
-pub(super) async fn scope_owner<F: Future>(
+pub async fn scope_owner<F: Future>(
     owner: Option<std::sync::Weak<TaskOwner>>,
     future: F,
 ) -> F::Output {

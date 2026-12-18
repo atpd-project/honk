@@ -281,7 +281,7 @@ pub fn milestone(milestone: Milestone) {
 
 #[cfg(feature = "flow-observation")]
 mod request;
-#[cfg(all(feature = "flow-observation", test))]
+#[cfg(all(feature = "flow-observation", any(test, feature = "test-util")))]
 pub use request::RequestDelivery;
 #[cfg(feature = "flow-observation")]
 pub use request::{

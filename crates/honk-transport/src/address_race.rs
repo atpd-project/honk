@@ -85,7 +85,7 @@ where
     )
 }
 
-pub(super) async fn race_resolved_addrs<T, E, F, Fut>(
+pub async fn race_resolved_addrs<T, E, F, Fut>(
     addrs: &[SocketAddr],
     dial: F,
 ) -> Option<Result<T, E>>
@@ -96,7 +96,7 @@ where
     race_resolved_addrs_with_stagger(addrs, ADDRESS_RACE_DELAY, dial).await
 }
 
-pub(super) async fn race_resolved_addrs_with_stagger<T, E, F, Fut>(
+pub async fn race_resolved_addrs_with_stagger<T, E, F, Fut>(
     addrs: &[SocketAddr],
     stagger: Duration,
     mut dial: F,

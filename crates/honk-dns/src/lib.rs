@@ -58,6 +58,7 @@ pub mod endpoint;
 pub mod engine;
 pub mod fakeip;
 pub mod forwarder;
+pub mod hosts;
 pub mod node_host;
 pub mod outcome;
 pub mod persist;

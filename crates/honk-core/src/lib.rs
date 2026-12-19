@@ -78,5 +78,15 @@ pub use honk_outbound::proxy;
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub mod test_support;
+
 #[cfg(unix)]
-include!("unix_lib.rs");
+mod runtime;
+#[cfg(all(unix, test))]
+pub(crate) use runtime::TEST_INSTANCE_LOCK;
+#[cfg(unix)]
+pub(crate) use runtime::report_runtime_admission_error;
+#[cfg(unix)]
+pub use runtime::*;

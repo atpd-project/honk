@@ -100,7 +100,7 @@ impl KernelAction {
                 outbound
             },
             must: action.must,
-            mark: action.mark.map_or(0, honk_outbound::proxy::DirectMark::get),
+            mark: action.mark.map_or(0, honk_adapter::DirectMark::get),
             direct_mark_index: action.direct_mark_index,
         })
     }

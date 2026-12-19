@@ -5,7 +5,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 use aya::maps::{Map, MapData, MapError, SkStorage};
 use honk_ebpf_common::SocketIdentity;
-use honk_outbound::util::SocketRegistrar;
+use honk_transport::util::SocketRegistrar;
 use parking_lot::Mutex;
 
 pub(super) struct OwnedSocketRegistrar {

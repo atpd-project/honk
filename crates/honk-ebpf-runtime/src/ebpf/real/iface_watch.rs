@@ -353,7 +353,7 @@ async fn read_network_state(config: &Arc<RwLock<Arc<honk_config::Config>>>) -> N
     tokio::task::spawn_blocking(move || {
         let default_interface = crate::detect_default_interface();
         #[cfg(target_os = "android")]
-        honk_outbound::util::set_wan_device(default_interface.as_deref());
+        honk_transport::util::set_wan_device(default_interface.as_deref());
         NetworkState {
             local_cidrs: config.local_direct_cidrs(default_interface.as_deref()),
             default_interface,

@@ -25,8 +25,8 @@ honk-config.workspace = true
 honk-dns.workspace = true
 honk-ebpf-common.workspace = true
 honk-group = { workspace = true, default-features = false }
-honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
+honk-transport.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

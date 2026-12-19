@@ -1,6 +1,6 @@
 use super::*;
 use crate::ebpf::interface::TcProgram;
-use honk_outbound::util::SocketRegistrar as _;
+use honk_transport::util::SocketRegistrar as _;
 use std::time::Duration;
 
 #[test]

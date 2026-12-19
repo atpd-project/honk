@@ -5,15 +5,15 @@ use std::path::PathBuf;
 use clap::Parser;
 use honk_config::Config;
 
+#[cfg(all(feature = "ebpf", target_os = "android"))]
+use super::process::raise_memlock_rlimit;
+use super::process::request_reload_file;
 #[cfg(feature = "ebpf")]
 use crate::DEFAULT_BPF_OBJECT;
 use crate::VERSION;
 #[cfg(feature = "ebpf")]
 use crate::ebpf;
 use crate::platform;
-#[cfg(all(feature = "ebpf", target_os = "android"))]
-use crate::raise_memlock_rlimit;
-use crate::unix_process::request_reload_file;
 use honk_provider::state;
 
 #[derive(clap::Subcommand, Debug)]
@@ -196,7 +196,7 @@ pub async fn handle_clash_command_with_native(
 
     match cmd {
         #[cfg(feature = "mcp")]
-        ClashCommand::Mcp(args) => service::mcp::run_from_args(args.clone()).await?,
+        ClashCommand::Mcp(args) => crate::service::mcp::run_from_args(args.clone()).await?,
         ClashCommand::AndroidCheck { so_mark } => android_check(cli, *so_mark)?,
         #[cfg(feature = "native-api")]
         ClashCommand::Config {

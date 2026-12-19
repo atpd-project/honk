@@ -1,112 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod test_support {
-    #[cfg(test)]
-    #[global_allocator]
-    pub(crate) static GLOBAL: &stats_alloc::StatsAlloc<std::alloc::System> =
-        &stats_alloc::INSTRUMENTED_SYSTEM;
-
-    #[cfg(all(test, feature = "ebpf"))]
-    pub(crate) use honk_ebpf_runtime::test_support::optmem;
-    #[cfg(test)]
-    pub(crate) mod routed_udp;
-
-    pub fn run_exact_in_child(env: &str, name: &str) -> bool {
-        if std::env::var(env).as_deref() == Ok(name) {
-            return false;
-        }
-        let executable = std::env::current_exe().unwrap();
-        let listed = std::process::Command::new(&executable)
-            .args(["--exact", name, "--list", "--format", "terse"])
-            .output()
-            .unwrap();
-        assert!(listed.status.success());
-        assert_eq!(
-            String::from_utf8(listed.stdout).unwrap().trim(),
-            format!("{name}: test")
-        );
-        assert!(
-            std::process::Command::new(executable)
-                .args(["--exact", name, "--test-threads=1", "--nocapture"])
-                .env(env, name)
-                .env("RUST_MIN_STACK", "8388608")
-                .status()
-                .unwrap()
-                .success()
-        );
-        true
-    }
-
-    /// A no-auth SOCKS5 server that relays IPv4 CONNECT requests over real
-    /// sockets and records each requested target.
-    pub struct Socks5Relay {
-        pub addr: std::net::SocketAddr,
-        pub requests: std::sync::Arc<parking_lot::Mutex<Vec<std::net::SocketAddr>>>,
-    }
-
-    pub async fn socks5_relay() -> Socks5Relay {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests: std::sync::Arc<parking_lot::Mutex<Vec<_>>> = std::sync::Arc::default();
-        let log = std::sync::Arc::clone(&requests);
-        tokio::spawn(async move {
-            loop {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let log = std::sync::Arc::clone(&log);
-                tokio::spawn(async move {
-                    let mut greeting = [0u8; 2];
-                    client.read_exact(&mut greeting).await.unwrap();
-                    let mut methods = vec![0u8; greeting[1] as usize];
-                    client.read_exact(&mut methods).await.unwrap();
-                    client.write_all(&[5, 0]).await.unwrap();
-                    let mut request = [0u8; 10];
-                    client.read_exact(&mut request).await.unwrap();
-                    assert_eq!(request[..4], [5, 1, 0, 1], "IPv4 CONNECT");
-                    let target = std::net::SocketAddr::from((
-                        [request[4], request[5], request[6], request[7]],
-                        u16::from_be_bytes([request[8], request[9]]),
-                    ));
-                    log.lock().push(target);
-                    let mut upstream = tokio::net::TcpStream::connect(target).await.unwrap();
-                    client
-                        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-                        .await
-                        .unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-                });
-            }
-        });
-        Socks5Relay { addr, requests }
-    }
-
-    /// A chain `via` from a SOCKS5 `front` to a SOCKS5 `land`, then its hops.
-    pub fn socks5_chain(front: &Socks5Relay, land: &Socks5Relay) -> [honk_config::node::Node; 3] {
-        use honk_config::node::{Node, OutboundConfig};
-
-        let socks5 = |name: &str, relay: &Socks5Relay| {
-            let mut node = Node {
-                name: name.into(),
-                address: relay.addr.to_string(),
-                port: relay.addr.port(),
-                outbound: OutboundConfig::Socks5(Default::default()),
-                ..Default::default()
-            };
-            node.id = node.derive_id();
-            node
-        };
-        let front = socks5("front", front);
-        let land = socks5("land", land);
-        let via = Node::chain_from_nodes("via", &[&front, &land]).unwrap();
-        [via, front, land]
-    }
-
-    /// Minimal RFC 9849 (`0xfe0d`) ECHConfigList accepted by both `honk-config` and BoringSSL.
-    pub const VALID_ECH_CONFIG_B64: &str =
-        "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
-}
-
 pub use honk_group::alive as outbound;
 pub use honk_group::group;
 pub use honk_outbound::proxy;
@@ -118,35 +9,64 @@ pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
 
-pub use platform::configure_process_environment;
+pub use crate::platform::configure_process_environment;
 
-pub use configuration::load_operator_config;
+#[cfg(not(feature = "dns-syslog"))]
+use crate::audit;
+use crate::box_runtime;
+#[cfg(feature = "clash-api")]
+use crate::clash_log;
+use crate::config_diagnostics;
+use crate::configuration;
+pub use crate::configuration::load_operator_config;
 #[cfg(feature = "native-api")]
-pub use configuration::{admit_operator_config, load_operator_config_captured};
+pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
+use crate::connection_tracker;
+use crate::control;
+#[cfg(feature = "ebpf")]
+use crate::daens;
+use crate::degradations;
+use crate::download_route;
+use crate::ebpf;
+#[cfg(feature = "server")]
+use crate::inbound;
+#[cfg(test)]
+pub(crate) use crate::logging::RotatingLogFile;
+#[cfg(not(test))]
+use crate::logging::RotatingLogFile;
+pub use crate::logging::console_log_layer;
+use crate::logging::{
+    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, console_ansi, resolved_log_file_path,
+};
+use crate::mode;
+#[cfg(feature = "native-api")]
+use crate::native_bridge;
+use crate::platform;
+use crate::pool;
+use crate::routing;
+use crate::rule_set_remote;
+use crate::stats;
+use crate::subscription;
+#[cfg(feature = "tailscale")]
+use crate::tailscale;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
 #[cfg(test)]
-use honk_provider::state::startup::open_state_db;
+pub(crate) use honk_provider::state::startup::open_state_db;
 use honk_provider::state::startup::{
     DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db,
-};
-pub use logging::console_log_layer;
-use logging::{
-    LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi,
-    resolved_log_file_path,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
-mod unix_cli;
-mod unix_process;
-pub use unix_cli::{
-    AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
-    handle_clash_command_with_native, preload_startup_btf,
-};
-pub(crate) use unix_process::*;
+use super::cli::{Cli, ConfigStore};
+#[cfg(all(target_os = "android", feature = "ebpf"))]
+use super::process::detect_default_interface;
+#[cfg(feature = "ebpf")]
+use super::process::raise_memlock_rlimit;
+use super::process::{instance_lock, raise_nofile_rlimit, total_memory_bytes};
 
 /// Default eBPF object file embedded into the binary.
 /// Built-in eBPF object embedded at compile time by build.rs.
@@ -155,7 +75,7 @@ pub(crate) use unix_process::*;
 pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
-fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
+pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
     if !config.ebpf_inbound().nfqueue_enable {
         return false;
     }
@@ -213,7 +133,7 @@ fn probe_runtime_data_dir(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_file(probe)
 }
 
-fn prepare_runtime_data_dir_with_fallback(
+pub(crate) fn prepare_runtime_data_dir_with_fallback(
     requested: &std::path::Path,
     fallback: impl FnOnce() -> std::io::Result<PathBuf>,
 ) -> anyhow::Result<(PathBuf, Option<std::io::Error>)> {
@@ -237,7 +157,7 @@ fn prepare_runtime_data_dir_with_fallback(
     Ok((fallback, Some(requested_error)))
 }
 
-fn prepare_runtime_data_dir(
+pub(crate) fn prepare_runtime_data_dir(
     requested: &std::path::Path,
 ) -> anyhow::Result<(PathBuf, Option<std::io::Error>)> {
     prepare_runtime_data_dir_with_fallback(requested, std::env::current_dir)
@@ -1627,6 +1547,3 @@ pub async fn run_with_apis(
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod startup_lifecycle_tests;

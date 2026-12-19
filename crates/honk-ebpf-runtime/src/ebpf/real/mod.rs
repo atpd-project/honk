@@ -89,7 +89,7 @@ pub struct RealEbpfBackend {
     pub retirement_faults: retirement::RetirementFaults,
     tcp_proof_link: Option<aya::programs::sock_ops::SockOpsLink>,
     #[cfg(target_os = "android")]
-    socket_registration: Option<honk_outbound::util::SocketRegistrationGuard>,
+    socket_registration: Option<honk_transport::util::SocketRegistrationGuard>,
     /// Runtime probe for `BPF_MAP_LOOKUP_BATCH` (janitor map scans).
     cap_lookup_batch: BatchCapability,
     cap_flow_lookup_batch: BatchCapability,

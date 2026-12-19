@@ -476,7 +476,7 @@ mod tests {
                 "outbounds": [{ "tag": "direct", "type": "direct" }],
                 "route": { "final": "direct" },
                 "experimental": {
-                    "native_api": { "enabled": true, "listen": "127.0.0.1:0" }
+                    "native_api": { "enabled": true, "listen": "127.0.0.1:18080" }
                 },
                 "services": [{
                     "type": "mcp",

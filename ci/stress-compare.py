@@ -825,7 +825,7 @@ def write_honk_config(
         raise ValueError(outbound_mode)
 
     if target_group == "proxy":
-        outbounds.append({"type": "selector", "tag": "proxy", "filters": ["name(regex: '.*')"]})
+        outbounds.append({"type": "selector", "tag": "proxy", "filter": ".*"})
     outbounds.append({"type": "direct", "tag": "direct"})
 
     dns_rules = [{"domain": [d], "action": "reject"} for d in exact]

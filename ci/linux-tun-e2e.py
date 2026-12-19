@@ -219,7 +219,7 @@ def main() -> int:
                 {
                     "tag": "proxy",
                     "type": "selector",
-                    "filters": ["name('socks-echo')"],
+                    "outbounds": ["socks-echo"],
                 },
             ],
             "route": {"final": "proxy"},

@@ -829,7 +829,7 @@ def write_honk_client_config(path: str, cport: int, name: str, host: str = "127.
                 ],
                 "outbounds": [
                     win_node_for_protocol(name, host, base),
-                    {"tag": "proxy", "type": "selector", "filters": ["name('target_node')"]},
+                    {"tag": "proxy", "type": "selector", "outbounds": ["target_node"]},
                 ],
                 "route": {
                     "rules": [{"domain_suffix": ["blocked.invalid"], "outbound": "block"}],

@@ -315,7 +315,7 @@ impl Outbounds<'_> {
                         let is_endpoint =
                             has_inbound_ctx && config.endpoints.iter().any(|e| e.tag() == outbound);
                         if !is_endpoint {
-                            warn!("Outbound '{}' not found, falling back to direct", outbound);
+                            anyhow::bail!("{purpose}: outbound '{outbound}' not found");
                         }
                         Config::builtin_direct_node()
                     }

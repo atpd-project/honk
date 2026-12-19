@@ -234,7 +234,7 @@ def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable
         {
             "type": "selector",
             "tag": "proxy",
-            "filters": ["name(regex: '.*')"],
+            "filter": ".*",
         },
         {"type": "direct", "tag": "direct"},
     ])

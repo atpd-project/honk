@@ -1252,7 +1252,7 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                             {
                                 "tag": "proxy",
                                 "type": "selector",
-                                "filters": ["name('target_node')"],
+                                "outbounds": ["target_node"],
                             },
                         ],
                         "route": {"final": "proxy"},
@@ -1580,7 +1580,7 @@ def main():
                                 {
                                     "tag": "proxy",
                                     "type": "selector",
-                                    "filters": ["name('target_node')"],
+                                    "outbounds": ["target_node"],
                                 },
                             ],
                             "route": {

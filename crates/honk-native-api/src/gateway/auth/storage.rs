@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
 use super::{BASE64, PBKDF2_ITERATIONS, pbkdf2_sha256, valid_password, valid_username};
-use honk_core::state::StateDb;
+use honk_provider::state::StateDb;
 
 const ITERATIONS_RANGE: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
 

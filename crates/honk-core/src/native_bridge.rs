@@ -61,7 +61,7 @@ impl EngineLevel {
 pub struct NativeDbStartup {
     pub config: Config,
     pub sources: SourceUpdate,
-    pub state: Arc<crate::state::StateDb>,
+    pub state: Arc<honk_provider::state::StateDb>,
     pub entry: std::path::PathBuf,
 }
 

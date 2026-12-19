@@ -18,13 +18,13 @@ use crate::gateway::{NativeServer, NativeState};
 use honk_config::{Config, sources::SourceLimits};
 use honk_core::configuration::SourceUpdate;
 use honk_core::control::{ControlCommand, ControlPlane, ReloadBehavior, StartupDowngrades};
-use honk_core::dns::DnsResolver;
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
-use honk_core::dns::routing::DnsRouter;
 use honk_core::ebpf::mock::MockEbpfBackend;
 use honk_core::routing::Router;
 use honk_core::subscription::SubscriptionSupervisor;
+use honk_dns::DnsResolver;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_dns::routing::DnsRouter;
 use honk_outbound::proxy::ProxyRegistry;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
@@ -252,7 +252,7 @@ impl Fixture {
             .install_startup_diagnostics(subscriptions.take_startup_diagnostics())
             .await;
         if state_db {
-            let db = honk_core::state::StateDb::open(&directory.path().join("state")).unwrap();
+            let db = honk_provider::state::StateDb::open(&directory.path().join("state")).unwrap();
             control_plane.init_cache_db(Some(Arc::new(db)), None).await;
         }
         let state = Arc::new(

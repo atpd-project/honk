@@ -1582,7 +1582,7 @@ fn assert_stale_score_cannot_publish(
 #[tokio::test]
 async fn reload_persists_selector_choice_before_manager_publication() {
     let temp = tempfile::tempdir().unwrap();
-    let db = Arc::new(crate::state::cache::CacheDb::in_dir(temp.path()));
+    let db = Arc::new(honk_provider::state::cache::CacheDb::in_dir(temp.path()));
     let mut cp = test_cp().await;
     cp.cache_db = Some(Arc::clone(&db));
     let mut config = changed_routing_config();
@@ -2895,7 +2895,7 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
 async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejection() {
     async fn observed_selection(
         obs: &crate::observe::Observation,
-        lease: &crate::dns::runtime::RuntimeLease,
+        lease: &honk_dns::runtime::RuntimeLease,
         config: &Config,
         manager: &GroupManager,
         active_generation: u64,
@@ -3255,7 +3255,7 @@ async fn client_subnet_reload_injects_upstream_query() {
         config.dns.effective_client_subnet().unwrap(),
         Some("198.51.100.0/24".parse().unwrap())
     );
-    let expected_policy = crate::dns::policy::PolicyId::from_config(&config.dns).unwrap();
+    let expected_policy = honk_dns::policy::PolicyId::from_config(&config.dns).unwrap();
     let runtime = cp.dns_controller.runtime_provider().current();
     assert_eq!(
         runtime
@@ -3269,7 +3269,7 @@ async fn client_subnet_reload_injects_upstream_query() {
     let forwarder = Arc::clone(runtime.forwarder());
     drop(runtime);
 
-    let query = crate::dns::forwarder::build_dns_query("example.com", 1);
+    let query = honk_dns::forwarder::build_dns_query("example.com", 1);
     let resolve = tokio::spawn(async move { forwarder.resolve(&query).await });
     let mut wire = [0_u8; 512];
     let (length, peer) =

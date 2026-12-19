@@ -82,10 +82,7 @@ pub mod test_support {
     }
 
     /// A chain `via` from a SOCKS5 `front` to a SOCKS5 `land`, then its hops.
-    pub fn socks5_chain(
-        front: &Socks5Relay,
-        land: &Socks5Relay,
-    ) -> [honk_config::node::Node; 3] {
+    pub fn socks5_chain(front: &Socks5Relay, land: &Socks5Relay) -> [honk_config::node::Node; 3] {
         use honk_config::node::{Node, OutboundConfig};
 
         let socks5 = |name: &str, relay: &Socks5Relay| {
@@ -123,24 +120,25 @@ pub const TARGET: &str = env!("HONK_TARGET");
 
 pub use platform::configure_process_environment;
 
-use honk_config::Config;
-use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
-use honk_config::error::DetailedConfigError;
 pub use configuration::load_operator_config;
 #[cfg(feature = "native-api")]
 pub use configuration::{admit_operator_config, load_operator_config_captured};
+use honk_config::Config;
+use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
+use honk_config::error::DetailedConfigError;
+#[cfg(test)]
+use honk_provider::state::startup::open_state_db;
+use honk_provider::state::startup::{
+    DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db,
+};
 pub use logging::console_log_layer;
 use logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, RotatingLogFile, console_ansi,
     resolved_log_file_path,
 };
-#[cfg(test)]
-use state::startup::open_state_db;
-use state::startup::{DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
-
 
 mod unix_cli;
 mod unix_process;
@@ -155,7 +153,6 @@ pub(crate) use unix_process::*;
 /// `--bpf-object` CLI flag overrides this at runtime.
 #[cfg(feature = "ebpf")]
 pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
-
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
@@ -249,7 +246,7 @@ fn prepare_runtime_data_dir(
 /// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
 #[cfg(feature = "clash-api")]
 fn startup_clash_mode(
-    mode_db: Option<&state::cache::CacheDb>,
+    mode_db: Option<&honk_provider::state::cache::CacheDb>,
     modes: &[String],
     default_mode: &str,
 ) -> String {
@@ -333,12 +330,12 @@ async fn prepare_startup_subscriptions(
 
 async fn prepare_control_plane_inputs(
     mut config: honk_config::Config,
-    dns_socket_budget: dns::transport::DnsSocketBudget,
+    dns_socket_budget: honk_dns::transport::DnsSocketBudget,
     resource_budget: control::ResourceBudget,
 ) -> anyhow::Result<control::PreparedControlPlane> {
     let queued = std::time::Instant::now();
-    dns::ecs::resolve_client_subnet(&mut config.dns).await;
-    rule_set_remote::prepare_remote_rule_sets(&mut config).await?;
+    honk_dns::ecs::resolve_client_subnet(&mut config.dns).await;
+    honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut config).await?;
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let dns_client_subnet = config
@@ -364,10 +361,10 @@ async fn prepare_control_plane_inputs(
             proxy_registry.handler_count()
         );
 
-        let dns_cache = std::sync::Arc::new(tokio::sync::Mutex::new(dns::cache::DnsCache::new(
-            config.dns.cache.max_size,
-        )));
-        let dns_router = std::sync::Arc::new(dns::routing::DnsRouter::new_sharing(
+        let dns_cache = std::sync::Arc::new(tokio::sync::Mutex::new(
+            honk_dns::cache::DnsCache::new(config.dns.cache.max_size),
+        ));
+        let dns_router = std::sync::Arc::new(honk_dns::routing::DnsRouter::new_sharing(
             &config.dns,
             &config.experimental.clash_api.effective_modes(),
             &mut shared,
@@ -376,7 +373,7 @@ async fn prepare_control_plane_inputs(
         platform::reclaim_heap_pages();
         let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = std::sync::Arc::new(
-            dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
+            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &dns_upstreams,
                 dns_router.clone(),
                 Some(proxy_registry.clone()),
@@ -400,15 +397,16 @@ async fn prepare_control_plane_inputs(
                 u.name, u.address, u.protocol, u.outbound
             );
         }
-        let hosts_sources = dns::forwarder::HostsSourceSet::load(&config.dns)?;
-        let dns_policy = dns::policy::PolicyId::from_config_with_artifacts(
+        let hosts_sources = honk_dns::forwarder::HostsSourceSet::load(&config.dns)?;
+        let dns_policy = honk_dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts_sources.fingerprint(),
         )?;
         let hosts_snapshot = hosts_sources.parse()?;
         let dns_forwarder = std::sync::Arc::new(
-            dns::forwarder::DnsForwarder::new(
-                dns_upstream_pool.clone() as std::sync::Arc<dyn dns::forwarder::DnsUpstreamPool>,
+            honk_dns::forwarder::DnsForwarder::new(
+                dns_upstream_pool.clone()
+                    as std::sync::Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
                 dns_cache,
                 dns_router,
             )
@@ -425,7 +423,7 @@ async fn prepare_control_plane_inputs(
             .with_fakeip_config(config.dns.fakeip(), None)
             .with_policy_id(dns_policy)
             .with_hosts_snapshot(hosts_snapshot)
-            .with_node_hosts(dns::node_host::index(&config)),
+            .with_node_hosts(honk_dns::node_host::index(&config)),
         );
         info!("DNS forwarder ready");
 
@@ -453,7 +451,7 @@ pub struct ClashApiLaunch {
     pub stats: Arc<stats::StatsManager>,
     pub alive_set: Arc<outbound::AliveDialerSet>,
     pub group_manager: group::SharedGroupManager,
-    pub cache_db: Option<Arc<state::cache::CacheDb>>,
+    pub cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     pub connection_tracker: Arc<connection_tracker::ConnectionTracker>,
     pub proxy_registry: Arc<proxy::ProxyRegistry>,
     pub runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -466,7 +464,7 @@ pub struct ClashApiLaunch {
     pub external_ui: String,
     pub router: Arc<tokio::sync::RwLock<routing::Router>>,
     pub log_handle: clash_log::ClashLogHandle,
-    pub dns_service: dns::DnsService,
+    pub dns_service: honk_dns::DnsService,
 }
 
 #[cfg(feature = "clash-api")]
@@ -501,7 +499,9 @@ pub async fn run_with_clash_api(
 pub async fn run_with_apis(
     cli: Cli,
     #[cfg(feature = "clash-api")] clash_api_factory: Option<ClashApiFactory>,
-    #[cfg(feature = "native-api")] native_api_bridge: Option<Box<dyn native_bridge::NativeApiBridge>>,
+    #[cfg(feature = "native-api")] native_api_bridge: Option<
+        Box<dyn native_bridge::NativeApiBridge>,
+    >,
 ) -> anyhow::Result<()> {
     #[cfg(feature = "native-api")]
     let started_at = std::time::SystemTime::now();
@@ -529,7 +529,7 @@ pub async fn run_with_apis(
         )
     });
     #[cfg(feature = "native-api")]
-    let mut db_startup_meta: Option<(Arc<state::StateDb>, PathBuf)> = None;
+    let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
         #[cfg(feature = "native-api")]
         let mut config = if cli.store == ConfigStore::Db {
@@ -723,11 +723,9 @@ pub async fn run_with_apis(
         Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     ) = (None, None);
     #[cfg(feature = "native-api")]
-    let db_store_state = db_startup_meta
-        .as_ref()
-        .map(|(state, _)| Arc::clone(state));
+    let db_store_state = db_startup_meta.as_ref().map(|(state, _)| Arc::clone(state));
     #[cfg(not(feature = "native-api"))]
-    let db_store_state: Option<Arc<state::StateDb>> = None;
+    let db_store_state: Option<Arc<honk_provider::state::StateDb>> = None;
     let state_db_task = if db_store_state.is_none() {
         spawn_open_state_db(
             cli.store == ConfigStore::Db,
@@ -744,7 +742,7 @@ pub async fn run_with_apis(
         let config_dir = db_startup_meta
             .as_ref()
             .map_or(config_dir, |(_, entry)| entry.parent());
-        state::import::LegacyCache::locate(None, None, config_dir)
+        honk_provider::state::import::LegacyCache::locate(None, None, config_dir)
     };
     if let Some(path) = log_file_path.as_ref() {
         info!(path = %path.display(), "File logging enabled");
@@ -764,7 +762,7 @@ pub async fn run_with_apis(
             "Failed to read MemTotal; using descriptor-only UDP endpoints and the default DNS query ceiling"
         ),
     }
-    let dns_socket_budget = dns::transport::DnsSocketBudget::new(resource_budget.dns_sockets);
+    let dns_socket_budget = honk_dns::transport::DnsSocketBudget::new(resource_budget.dns_sockets);
     let tcp_flow_max = resource_budget.active_tcp_flows.saturating_mul(2);
     if tcp_flow_max < 256 {
         warn!(
@@ -1083,7 +1081,7 @@ pub async fn run_with_apis(
         ebpf_backend,
         Arc::clone(&degradations),
     )?;
-    honk_outbound::bootstrap::set_node_host_resolver(Some(dns::node_host::resolver(
+    honk_outbound::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
         &control_plane.dns_service(),
     )));
     if nfqueue_unavailable {
@@ -1193,9 +1191,7 @@ pub async fn run_with_apis(
                     .inbounds
                     .iter()
                     .any(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
-                has_userspace_inbounds
-                    || has_non_ts_endpoints
-                    || has_tailscale_endpoints
+                has_userspace_inbounds || has_non_ts_endpoints || has_tailscale_endpoints
             }
             #[cfg(not(feature = "server"))]
             {
@@ -1236,8 +1232,7 @@ pub async fn run_with_apis(
                     .cloned()
                     .collect();
                 #[cfg_attr(not(feature = "tailscale"), allow(unused_mut))]
-                let mut ep_mgr =
-                    honk_endpoint::EndpointManager::from_configs(&non_ts_endpoints)?;
+                let mut ep_mgr = honk_endpoint::EndpointManager::from_configs(&non_ts_endpoints)?;
                 #[cfg(feature = "tailscale")]
                 if let Some(ts_mgr) = &tailscale_manager {
                     for ts in cfg_snapshot.tailscales() {
@@ -1431,7 +1426,9 @@ pub async fn run_with_apis(
                     log_handle: clash_log_handle.clone(),
                     dns_service: control_plane.dns_service(),
                 })?;
-                component.start(honk_adapter::StartStage::Initialize).await?;
+                component
+                    .start(honk_adapter::StartStage::Initialize)
+                    .await?;
                 component.start(honk_adapter::StartStage::Start).await?;
                 clash_api_component = Some(component);
             }
@@ -1594,7 +1591,9 @@ pub async fn run_with_apis(
     let control_result = control_plane.run().await;
     #[cfg(feature = "native-api")]
     if let Some(bridge) = native_api_bridge.as_deref() {
-        bridge.shutdown(&control_plane, control_result.is_err()).await;
+        bridge
+            .shutdown(&control_plane, control_result.is_err())
+            .await;
     } else if control_result.is_err() {
         control_plane.publish_phase(control::EnginePhase::Failed);
     }
@@ -1628,7 +1627,6 @@ pub async fn run_with_apis(
     );
     Ok(())
 }
-
 
 #[cfg(test)]
 mod startup_lifecycle_tests;

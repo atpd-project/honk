@@ -82,7 +82,7 @@ pub struct ClashState {
     /// Hot-swappable group manager cell; a config reload swaps the inner
     /// manager and this API sees the new groups on the next request.
     pub group_manager: SharedGroupManager,
-    pub cache_db: Option<Arc<honk_core::state::cache::CacheDb>>,
+    pub cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     pub connection_tracker: Arc<honk_core::connection_tracker::ConnectionTracker>,
     pub proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     /// Hot-swappable runtime generation cell; delay measurements resolve
@@ -107,7 +107,7 @@ pub struct ClashState {
     pub router: Arc<tokio::sync::RwLock<honk_core::routing::Router>>,
     /// Active-level handle for the Clash API tracing layer.
     pub log_handle: logs::ClashLogHandle,
-    pub dns_service: honk_core::dns::DnsService,
+    pub dns_service: honk_dns::DnsService,
     /// Shared lazy samplers for high-fanout websocket/HTTP streams.
     pub stream_samplers: Arc<StreamSamplers>,
 }
@@ -1839,10 +1839,10 @@ async fn get_dns_query(
         },
     };
 
-    let query = honk_core::dns::forwarder::build_dns_query(&name, qtype);
+    let query = honk_dns::forwarder::build_dns_query(&name, qtype);
     let result = s
         .dns_service
-        .resolve(&query, honk_core::dns::query::IngressProfile::Api)
+        .resolve(&query, honk_dns::query::IngressProfile::Api)
         .await;
     match result {
         Ok(resp) => Json(doh::response_json(&name, qtype, &resp)).into_response(),
@@ -1972,7 +1972,7 @@ async fn refresh_rule_provider(
         )
             .into_response();
     }
-    match honk_core::rule_set_remote::refresh_remote_rule_set(&cfg, &name).await {
+    match honk_provider::rule_set_remote::refresh_remote_rule_set(&cfg, &name).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,

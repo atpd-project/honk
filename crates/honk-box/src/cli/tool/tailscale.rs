@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use clap::{Args, Subcommand};
 use honk_config::Config;
-use honk_core::state::{TailscalePublicKeySummary, inspect_tailscale_state};
+use honk_provider::state::{TailscalePublicKeySummary, inspect_tailscale_state};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};

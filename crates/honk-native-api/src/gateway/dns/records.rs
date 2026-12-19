@@ -1,5 +1,5 @@
-use honk_core::dns::query::IngressProfile;
-pub(crate) use honk_core::dns::response::presentation::{
+use honk_dns::query::IngressProfile;
+pub(crate) use honk_dns::response::presentation::{
     DnsAnswer, DnsQuestion, MAX_JSON_BYTES, ProjectionError, parse_type, project, question,
     record_type, status,
 };

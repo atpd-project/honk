@@ -772,7 +772,7 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
         Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(ProxyRegistry::default_resolver().unwrap()),
-        crate::dns::DnsResolver::new(&Default::default()).unwrap(),
+        honk_dns::DnsResolver::new(&Default::default()).unwrap(),
         super::support::test_dns_forwarder(),
     )
     .unwrap();
@@ -1047,9 +1047,9 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
 
 #[tokio::test]
 async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_hot_reload() {
-    use crate::state::StateDb;
-    use crate::state::cache::Maintenance;
     use honk_config::group::{Group, GroupPolicy};
+    use honk_provider::state::StateDb;
+    use honk_provider::state::cache::Maintenance;
 
     let build_config = |sel_nodes: &[&Node], auto_nodes: &[&Node], idle_timeout: Option<u64>| {
         let mut config = Config::default();

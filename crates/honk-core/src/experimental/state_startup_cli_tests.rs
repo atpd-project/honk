@@ -39,7 +39,7 @@ async fn a_successor_without_the_instance_lock_leaves_the_state_alone() {
     }
     let sub = subscription("kept");
     legacy_store(&running.join(".sub"), &[&sub]);
-    drop(crate::state::StateDb::open(&running).unwrap());
+    drop(honk_provider::state::StateDb::open(&running).unwrap());
     let snapshot = |data_dir: &std::path::Path| {
         let mut entries: Vec<_> = walk(data_dir);
         entries.sort();
@@ -98,21 +98,25 @@ fn a_reset_state_db_backs_the_subscription_store() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let directory = tempfile::tempdir().unwrap();
-    let state_dir = directory.path().join(crate::state::STATE_DIR);
+    let state_dir = directory.path().join(honk_provider::state::STATE_DIR);
     std::fs::create_dir(&state_dir).unwrap();
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let file = state_dir.join(crate::state::DB_FILE);
+    let file = state_dir.join(honk_provider::state::DB_FILE);
     std::fs::write(&file, vec![0x5a; 8192]).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut config = honk_config::Config::default();
     config.runtime_mut().store_subscribe = true;
 
     let degradations = crate::degradations::Degradations::default();
-    let (db, reset) =
-        crate::state::startup::open_state_db(false, &config, directory.path(), &degradations)
-            .unwrap();
+    let (db, reset) = honk_provider::state::startup::open_state_db(
+        false,
+        &config,
+        directory.path(),
+        &degradations,
+    )
+    .unwrap();
     assert!(db.is_none() && reset);
-    let claimed = crate::state::startup::claim_state(
+    let claimed = honk_provider::state::startup::claim_state(
         db,
         reset,
         &config,

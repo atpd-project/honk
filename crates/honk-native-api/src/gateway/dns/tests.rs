@@ -30,10 +30,10 @@ fn query_parameters_reject_semantic_duplicates_and_name_wire_overflow() {
 
 #[tokio::test]
 async fn cache_snapshot_filters_before_budget_admission_and_freezes_selected_pages() {
-    use honk_core::dns::cache::{CacheInvalidation, CacheKey, OperationKind};
-    use honk_core::dns::forwarder::build_dns_query;
-    use honk_core::dns::planner::RequestScope;
-    use honk_core::dns::query::QueryContext;
+    use honk_dns::cache::{CacheInvalidation, CacheKey, OperationKind};
+    use honk_dns::forwarder::build_dns_query;
+    use honk_dns::planner::RequestScope;
+    use honk_dns::query::QueryContext;
 
     let mut config = honk_config::Config::default();
     // The ~10 MiB fixture must exceed the 8 MiB snapshot budget, so the cache's
@@ -130,10 +130,10 @@ async fn cache_snapshot_filters_before_budget_admission_and_freezes_selected_pag
 
 #[tokio::test]
 async fn cache_pages_end_early_at_the_response_budget_and_walk_every_entry_once() {
-    use honk_core::dns::cache::{CacheKey, OperationKind};
-    use honk_core::dns::forwarder::build_dns_query;
-    use honk_core::dns::planner::RequestScope;
-    use honk_core::dns::query::QueryContext;
+    use honk_dns::cache::{CacheKey, OperationKind};
+    use honk_dns::forwarder::build_dns_query;
+    use honk_dns::planner::RequestScope;
+    use honk_dns::query::QueryContext;
 
     let mut config = honk_config::Config::default();
     config.dns.cache.max_size = 8192;
@@ -261,7 +261,7 @@ async fn dns_state(mut config: honk_config::Config) -> NativeState {
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,
@@ -497,14 +497,14 @@ async fn rules_lock_wait_past_deadline_is_retryable_snapshot_unavailable() {
 
 #[tokio::test]
 async fn query_cache_and_log_mask_listener_secrets_but_keep_identity() {
-    use honk_core::dns::cache::{CacheKey, OperationKind};
-    use honk_core::dns::forwarder::build_dns_query;
-    use honk_core::dns::outcome::{
+    use honk_dns::cache::{CacheKey, OperationKind};
+    use honk_dns::forwarder::build_dns_query;
+    use honk_dns::outcome::{
         DnsOutcome, EffectiveExpiry, OutcomeParts, OutcomeStatus, Provenance, ResponseClass,
     };
-    use honk_core::dns::planner::RequestScope;
-    use honk_core::dns::query::QueryContext;
-    use honk_core::dns::response::build_dns_refused;
+    use honk_dns::planner::RequestScope;
+    use honk_dns::query::QueryContext;
+    use honk_dns::response::build_dns_refused;
 
     const SECRET: &str = "clash-listener-token";
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();

@@ -29,7 +29,7 @@ use tracing::{debug, info, warn};
 
 use crate::download_route::{Route, SharedOutbounds};
 use crate::proxy::ProxyRegistry;
-use crate::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
+use honk_provider::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
 #[cfg(all(unix, test))]
 mod tests;

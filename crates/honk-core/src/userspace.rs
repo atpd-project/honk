@@ -26,12 +26,12 @@ use honk_router::{ConnectionInfo, Router};
 use tokio::net::UdpSocket;
 
 use crate::connection_tracker::ConnectionTracker;
-use crate::dns::DnsResolver;
-use crate::dns::fakeip::FakeIpStore;
 use crate::mode::{ModeState, SharedModeState};
-use crate::state::StateDb;
-use crate::state::cache::CacheDb;
 use crate::stats::StatsManager;
+use honk_dns::DnsResolver;
+use honk_dns::fakeip::FakeIpStore;
+use honk_provider::state::StateDb;
+use honk_provider::state::cache::CacheDb;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
 pub use honk_outbound::util::set_wan_device;

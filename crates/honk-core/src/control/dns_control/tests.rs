@@ -1,6 +1,6 @@
 use super::*;
-use crate::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use crate::routing::Router;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;

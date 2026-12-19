@@ -63,10 +63,8 @@ fn controller_for_upstream_and_config(
 ) -> DnsController {
     let forwarder = Arc::new(DnsForwarder::new(
         upstream,
-        Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-            16,
-        ))),
-        Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(config).expect("router")),
+        Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
+        Arc::new(honk_dns::routing::DnsRouter::new_from_dns_config(config).expect("router")),
     ));
     DnsController::new(
         forwarder,
@@ -112,17 +110,15 @@ pub(super) fn projection_controller(
     backend.publish_routing_plan(&plan, &[]).unwrap();
     let ebpf: Arc<RwLock<Box<dyn crate::ebpf::EbpfBackend>>> =
         Arc::new(RwLock::new(Box::new(backend)));
-    let runtime = crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-        generation: crate::dns::runtime::RuntimeGeneration::new(1),
+    let runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+        generation: honk_dns::runtime::RuntimeGeneration::new(1),
         forwarder,
-        routing_projection: Arc::new(crate::dns::runtime::RoutingProjectionSnapshot::new(
-            1, router,
-        )),
+        routing_projection: Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(1, router)),
         outbound_runtime: None,
         transport: Arc::new(NoopRuntimeTransport),
     });
     let controller = DnsController::new_with_runtime(
-        Arc::new(crate::dns::runtime::DnsServiceProvider::new(runtime)),
+        Arc::new(honk_dns::runtime::DnsServiceProvider::new(runtime)),
         Arc::clone(&ebpf),
         16,
     );
@@ -130,7 +126,7 @@ pub(super) fn projection_controller(
 }
 
 pub(super) fn query_with_txid(domain: &str, txid: u16) -> Vec<u8> {
-    let mut query = crate::dns::forwarder::build_dns_query(domain, 1);
+    let mut query = honk_dns::forwarder::build_dns_query(domain, 1);
     query[0..2].copy_from_slice(&txid.to_be_bytes());
     query
 }
@@ -178,11 +174,9 @@ pub(super) fn snapshot_forwarder(upstream: Arc<SnapshotUpstream>) -> Arc<DnsForw
     Arc::new(
         DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             Arc::new(
-                crate::dns::routing::DnsRouter::new_from_dns_config(
+                honk_dns::routing::DnsRouter::new_from_dns_config(
                     &honk_config::dns::DnsConfig::default(),
                 )
                 .expect("router"),
@@ -211,8 +205,8 @@ pub(super) async fn publish_snapshot_forwarder(
 ) {
     let provider = controller.runtime_provider();
     let current = provider.current();
-    let runtime = crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-        generation: crate::dns::runtime::RuntimeGeneration::new(
+    let runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+        generation: honk_dns::runtime::RuntimeGeneration::new(
             current.generation().get().saturating_add(1),
         ),
         forwarder: Arc::clone(&forwarder),
@@ -232,7 +226,7 @@ pub(super) struct BlockingFirstUpstream {
 #[async_trait::async_trait]
 impl DnsUpstreamPool for BlockingFirstUpstream {
     async fn query(&self, _name: &str, raw: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let (domain, _) = crate::dns::forwarder::parse_dns_question(raw).expect("valid test query");
+        let (domain, _) = honk_dns::forwarder::parse_dns_question(raw).expect("valid test query");
         if domain == "first.example" {
             self.first_entered.notify_one();
             self.release_first.notified().await;

@@ -99,13 +99,13 @@ impl Fixture {
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config, peer.local_addr()?);
         let router = Router::from_config(&config.routing)?;
-        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_modes(
+        let dns_router = Arc::new(honk_dns::routing::DnsRouter::new_with_modes(
             &config.dns,
             &crate::routing::builtin_clash_modes(),
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
-            crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
+            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &config.dns.upstreams(),
                 dns_router.clone(),
                 Some(proxy.clone()),
@@ -117,17 +117,15 @@ impl Fixture {
                 config.dns.strategy,
             )?,
         );
-        let hosts = crate::dns::forwarder::HostsSourceSet::load(&config.dns)?.parse()?;
-        let policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
+        let hosts = honk_dns::forwarder::HostsSourceSet::load(&config.dns)?.parse()?;
+        let policy = honk_dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts.fingerprint(),
         )?;
         let forwarder = Arc::new(
-            crate::dns::forwarder::DnsForwarder::new(
+            honk_dns::forwarder::DnsForwarder::new(
                 upstream.clone(),
-                Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                    100,
-                ))),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100))),
                 dns_router,
             )
             .with_configured_upstreams(&config.dns)
@@ -139,7 +137,11 @@ impl Fixture {
             .experimental
             .cache_file
             .stores_selections()
-            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.runtime().data_dir)))
+            .then(|| {
+                honk_provider::state::StateDb::open(std::path::Path::new(
+                    &config.runtime().data_dir,
+                ))
+            })
             .transpose()?
             .map(Arc::new);
         let obs = crate::observe::Observation::for_test(&config);

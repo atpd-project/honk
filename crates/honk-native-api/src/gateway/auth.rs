@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 use super::{ApiError, ErrorCode, Peer, types::RequestId};
 use axum::http::StatusCode;
 use axum::response::Response;
-use honk_core::state::StateDb;
+use honk_provider::state::StateDb;
 
 mod request;
 mod storage;

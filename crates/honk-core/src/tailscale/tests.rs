@@ -6,7 +6,7 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::control::reload::restart_required_fields;
-use crate::state::StateDb;
+use honk_provider::state::StateDb;
 
 #[tokio::test]
 async fn tailscale_manager_preserves_instance_across_routing_reload() {
@@ -122,7 +122,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
     manager2.shutdown().await;
     drop(reopened);
 
-    let inspected = crate::state::inspect_tailscale_state(dir.path()).unwrap();
+    let inspected = honk_provider::state::inspect_tailscale_state(dir.path()).unwrap();
     assert_eq!(inspected.len(), 1);
     assert_eq!(inspected[0].name, "ts-home");
     assert!(

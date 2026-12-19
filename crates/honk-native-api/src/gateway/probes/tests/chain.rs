@@ -1,5 +1,5 @@
 use super::*;
-use honk_core::dns::{DnsService, forwarder::parse_dns_question, runtime::DnsServiceProvider};
+use honk_dns::{DnsService, forwarder::parse_dns_question, runtime::DnsServiceProvider};
 use honk_outbound::bootstrap::{NodeHostLookup, NodeHostResolver};
 use sha2::{Digest, Sha256};
 use std::{io::ErrorKind, net::Ipv4Addr};

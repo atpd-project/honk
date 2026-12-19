@@ -42,7 +42,7 @@ async fn native_log_captures_transparent_udp_completion_with_full_source() {
             &query,
             source,
             "[::1]:53".parse().unwrap(),
-            crate::dns::query::validate_exact_dns_query(&query).unwrap(),
+            honk_dns::query::validate_exact_dns_query(&query).unwrap(),
             None,
         )
         .await;
@@ -59,7 +59,7 @@ async fn transparent_udp_completion_is_exported_to_dns_syslog() {
     let query = query_with_txid("example.com", 0x2222);
     let (controller, _) = test_controller(a_response(&query, [192, 0, 2, 6]), Duration::ZERO);
     let source: SocketAddr = "192.0.2.9:53001".parse().unwrap();
-    let validated = crate::dns::query::validate_exact_dns_query(&query).unwrap();
+    let validated = honk_dns::query::validate_exact_dns_query(&query).unwrap();
     let pending = audit.begin(&query, validated.ingress(), source);
     let admission = controller.try_admit_query(true).unwrap();
     controller
@@ -91,7 +91,7 @@ async fn admitted_transparent_udp_routes_by_client_source() {
     impl DnsUpstreamPool for SourceRouteUpstream {
         async fn query(&self, name: &str, raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.calls.lock().expect("calls").push(name.to_string());
-            let (domain, _) = crate::dns::forwarder::parse_dns_question(raw).expect("question");
+            let (domain, _) = honk_dns::forwarder::parse_dns_question(raw).expect("question");
             Ok(response_with_txid(
                 &domain,
                 u16::from_be_bytes([raw[0], raw[1]]),
@@ -114,7 +114,7 @@ async fn admitted_transparent_udp_routes_by_client_source() {
     });
     let controller = controller_with_dns_config(upstream.clone(), &config);
     let query = query_with_txid("source.example", 0x5151);
-    let validated = crate::dns::query::validate_exact_dns_query(&query).expect("valid query");
+    let validated = honk_dns::query::validate_exact_dns_query(&query).expect("valid query");
     let original_dst = "127.0.0.1:53".parse().expect("destination");
 
     for client_addr in ["192.0.2.10:53000", "198.51.100.10:53000"] {
@@ -149,10 +149,12 @@ async fn truncated_upstream_response_is_not_cached_or_projected() {
         delay: Duration::ZERO,
         response: truncated,
     });
-    let cache = Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(8)));
+    let cache = Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(8)));
     let directory = tempfile::tempdir().expect("cache directory");
-    let database = Arc::new(crate::state::cache::CacheDb::in_dir(directory.path()));
-    let persister = crate::dns::persist::DnsCachePersister::spawn(
+    let database = Arc::new(honk_provider::state::cache::CacheDb::in_dir(
+        directory.path(),
+    ));
+    let persister = honk_dns::persist::DnsCachePersister::spawn(
         Arc::clone(&database) as Arc<dyn honk_adapter::DnsCacheStore>
     );
     cache.lock().await.set_persister(Some(persister.clone()));
@@ -160,7 +162,7 @@ async fn truncated_upstream_response_is_not_cached_or_projected() {
         upstream.clone(),
         cache.clone(),
         Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(
+            honk_dns::routing::DnsRouter::new_from_dns_config(
                 &honk_config::dns::DnsConfig::default(),
             )
             .expect("DNS router"),
@@ -249,8 +251,8 @@ async fn alias_failures_preserve_routing_projection() {
                     delay: Duration::ZERO,
                     response,
                 }),
-                Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(8))),
-                Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(&config).unwrap()),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(8))),
+                Arc::new(honk_dns::routing::DnsRouter::new_from_dns_config(&config).unwrap()),
             )
             .with_policy_from_config(&config)
             .unwrap()
@@ -310,7 +312,7 @@ async fn projection_follows_query_family_until_nxdomain() {
     #[async_trait::async_trait]
     impl DnsUpstreamPool for QtypeUpstream {
         async fn query(&self, _name: &str, raw: &[u8]) -> anyhow::Result<Vec<u8>> {
-            let (_, qtype) = crate::dns::forwarder::parse_dns_question(raw).expect("question");
+            let (_, qtype) = honk_dns::forwarder::parse_dns_question(raw).expect("question");
             if qtype == 1 {
                 return Ok(a_response(raw, [192, 0, 2, 10]));
             }
@@ -323,9 +325,9 @@ async fn projection_follows_query_family_until_nxdomain() {
 
     let forwarder = Arc::new(DnsForwarder::new(
         Arc::new(QtypeUpstream),
-        Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(8))),
+        Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(8))),
         Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(&Default::default())
+            honk_dns::routing::DnsRouter::new_from_dns_config(&Default::default())
                 .expect("DNS router"),
         ),
     ));
@@ -359,7 +361,7 @@ async fn projection_follows_query_family_until_nxdomain() {
     ] {
         let reply = controller
             .answer_query_for_test(
-                &crate::dns::forwarder::build_dns_query("example.com", qtype),
+                &honk_dns::forwarder::build_dns_query("example.com", qtype),
                 DnsRequestMeta::EMPTY,
                 IngressProfile::Internal,
             )
@@ -390,10 +392,8 @@ async fn assert_uncacheable_positive_projection(
     let forwarder = Arc::new(
         DnsForwarder::new(
             upstream.clone(),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
-            Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(config).unwrap()),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
+            Arc::new(honk_dns::routing::DnsRouter::new_from_dns_config(config).unwrap()),
         )
         .with_cache_ttl(0),
     );
@@ -440,7 +440,7 @@ async fn assert_uncacheable_positive_projection(
 async fn uncacheable_zero_ttl_answer_keeps_routing_projection() {
     let query = query_with_txid("example.com", 0x5151);
     let mut response = a_response(&query, [192, 0, 2, 77]);
-    crate::dns::forwarder::rewrite_answer_ttls(&mut response, 0);
+    honk_dns::forwarder::rewrite_answer_ttls(&mut response, 0);
     assert_uncacheable_positive_projection(response, &Default::default(), 60).await;
 }
 
@@ -448,7 +448,7 @@ async fn uncacheable_zero_ttl_answer_keeps_routing_projection() {
 async fn uncacheable_zero_ttl_additional_keeps_routing_projection() {
     let query = query_with_txid("example.com", 0x5151);
     let mut response = a_response(&query, [192, 0, 2, 77]);
-    crate::dns::forwarder::rewrite_answer_ttls(&mut response, 300);
+    honk_dns::forwarder::rewrite_answer_ttls(&mut response, 300);
     response[10..12].copy_from_slice(&1u16.to_be_bytes());
     response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2, 88]);
     assert_uncacheable_positive_projection(response, &Default::default(), 300).await;
@@ -458,7 +458,7 @@ async fn uncacheable_zero_ttl_additional_keeps_routing_projection() {
 async fn uncacheable_fixed_zero_keeps_routing_projection() {
     let query = query_with_txid("example.com", 0x5151);
     let mut response = a_response(&query, [192, 0, 2, 77]);
-    crate::dns::forwarder::rewrite_answer_ttls(&mut response, 300);
+    honk_dns::forwarder::rewrite_answer_ttls(&mut response, 300);
     let mut config = honk_config::dns::DnsConfig::default();
     config.fixed_domain_ttl.insert("example.com".into(), 0);
     assert_uncacheable_positive_projection(response, &config, 300).await;

@@ -91,7 +91,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
     assert_eq!(response[3] & 15, 0);
     let mut tcp = TcpStream::connect(address).await.unwrap();
     for (domain, txid) in [("first.flow.test", 2), ("second.flow.test", 3)] {
-        crate::dns::transport::write_length_prefixed(&mut tcp, &query(domain, txid))
+        honk_dns::transport::write_length_prefixed(&mut tcp, &query(domain, txid))
             .await
             .unwrap();
         assert_eq!(read_tcp_frame(&mut tcp).await[3] & 15, 0);

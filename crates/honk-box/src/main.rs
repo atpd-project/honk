@@ -127,7 +127,7 @@ mod userspace_entry {
         let cli = Cli::parse_from(args);
         let mut cfg = honk_config::Config::from_file(cli.config.to_str().unwrap())
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
-        honk_core::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
+        honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
             .await
             .context("failed to prepare remote rule_sets")?;
 
@@ -278,7 +278,7 @@ mod userspace_entry {
                     _ = sighup.recv() => {
                         match honk_config::Config::from_file(cli.config.to_str().unwrap()) {
                             Ok(mut new_cfg) => {
-                                if let Err(err) = honk_core::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
+                                if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
                                     tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
                                     continue;
                                 }

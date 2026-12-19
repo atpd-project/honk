@@ -8,14 +8,14 @@ use honk_config::dns::{
     DnsCond, DnsConfig, DnsDomainMatcher, DnsRequestAction, DnsRequestRouting, DnsRequestRule,
     DnsRouting, DnsStrategy,
 };
-use honk_core::dns::DnsResolver;
 use honk_core::dns::bench_support::{
     CacheKeyBenchmarkInput, ProjectionBenchmark, RuntimeBenchmark, observability_snapshot_checksum,
     record_observability_event, validate_udp_query_profile,
 };
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::build_dns_query;
-use honk_core::dns::routing::DnsRouter;
+use honk_dns::DnsResolver;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::build_dns_query;
+use honk_dns::routing::DnsRouter;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use tokio::runtime::Runtime;
 use tokio::sync::Barrier;

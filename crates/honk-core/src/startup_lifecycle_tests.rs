@@ -67,10 +67,12 @@ async fn android_check_refuses_unsupported_build_without_config_or_database() {
 #[test]
 fn a_reset_that_cannot_run_leaves_honk_running_without_persistence() {
     let directory = tempfile::tempdir().unwrap();
-    drop(crate::state::StateDb::open(directory.path()).unwrap());
-    let held = crate::state::StateDb::open(directory.path()).unwrap();
+    drop(honk_provider::state::StateDb::open(directory.path()).unwrap());
+    let held = honk_provider::state::StateDb::open(directory.path()).unwrap();
     let degradations = crate::degradations::Degradations::default();
-    assert!(crate::state::startup::reset_non_strict(directory.path(), &degradations).is_none());
+    assert!(
+        honk_provider::state::startup::reset_non_strict(directory.path(), &degradations).is_none()
+    );
     let issue = degradations
         .get(crate::degradations::Component::Persistence)
         .expect("the failed reset is reported");
@@ -250,7 +252,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     config.experimental.cache_file.enabled = Some(true);
 
     let unsafe_dir = tempfile::tempdir().unwrap();
-    let state = unsafe_dir.path().join(crate::state::STATE_DIR);
+    let state = unsafe_dir.path().join(honk_provider::state::STATE_DIR);
     std::fs::create_dir(&state).unwrap();
     // Only a writable directory is still refused; readable ones are tightened.
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o775)).unwrap();
@@ -268,9 +270,9 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     assert_eq!(entry.rule, Some("group_or_other_bits"));
 
     let locked_dir = tempfile::tempdir().unwrap();
-    drop(crate::state::StateDb::open(locked_dir.path()).unwrap());
+    drop(honk_provider::state::StateDb::open(locked_dir.path()).unwrap());
     let held = nix::fcntl::Flock::lock(
-        std::fs::File::open(locked_dir.path().join(crate::state::STATE_DIR)).unwrap(),
+        std::fs::File::open(locked_dir.path().join(honk_provider::state::STATE_DIR)).unwrap(),
         nix::fcntl::FlockArg::LockExclusiveNonblock,
     )
     .unwrap();
@@ -283,29 +285,25 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
 
     // Password mode makes the db strict: the same unsafe directory refuses startup.
     config.experimental.native_api.password_auth = true;
-    assert!(
-        super::open_state_db(false, &config, unsafe_dir.path(), &Default::default()).is_err()
-    );
+    assert!(super::open_state_db(false, &config, unsafe_dir.path(), &Default::default()).is_err());
 
     // A newer schema refuses startup either way.
     config.experimental.native_api.password_auth = false;
     let newer_dir = tempfile::tempdir().unwrap();
-    drop(crate::state::StateDb::open(newer_dir.path()).unwrap());
+    drop(honk_provider::state::StateDb::open(newer_dir.path()).unwrap());
     rusqlite::Connection::open(
         newer_dir
             .path()
-            .join(crate::state::STATE_DIR)
-            .join(crate::state::DB_FILE),
+            .join(honk_provider::state::STATE_DIR)
+            .join(honk_provider::state::DB_FILE),
     )
     .unwrap()
     .execute_batch(&format!(
         "PRAGMA user_version = {}",
-        crate::state::SCHEMA_VERSION + 1
+        honk_provider::state::SCHEMA_VERSION + 1
     ))
     .unwrap();
-    assert!(
-        super::open_state_db(false, &config, newer_dir.path(), &Default::default()).is_err()
-    );
+    assert!(super::open_state_db(false, &config, newer_dir.path(), &Default::default()).is_err());
 }
 
 #[test]
@@ -358,10 +356,9 @@ fn runtime_data_directory_symlink_remains_usable() {
     std::fs::create_dir(&target).expect("create data directory");
     symlink(&target, &link).expect("create data directory symlink");
 
-    let (effective, error) = prepare_runtime_data_dir_with_fallback(&link, || {
-        Ok(root.path().join("unused-fallback"))
-    })
-    .expect("prepare symlinked runtime data directory");
+    let (effective, error) =
+        prepare_runtime_data_dir_with_fallback(&link, || Ok(root.path().join("unused-fallback")))
+            .expect("prepare symlinked runtime data directory");
     assert_eq!(effective, link);
     assert!(error.is_none());
 }
@@ -386,10 +383,9 @@ fn unusable_data_directory_and_fallback_preserve_both_errors() {
     let invalid = root.path().join("not-a-directory");
     std::fs::write(&invalid, "file").expect("create blocking file");
 
-    let error = prepare_runtime_data_dir_with_fallback(&invalid, || {
-        Ok(std::path::PathBuf::from("/proc"))
-    })
-    .expect_err("reject unusable fallback");
+    let error =
+        prepare_runtime_data_dir_with_fallback(&invalid, || Ok(std::path::PathBuf::from("/proc")))
+            .expect_err("reject unusable fallback");
     let message = error.to_string();
     assert!(message.contains(&invalid.display().to_string()));
     assert!(message.contains("/proc"));
@@ -437,9 +433,8 @@ fn non_regular_log_destination_is_rejected() {
 
 #[test]
 fn log_file_option_parses() {
-    let cli =
-        Cli::try_parse_from(["honk-core", "--log-file", "/var/log/honk/cli.log", "reload"])
-            .expect("parse log file option");
+    let cli = Cli::try_parse_from(["honk-core", "--log-file", "/var/log/honk/cli.log", "reload"])
+        .expect("parse log file option");
     assert_eq!(
         cli.log_file.as_deref(),
         Some(std::path::Path::new("/var/log/honk/cli.log"))
@@ -595,8 +590,8 @@ async fn delay_without_a_url_refuses_a_chain() {
 
     let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = target.local_addr().unwrap().to_string();
-    let cli = Cli::try_parse_from(["honk-core", "-c", config, "delay", "via", "--url", &url])
-        .unwrap();
+    let cli =
+        Cli::try_parse_from(["honk-core", "-c", config, "delay", "via", "--url", &url]).unwrap();
     super::handle_clash_command(&cli).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), target.accept())
         .await

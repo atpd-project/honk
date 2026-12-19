@@ -5,11 +5,11 @@
 //! submitted to the generation-aware routing projection; no adapter writes
 //! domain routes directly.
 
-#[cfg(test)]
-use crate::dns::forwarder::DnsForwarder;
 use crate::ebpf::EbpfBackend;
 #[cfg(test)]
 use crate::routing::Router;
+#[cfg(test)]
+use honk_dns::forwarder::DnsForwarder;
 use std::future::Future;
 #[cfg(test)]
 use std::net::SocketAddr;
@@ -25,27 +25,27 @@ mod tests;
 
 pub(crate) const MAX_UDP_CLIENT_QUERIES: usize = 1536;
 
-use crate::dns::query::{DnsRequestMeta, IngressProfile};
-use crate::dns::response::{build_dns_refused, build_dns_servfail};
+use honk_dns::query::{DnsRequestMeta, IngressProfile};
+use honk_dns::response::{build_dns_refused, build_dns_servfail};
 
 #[cfg(test)]
 struct NoopRuntimeTransport;
 
 #[cfg(test)]
 #[async_trait::async_trait]
-impl crate::dns::runtime::RuntimeTransport for NoopRuntimeTransport {
+impl honk_dns::runtime::RuntimeTransport for NoopRuntimeTransport {
     async fn close(&self) {}
 }
 
 /// DNS Controller — resolves admitted queries and publishes domain routes.
 /// Transport adapters own socket admission and replies.
 pub struct DnsController {
-    dns_service: crate::dns::DnsService,
+    dns_service: honk_dns::DnsService,
     routing_projection: Arc<crate::dns::projection::RoutingProjection>,
     udp_query_limit: Arc<Semaphore>,
 }
 
-pub(crate) struct DnsClientAnswer(Result<crate::dns::outcome::DnsOutcome, Vec<u8>>);
+pub(crate) struct DnsClientAnswer(Result<honk_dns::outcome::DnsOutcome, Vec<u8>>);
 
 impl DnsClientAnswer {
     pub(crate) fn wire(&self) -> &[u8] {
@@ -55,7 +55,7 @@ impl DnsClientAnswer {
         }
     }
 
-    pub(crate) fn outcome(&self) -> Option<&crate::dns::outcome::DnsOutcome> {
+    pub(crate) fn outcome(&self) -> Option<&honk_dns::outcome::DnsOutcome> {
         self.0.as_ref().ok()
     }
 
@@ -71,14 +71,14 @@ impl DnsClientAnswer {
 /// Admission retained by the transport through response I/O. The query permit
 /// is generation-owned; the UDP permit comes from the controller's shared budget.
 pub(crate) struct AdmittedDnsQuery {
-    runtime: crate::dns::runtime::RuntimeLease,
+    runtime: honk_dns::runtime::RuntimeLease,
     _query_permit: OwnedSemaphorePermit,
     _udp_permit: Option<OwnedSemaphorePermit>,
 }
 
 pub(crate) struct DnsAdmissionError {
     error: TryAcquireError,
-    pub(super) udp_reply: Option<(crate::dns::runtime::RuntimeLease, OwnedSemaphorePermit)>,
+    pub(super) udp_reply: Option<(honk_dns::runtime::RuntimeLease, OwnedSemaphorePermit)>,
 }
 
 impl std::fmt::Debug for DnsAdmissionError {
@@ -91,7 +91,7 @@ impl DnsAdmissionError {
     pub(crate) async fn run_reply<T>(
         &self,
         operation: impl Future<Output = T>,
-    ) -> Result<T, crate::dns::runtime::RuntimeCancelled> {
+    ) -> Result<T, honk_dns::runtime::RuntimeCancelled> {
         match &self.udp_reply {
             Some((runtime, _)) => runtime.run_reply(operation).await,
             None => Ok(operation.await),
@@ -103,7 +103,7 @@ impl AdmittedDnsQuery {
     pub(crate) async fn run_reply<T>(
         &self,
         operation: impl Future<Output = T>,
-    ) -> Result<T, crate::dns::runtime::RuntimeCancelled> {
+    ) -> Result<T, honk_dns::runtime::RuntimeCancelled> {
         self.runtime.run_reply(operation).await
     }
 }
@@ -121,10 +121,10 @@ impl DnsController {
             Router::from_config(&config.routing)
                 .unwrap_or_else(|_| Router::new(&[], "direct").unwrap()),
         );
-        let runtime = crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-            generation: crate::dns::runtime::RuntimeGeneration::new(0),
+        let runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+            generation: honk_dns::runtime::RuntimeGeneration::new(0),
             forwarder: Arc::clone(&forwarder),
-            routing_projection: Arc::new(crate::dns::runtime::RoutingProjectionSnapshot::new(
+            routing_projection: Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(
                 0,
                 runtime_router,
             )),
@@ -132,7 +132,7 @@ impl DnsController {
             transport: Arc::new(NoopRuntimeTransport),
         });
         Self::new_with_runtime(
-            Arc::new(crate::dns::runtime::DnsServiceProvider::new(runtime)),
+            Arc::new(honk_dns::runtime::DnsServiceProvider::new(runtime)),
             ebpf,
             udp_query_limit,
         )
@@ -140,19 +140,19 @@ impl DnsController {
 
     #[cfg(test)]
     pub(crate) fn new_with_runtime(
-        runtime_provider: Arc<crate::dns::runtime::DnsServiceProvider>,
+        runtime_provider: Arc<honk_dns::runtime::DnsServiceProvider>,
         ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
         udp_query_limit: usize,
     ) -> Self {
         Self::new_with_service(
-            crate::dns::DnsService::with_provider(runtime_provider),
+            honk_dns::DnsService::with_provider(runtime_provider),
             ebpf,
             udp_query_limit,
         )
     }
 
     pub(crate) fn new_with_service(
-        dns_service: crate::dns::DnsService,
+        dns_service: honk_dns::DnsService,
         ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
         udp_query_limit: usize,
     ) -> Self {
@@ -183,7 +183,7 @@ impl DnsController {
         Ok(resolved.ipv4.into_iter().chain(resolved.ipv6).collect())
     }
 
-    pub(crate) fn runtime_provider(&self) -> Arc<crate::dns::runtime::DnsServiceProvider> {
+    pub(crate) fn runtime_provider(&self) -> Arc<honk_dns::runtime::DnsServiceProvider> {
         self.dns_service
             .provider()
             .unwrap_or_else(|| unreachable!("controller always uses runtime DNS service"))
@@ -194,7 +194,7 @@ impl DnsController {
         &self.dns_service.audit
     }
 
-    pub(crate) fn dns_service(&self) -> crate::dns::DnsService {
+    pub(crate) fn dns_service(&self) -> honk_dns::DnsService {
         self.dns_service.clone()
     }
 
@@ -222,7 +222,7 @@ impl DnsController {
         self.routing_projection.project(snapshot)
     }
 
-    pub(crate) fn forwarder(&self) -> Arc<crate::dns::forwarder::DnsForwarder> {
+    pub(crate) fn forwarder(&self) -> Arc<honk_dns::forwarder::DnsForwarder> {
         self.dns_service.forwarder()
     }
 
@@ -232,7 +232,7 @@ impl DnsController {
         self.routing_projection.prepare_snapshot_publication()
     }
 
-    pub async fn cache(&self) -> Arc<tokio::sync::Mutex<crate::dns::cache::DnsCache>> {
+    pub async fn cache(&self) -> Arc<tokio::sync::Mutex<honk_dns::cache::DnsCache>> {
         self.dns_service.cache()
     }
 
@@ -287,7 +287,7 @@ impl DnsController {
         let mut observed_route = self
             .dns_service
             .observation_enabled()
-            .then(crate::dns::outcome::RouteSource::default);
+            .then(honk_dns::outcome::RouteSource::default);
         #[cfg(feature = "native-api")]
         let evidence = observed_route.as_mut();
         #[cfg(not(feature = "native-api"))]
@@ -321,7 +321,7 @@ impl DnsController {
         let mut observed_route = self
             .dns_service
             .observation_enabled()
-            .then(crate::dns::outcome::RouteSource::default);
+            .then(honk_dns::outcome::RouteSource::default);
         #[cfg(feature = "native-api")]
         let evidence = observed_route.as_mut();
         #[cfg(not(feature = "native-api"))]
@@ -343,11 +343,11 @@ impl DnsController {
                 Ok(outcome) => outcome,
                 Err(error)
                     if error
-                        .downcast_ref::<crate::dns::forwarder::DnsForwardError>()
+                        .downcast_ref::<honk_dns::forwarder::DnsForwardError>()
                         .is_some_and(|error| {
                             matches!(
                                 error.unshared(),
-                                crate::dns::forwarder::DnsForwardError::Overloaded
+                                honk_dns::forwarder::DnsForwardError::Overloaded
                             )
                         }) =>
                 {
@@ -373,7 +373,7 @@ impl DnsController {
         };
         #[cfg(feature = "native-api")]
         if let Some(source) = observed_route {
-            return DnsClientAnswer(crate::dns::outcome::DnsOutcome::client_error(
+            return DnsClientAnswer(honk_dns::outcome::DnsOutcome::client_error(
                 data, ingress, response, source,
             ));
         }
@@ -385,9 +385,9 @@ impl DnsController {
     /// is fully moved there, so ready answers reserve no space for that wait.
     async fn project_answer(
         &self,
-        lease: &crate::dns::runtime::RuntimeLease,
-        outcome: crate::dns::outcome::DnsOutcome,
-    ) -> Result<DnsClientAnswer, crate::dns::runtime::RuntimeCancelled> {
+        lease: &honk_dns::runtime::RuntimeLease,
+        outcome: honk_dns::outcome::DnsOutcome,
+    ) -> Result<DnsClientAnswer, honk_dns::runtime::RuntimeCancelled> {
         let observed_at = tokio::time::Instant::now();
         if !self.try_submit_projection(lease.runtime(), &outcome, observed_at) {
             return Box::pin(async move {
@@ -424,12 +424,12 @@ impl DnsController {
     /// projection fence.
     fn try_submit_projection(
         &self,
-        runtime: &crate::dns::runtime::DnsRuntime,
-        outcome: &crate::dns::outcome::DnsOutcome,
+        runtime: &honk_dns::runtime::DnsRuntime,
+        outcome: &honk_dns::outcome::DnsOutcome,
         observed_at: tokio::time::Instant,
     ) -> bool {
-        use crate::dns::outcome::{OutcomeStatus, ResponseClass};
         use crate::dns::projection::ProjectionObservation;
+        use honk_dns::outcome::{OutcomeStatus, ResponseClass};
         use honk_group::alive::IpVersion;
 
         let projection = &self.routing_projection;
@@ -448,9 +448,9 @@ impl DnsController {
                     | (ResponseClass::Nxdomain, _)
             );
         let observation = if projects
-            && (crate::dns::response::is_truncated(outcome.reusable())
+            && (honk_dns::response::is_truncated(outcome.reusable())
                 || !matches!(
-                    crate::dns::response::response_rcode(outcome.reusable()),
+                    honk_dns::response::response_rcode(outcome.reusable()),
                     Ok(0 | 3)
                 )) {
             ProjectionObservation::Retain
@@ -461,12 +461,12 @@ impl DnsController {
                     let advertised_ttl = if outcome.expiry().is_cacheable() {
                         outcome.expiry().ttl()
                     } else {
-                        Duration::from_secs(u64::from(crate::dns::forwarder::extract_min_ttl(
+                        Duration::from_secs(u64::from(honk_dns::forwarder::extract_min_ttl(
                             outcome.reusable(),
                         )))
                     };
                     let expires_at = observed_at + advertised_ttl;
-                    if outcome.provenance() == crate::dns::outcome::Provenance::Cache {
+                    if outcome.provenance() == honk_dns::outcome::Provenance::Cache {
                         return projection.try_submit_cache_hit(
                             snapshot,
                             domain,

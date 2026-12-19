@@ -1,7 +1,6 @@
 use crate::control::retirement_worker::RetirementWorker;
 use crate::control::udp_endpoint::UdpEndpointPool;
 use crate::control::{ControlPlane, ControlPlaneHandle};
-use crate::dns::{self, DnsResolver};
 use crate::ebpf::mock::MockEbpfBackend;
 use crate::proxy::ProxyRegistry;
 use crate::routing::Router;
@@ -9,6 +8,7 @@ use crate::stats::StatsManager;
 use honk_config::Config;
 use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig};
 use honk_config::types::NodeProtocol;
+use honk_dns::{self as dns, DnsResolver};
 #[cfg(feature = "ebpf")]
 use honk_ebpf_common::DAE_BYPASS_MARK;
 use std::net::SocketAddr;
@@ -444,14 +444,14 @@ impl honk_outbound::proxy::PacketOutbound for UdpTestHandler {
     }
 }
 
-pub(in crate::control) fn udp_test_forwarder() -> Arc<crate::dns::forwarder::DnsForwarder> {
+pub(in crate::control) fn udp_test_forwarder() -> Arc<honk_dns::forwarder::DnsForwarder> {
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
+        honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
-            Arc::new(crate::dns::upstream_pool::UpstreamPool::new(&[], router.clone()).unwrap()),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(1))),
+        honk_dns::forwarder::DnsForwarder::new(
+            Arc::new(honk_dns::upstream_pool::UpstreamPool::new(&[], router.clone()).unwrap()),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
             router,
         )
         .with_cache_enabled(false),

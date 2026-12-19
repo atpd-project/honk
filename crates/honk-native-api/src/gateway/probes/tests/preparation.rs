@@ -1,5 +1,5 @@
 use super::*;
-use honk_core::dns::forwarder::parse_dns_question;
+use honk_dns::forwarder::parse_dns_question;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct FamilyPool {

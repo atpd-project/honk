@@ -407,7 +407,7 @@ enum Persistence {
 struct DatapathFlagsInner {
     backend: SharedEbpfBackend,
     mode_state: SharedModeState,
-    cache_db: Option<Arc<crate::state::cache::CacheDb>>,
+    cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     state: DatapathFlagsState,
 }
 
@@ -416,7 +416,7 @@ impl DatapathFlagsHandle {
     pub fn new(
         backend: SharedEbpfBackend,
         mode_state: SharedModeState,
-        cache_db: Option<Arc<crate::state::cache::CacheDb>>,
+        cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     ) -> Self {
         Self {
             mode_state: Arc::clone(&mode_state),

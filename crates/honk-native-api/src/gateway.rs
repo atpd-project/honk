@@ -74,7 +74,7 @@ pub struct NativeState {
     pub(crate) observation: Arc<observation::NativeObservation>,
     alive_set: Arc<honk_group::alive::AliveDialerSet>,
     group_manager: honk_group::group::SharedGroupManager,
-    dns: honk_core::dns::DnsService,
+    dns: honk_dns::DnsService,
     traffic_router: Arc<RwLock<honk_core::routing::Router>>,
     backend: Arc<RwLock<Box<dyn honk_core::ebpf::EbpfBackend>>>,
     janitor_telemetry: Arc<honk_core::control::janitor::JanitorTelemetry>,
@@ -189,7 +189,7 @@ impl NativeState {
                 tokio::task::spawn_blocking(move || {
                     let db = match db {
                         Some(db) => db,
-                        None => Arc::new(honk_core::state::StateDb::open(&data_dir).map_err(
+                        None => Arc::new(honk_provider::state::StateDb::open(&data_dir).map_err(
                             |error| {
                                 anyhow::anyhow!(
                                     "native API password login needs the state db: {error}"
@@ -996,7 +996,7 @@ mod tests {
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
-        let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             config,
@@ -1402,7 +1402,7 @@ mod tests {
         .await
         .unwrap();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
@@ -1516,7 +1516,7 @@ mod tests {
         cfg.experimental.native_api.allow_anonymous_loopback = true;
         cfg.ensure_builtin_nodes();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
@@ -1675,7 +1675,7 @@ mod tests {
         cfg.experimental.native_api.allow_anonymous = true;
         cfg.ensure_builtin_nodes();
 
-        let resolver = honk_core::dns::DnsResolver::new(&cfg.dns).unwrap();
+        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,

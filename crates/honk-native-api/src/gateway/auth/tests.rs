@@ -203,12 +203,12 @@ fn reset_refuses_while_a_daemon_has_the_db_open() {
     let store = CredentialStore::open(Arc::clone(&db)).unwrap();
     store.setup("admin", "correct horse battery").unwrap();
     assert_eq!(
-        honk_core::state::reset_admin(data.path()),
-        Err(honk_core::state::StateError::InUse)
+        honk_provider::state::reset_admin(data.path()),
+        Err(honk_provider::state::StateError::InUse)
     );
     drop(store);
     drop(db);
-    assert_eq!(honk_core::state::reset_admin(data.path()), Ok(true));
+    assert_eq!(honk_provider::state::reset_admin(data.path()), Ok(true));
     assert!(store_in(data.path()).setup_required());
 }
 
@@ -453,7 +453,7 @@ fn reset_on_a_db_without_its_schema_finds_no_administrator() {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let data = temp_data_dir();
-    let state = data.path().join(honk_core::state::STATE_DIR);
+    let state = data.path().join(honk_provider::state::STATE_DIR);
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
     // A first start that stopped between creating the file and its schema.
@@ -461,9 +461,9 @@ fn reset_on_a_db_without_its_schema_finds_no_administrator() {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(state.join(honk_core::state::DB_FILE))
+        .open(state.join(honk_provider::state::DB_FILE))
         .unwrap();
-    assert_eq!(honk_core::state::reset_admin(data.path()), Ok(false));
+    assert_eq!(honk_provider::state::reset_admin(data.path()), Ok(false));
 }
 
 #[tokio::test]

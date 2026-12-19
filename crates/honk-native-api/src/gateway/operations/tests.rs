@@ -413,7 +413,7 @@ async fn events_describe_only_accepted_transitions_in_order() {
     config.experimental.native_api.enabled = true;
     config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,

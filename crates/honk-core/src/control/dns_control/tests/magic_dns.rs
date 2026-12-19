@@ -11,11 +11,11 @@ use honk_tailscale::keys::NodeIdentity;
 use honk_tailscale::transport::MarkedDirectTransport;
 
 use super::*;
-use crate::dns::forwarder::{DnsForwarder, build_dns_query, extract_answer_ips};
 use crate::dns::projection::RoutingProjectionSnapshot;
-use crate::dns::query::{DnsRequestMeta, IngressProfile};
-use crate::dns::routing::DnsRouter;
-use crate::dns::upstream_pool::UpstreamPool;
+use honk_dns::forwarder::{DnsForwarder, build_dns_query, extract_answer_ips};
+use honk_dns::query::{DnsRequestMeta, IngressProfile};
+use honk_dns::routing::DnsRouter;
+use honk_dns::upstream_pool::UpstreamPool;
 
 fn rcode(wire: &[u8]) -> u8 {
     wire[3] & 0x0f
@@ -87,21 +87,19 @@ async fn magic_dns_resolves_ts_net_and_search_domain_without_upstream_io() {
 
     let forwarder = Arc::new(DnsForwarder::new(
         pool.clone(),
-        Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-            64,
-        ))),
+        Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(64))),
         dns_router,
     ));
     let projection_snapshot = Arc::new(RoutingProjectionSnapshot::new(1, router));
-    let runtime = crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-        generation: crate::dns::runtime::RuntimeGeneration::new(1),
+    let runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+        generation: honk_dns::runtime::RuntimeGeneration::new(1),
         forwarder,
         routing_projection: Arc::clone(&projection_snapshot),
         outbound_runtime: None,
         transport: Arc::new(NoopRuntimeTransport),
     });
     let controller = DnsController::new_with_runtime(
-        Arc::new(crate::dns::runtime::DnsServiceProvider::new(runtime)),
+        Arc::new(honk_dns::runtime::DnsServiceProvider::new(runtime)),
         Arc::clone(&ebpf),
         16,
     );

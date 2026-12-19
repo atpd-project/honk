@@ -488,7 +488,7 @@ impl ControlPlane {
                 );
                 let new_config = if client_subnet_auto {
                     let mut next = current.as_ref().clone();
-                    crate::dns::ecs::resolve_client_subnet(&mut next.dns).await;
+                    honk_dns::ecs::resolve_client_subnet(&mut next.dns).await;
                     (next.dns.resolved_client_subnet != current.dns.resolved_client_subnet)
                         .then_some(next)
                 } else {
@@ -718,7 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn network_changed_invalidates_upstream_bootstrap_addrs() {
-        use crate::dns::runtime::{
+        use honk_dns::runtime::{
             DnsRuntime, DnsRuntimeParts, RoutingProjectionSnapshot, RuntimeGeneration,
             RuntimeTransport,
         };

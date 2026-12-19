@@ -140,7 +140,6 @@ pub(crate) fn detect_default_interface() -> Option<String> {
         .flatten()
 }
 
-
 pub(crate) fn publish_instance_pid(file: &mut std::fs::File) -> anyhow::Result<()> {
     use std::io::{Seek as _, Write as _};
 
@@ -216,7 +215,9 @@ pub(crate) fn running_instance_pid(path: &std::path::Path) -> anyhow::Result<lib
     running_instance_pid_file(file, None, path)
 }
 
-pub(crate) fn request_reload_file(opened: platform::OpenedInstanceLock) -> anyhow::Result<libc::pid_t> {
+pub(crate) fn request_reload_file(
+    opened: platform::OpenedInstanceLock,
+) -> anyhow::Result<libc::pid_t> {
     let platform::OpenedInstanceLock {
         file,
         directory: _directory,
@@ -355,4 +356,3 @@ pub(crate) fn instance_lock(mock_mode: bool) -> anyhow::Result<Option<InstanceLo
     )
     .map(Some)
 }
-

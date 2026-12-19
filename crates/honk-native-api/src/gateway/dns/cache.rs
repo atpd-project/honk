@@ -8,7 +8,7 @@ use super::{
     ApiError, ListenerSecrets, MAX_RESPONSE_BYTES, NativeState, RequestId, canonical_name,
     full_detail, invalid_query, json_response, parameters, records, timestamp, unavailable,
 };
-use honk_core::dns::cache::{CacheUsage, ExactCacheEntry};
+use honk_dns::cache::{CacheUsage, ExactCacheEntry};
 
 const SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const SNAPSHOT_TTL: Duration = Duration::from_secs(30);

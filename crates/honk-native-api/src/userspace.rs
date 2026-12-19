@@ -336,7 +336,7 @@ async fn refresh_rule_set(
         )
             .into_response();
     }
-    match honk_core::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
+    match honk_provider::rule_set_remote::refresh_remote_rule_set(&cfg, &tag).await {
         Ok(refreshed) => (
             StatusCode::OK,
             axum::Json(json!({ "tag": tag, "refreshed": refreshed })),

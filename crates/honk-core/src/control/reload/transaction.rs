@@ -97,7 +97,7 @@ impl ControlPlane {
         let _reload = self.reload_lock.lock().await;
         // The previous subnet only lets ECS log a change rather than every re-resolution.
         new_config.dns.resolved_client_subnet = self.config.read().await.dns.resolved_client_subnet;
-        crate::dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
+        honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         let update = DiagnosticUpdate::Replace(diagnostics);
         match self
             .apply_resolved_runtime_config_locked(
@@ -144,7 +144,7 @@ impl ControlPlane {
         drop(current_guard);
         // The previous subnet only lets ECS log a change rather than every re-resolution.
         new_config.dns.resolved_client_subnet = current.dns.resolved_client_subnet;
-        crate::dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
+        honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         let declared = new_config
             .subscriptions
             .iter()
@@ -330,7 +330,7 @@ impl ControlPlane {
             let rule_set_fingerprint =
                 honk_router::rule_set_files_fingerprint(&new_config.routing.rule_set);
             let hosts_fingerprint =
-                match crate::dns::forwarder::HostsSourceSet::probe_fingerprint(&new_config.dns) {
+                match honk_dns::forwarder::HostsSourceSet::probe_fingerprint(&new_config.dns) {
                     Ok(fingerprint) => fingerprint,
                     Err(error) => {
                         warn!(%error, "Failed to fingerprint DNS hosts snapshot");
@@ -456,7 +456,8 @@ impl ControlPlane {
         self.reload_slow_path_entries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        if let Err(error) = crate::rule_set_remote::prepare_remote_rule_sets(&mut new_config).await
+        if let Err(error) =
+            honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_config).await
         {
             warn!(%error, "reload rejected: failed to prepare remote rule_sets");
             self.stop_reload_rejection_if_healthy(drain);
@@ -590,7 +591,7 @@ impl ControlPlane {
         };
         let new_composition =
             routing_matcher::ActiveRoutingPlan::composition(&new_plan, &new_group_manager);
-        let generation = crate::dns::runtime::RuntimeGeneration::new(
+        let generation = honk_dns::runtime::RuntimeGeneration::new(
             self.dns_controller
                 .runtime_provider()
                 .current_generation()
@@ -611,18 +612,17 @@ impl ControlPlane {
             let current = self.dns_controller.runtime_provider().current();
             Arc::clone(current.routing_projection())
         };
-        let projection_snapshot = Arc::new(crate::dns::runtime::RoutingProjectionSnapshot::new(
+        let projection_snapshot = Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(
             generation.get(),
             Arc::clone(&pinned_router),
         ));
-        let new_runtime =
-            crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-                generation,
-                forwarder: Arc::clone(&new_dns_forwarder),
-                routing_projection: Arc::clone(&projection_snapshot),
-                outbound_runtime: Some(Arc::clone(&new_runtime_registry)),
-                transport: new_upstream_pool,
-            });
+        let new_runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+            generation,
+            forwarder: Arc::clone(&new_dns_forwarder),
+            routing_projection: Arc::clone(&projection_snapshot),
+            outbound_runtime: Some(Arc::clone(&new_runtime_registry)),
+            transport: new_upstream_pool,
+        });
         #[cfg(feature = "native-api")]
         if let Some(identity) = &prepared_catalog {
             new_runtime.bind_flow_catalog(Arc::clone(identity));

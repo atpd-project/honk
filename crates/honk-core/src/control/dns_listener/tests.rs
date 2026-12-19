@@ -1,6 +1,6 @@
 use super::*;
-use crate::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use crate::routing::Router;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -46,7 +46,7 @@ impl DnsUpstreamPool for FixedAddressUpstream {
 struct TestRuntimeTransport;
 
 #[async_trait::async_trait]
-impl crate::dns::runtime::RuntimeTransport for TestRuntimeTransport {
+impl honk_dns::runtime::RuntimeTransport for TestRuntimeTransport {
     async fn close(&self) {}
 }
 
@@ -70,14 +70,12 @@ fn forwarder_with_config(
         calls: Arc::clone(&calls),
     });
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new_from_dns_config(config).expect("test DNS router"),
+        honk_dns::routing::DnsRouter::new_from_dns_config(config).expect("test DNS router"),
     );
     let forwarder = Arc::new(
         DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -154,7 +152,7 @@ async fn stop_listener(listener: &mut DnsListener, drain: &DrainTracker) {
 }
 
 fn query(domain: &str, txid: u16) -> Vec<u8> {
-    let mut query = crate::dns::forwarder::build_dns_query(domain, 1);
+    let mut query = honk_dns::forwarder::build_dns_query(domain, 1);
     query[..2].copy_from_slice(&txid.to_be_bytes());
     query
 }
@@ -185,7 +183,7 @@ async fn udp_exchange(address: SocketAddr, query: &[u8]) -> Vec<u8> {
 
 async fn read_tcp_frame(stream: &mut TcpStream) -> Vec<u8> {
     let mut response = Vec::new();
-    crate::dns::transport::read_length_prefixed_into(
+    honk_dns::transport::read_length_prefixed_into(
         stream,
         &mut response,
         Some(Duration::from_secs(2)),
@@ -228,7 +226,7 @@ fn standalone_listener_capacities_and_profiles_are_exact() {
     wire.extend_from_slice(&[0, 0, 41, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         validate_exact_dns_query(&wire).unwrap().ingress(),
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: u16::MAX
         }
     );
@@ -237,7 +235,7 @@ fn standalone_listener_capacities_and_profiles_are_exact() {
     undersized[opt_class..opt_class + 2].copy_from_slice(&1u16.to_be_bytes());
     assert_eq!(
         validate_exact_dns_query(&undersized).unwrap().ingress(),
-        crate::dns::query::IngressProfile::Udp { advertised_size: 1 }
+        honk_dns::query::IngressProfile::Udp { advertised_size: 1 }
     );
 
     let mut opcode_query = query("opcode.example", 0x5252);
@@ -454,7 +452,7 @@ async fn standalone_listeners_route_by_exact_peer_source() {
         .await
         .expect("connect source-routed TCP client");
     let tcp_query = query("tcp-source.example", 0x4042);
-    crate::dns::transport::write_length_prefixed(&mut tcp_client, &tcp_query)
+    honk_dns::transport::write_length_prefixed(&mut tcp_client, &tcp_query)
         .await
         .expect("write source-routed TCP query");
     let tcp_response = read_tcp_frame(&mut tcp_client).await;
@@ -470,7 +468,7 @@ async fn standalone_listeners_route_by_exact_peer_source() {
         .await
         .expect("connect fallback TCP client");
     let rejected_query = query("tcp-fallback.example", 0x4043);
-    crate::dns::transport::write_length_prefixed(&mut rejected_tcp, &rejected_query)
+    honk_dns::transport::write_length_prefixed(&mut rejected_tcp, &rejected_query)
         .await
         .expect("write fallback TCP query");
     let rejected_response = read_tcp_frame(&mut rejected_tcp).await;
@@ -515,7 +513,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
 
     for (domain, txid) in [("first.example", 0x1111), ("second.example", 0x2222)] {
         let query = query(domain, txid);
-        crate::dns::transport::write_length_prefixed(&mut client, &query)
+        honk_dns::transport::write_length_prefixed(&mut client, &query)
             .await
             .expect("write TCP DNS query");
         let response = read_tcp_frame(&mut client).await;
@@ -528,7 +526,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
     }
 
     let multi = multi_query("first.tcp.multi", "second.tcp.multi", 0x3333);
-    crate::dns::transport::write_length_prefixed(&mut client, &multi)
+    honk_dns::transport::write_length_prefixed(&mut client, &multi)
         .await
         .expect("write multi-question TCP DNS query");
     let mut byte = [0u8; 1];
@@ -543,7 +541,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
     let mut malformed_client = TcpStream::connect(address)
         .await
         .expect("connect malformed TCP DNS");
-    crate::dns::transport::write_length_prefixed(&mut malformed_client, &[0u8; 12])
+    honk_dns::transport::write_length_prefixed(&mut malformed_client, &[0u8; 12])
         .await
         .expect("write malformed TCP DNS frame");
     let mut byte = [0u8; 1];
@@ -598,7 +596,7 @@ async fn shutdown_releases_listener_address_for_rebind() {
         .await
         .expect("connect malformed TCP DNS client");
     let multi = multi_query("restart.first", "restart.second", 0x5252);
-    crate::dns::transport::write_length_prefixed(&mut closed_client, &multi)
+    honk_dns::transport::write_length_prefixed(&mut closed_client, &multi)
         .await
         .expect("write rejected TCP DNS query");
     let mut byte = [0u8; 1];
@@ -648,9 +646,9 @@ async fn listener_queries_acquire_the_newly_published_runtime() {
             Arc::clone(current.routing_projection()),
         )
     };
-    provider.publish(crate::dns::runtime::DnsRuntime::new(
-        crate::dns::runtime::DnsRuntimeParts {
-            generation: crate::dns::runtime::RuntimeGeneration::new(generation),
+    provider.publish(honk_dns::runtime::DnsRuntime::new(
+        honk_dns::runtime::DnsRuntimeParts {
+            generation: honk_dns::runtime::RuntimeGeneration::new(generation),
             forwarder: replacement_forwarder,
             routing_projection: projection,
             outbound_runtime: None,

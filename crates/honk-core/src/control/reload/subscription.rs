@@ -140,7 +140,7 @@ impl ControlPlane {
             });
         }
         drop(config_guard);
-        crate::dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
+        honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         self.apply_resolved_runtime_config_locked(
             new_config,
             drain,

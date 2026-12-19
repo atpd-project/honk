@@ -2,7 +2,7 @@ use super::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use super::*;
 use crate::control::retirement_worker::RetirementPort;
 use crate::control::udp_endpoint::UdpEndpoint;
-use crate::dns::query::{IngressProfile, is_exact_dns_query, validate_exact_dns_query};
+use honk_dns::query::{IngressProfile, is_exact_dns_query, validate_exact_dns_query};
 pub(super) mod support;
 #[cfg(all(feature = "ebpf", target_os = "linux"))]
 use support::KernelUdpReplySocketFactory;
@@ -866,19 +866,19 @@ fn strict_dns_query_requires_forwarder_parseable_question() {
     // The wire's empty label chain is the root, not a malformed empty domain.
     let root = dns_query_with_qname(&[0x00]);
     assert_eq!(
-        crate::dns::forwarder::parse_dns_question(&root),
+        honk_dns::forwarder::parse_dns_question(&root),
         Some((".".into(), 1))
     );
     assert!(is_exact_dns_query(&root));
 
     // Non-UTF8 / binary label is wire-shaped but not consumer-parseable.
     let binary = dns_query_with_qname(&[0x01, 0xff, 0x00]);
-    assert!(crate::dns::forwarder::parse_dns_question(&binary).is_none());
+    assert!(honk_dns::forwarder::parse_dns_question(&binary).is_none());
     assert!(!is_exact_dns_query(&binary));
 
     // Ordinary UTF-8 name remains accepted by both.
     let ok = dns_query_payload();
-    assert!(crate::dns::forwarder::parse_dns_question(&ok).is_some());
+    assert!(honk_dns::forwarder::parse_dns_question(&ok).is_some());
     assert!(is_exact_dns_query(&ok));
 }
 
@@ -1385,7 +1385,7 @@ fn source_routed_dns_resolver(
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for SourceRoutedUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for SourceRoutedUpstream {
         async fn query(&self, upstream_name: &str, raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.queries
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1422,18 +1422,16 @@ fn source_routed_dns_resolver(
         },
         ..Default::default()
     };
-    let router = Arc::new(crate::dns::routing::DnsRouter::new_from_dns_config(
-        &config,
-    )?);
+    let router = Arc::new(honk_dns::routing::DnsRouter::new_from_dns_config(&config)?);
     let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let forwarder = Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
+        honk_dns::forwarder::DnsForwarder::new(
             Arc::new(SourceRoutedUpstream {
                 selected_ip,
                 fallback_ip,
                 queries: Arc::clone(&queries),
             }),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(1))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
             router,
         )
         .with_cache_enabled(false)
@@ -2080,7 +2078,7 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for BlockingUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for BlockingUpstream {
         async fn query(&self, _name: &str, _raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.entered.notify_one();
             self.release.notified().await;
@@ -3126,7 +3124,7 @@ fn production_dns_controller(
     upstream_calls: Arc<std::sync::atomic::AtomicUsize>,
     response: Vec<u8>,
 ) -> Arc<crate::control::dns_control::DnsController> {
-    use crate::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+    use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 
     struct CountingUpstream {
         calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -3145,19 +3143,14 @@ fn production_dns_controller(
         calls: upstream_calls,
         response,
     });
-    let router =
-        Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(
-                &honk_config::dns::DnsConfig::default(),
-            )
+    let router = Arc::new(
+        honk_dns::routing::DnsRouter::new_from_dns_config(&honk_config::dns::DnsConfig::default())
             .unwrap(),
-        );
+    );
     let forwarder = Arc::new(
         DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -3182,21 +3175,16 @@ fn dns_response_payload() -> Vec<u8> {
 }
 
 fn production_dns_controller_with_upstream(
-    upstream: Arc<dyn crate::dns::forwarder::DnsUpstreamPool>,
+    upstream: Arc<dyn honk_dns::forwarder::DnsUpstreamPool>,
 ) -> Arc<crate::control::dns_control::DnsController> {
-    let router =
-        Arc::new(
-            crate::dns::routing::DnsRouter::new_from_dns_config(
-                &honk_config::dns::DnsConfig::default(),
-            )
+    let router = Arc::new(
+        honk_dns::routing::DnsRouter::new_from_dns_config(&honk_config::dns::DnsConfig::default())
             .unwrap(),
-        );
+    );
     let forwarder = Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
+        honk_dns::forwarder::DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -3221,7 +3209,7 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
     }
 
     #[async_trait::async_trait]
-    impl crate::dns::forwarder::DnsUpstreamPool for BlockingUpstream {
+    impl honk_dns::forwarder::DnsUpstreamPool for BlockingUpstream {
         async fn query(&self, _name: &str, _raw: &[u8]) -> anyhow::Result<Vec<u8>> {
             self.entered.notify_one();
             self.release.notified().await;

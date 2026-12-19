@@ -64,7 +64,6 @@ mod routing_memory_tests;
 mod routing_tests;
 pub mod service;
 pub mod sniffing;
-pub use experimental::state;
 pub mod stats;
 pub use honk_provider::subscription;
 #[cfg(feature = "tailscale")]

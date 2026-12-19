@@ -1,10 +1,8 @@
 //! Remote `sing-box` rule-set fetcher and background updater bridge.
 //!
 //! The implementation lives in [`honk_provider::rule_set_remote`]; this thin
-//! module re-exports the preparation/refresh entry points and adapts the
-//! background updater's reload callback to [`crate::control::ControlCommand`].
-
-pub use honk_provider::rule_set_remote::{prepare_remote_rule_sets, refresh_remote_rule_set};
+//! module adapts the background updater's reload callback to
+//! [`crate::control::ControlCommand`].
 
 #[cfg(unix)]
 use tokio::sync::mpsc;

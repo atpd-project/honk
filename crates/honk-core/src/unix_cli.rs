@@ -13,8 +13,8 @@ use crate::ebpf;
 use crate::platform;
 #[cfg(all(feature = "ebpf", target_os = "android"))]
 use crate::raise_memlock_rlimit;
-use crate::state;
 use crate::unix_process::request_reload_file;
+use honk_provider::state;
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ClashCommand {
@@ -160,7 +160,9 @@ pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
 
 pub async fn handle_clash_command_with_native(
     cli: &Cli,
-    #[cfg(feature = "native-api")] native_bridge: Option<&dyn crate::native_bridge::NativeApiBridge>,
+    #[cfg(feature = "native-api")] native_bridge: Option<
+        &dyn crate::native_bridge::NativeApiBridge,
+    >,
 ) -> anyhow::Result<()> {
     use std::time::Duration;
 
@@ -321,4 +323,3 @@ fn android_check(cli: &Cli, so_mark: u32) -> anyhow::Result<()> {
         anyhow::bail!("android-check requires an Android build with the ebpf feature")
     }
 }
-

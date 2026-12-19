@@ -1,7 +1,7 @@
 use super::*;
 use honk_config::group::GroupPolicy;
-use honk_core::dns::PinnedNameResolver;
 use honk_core::observe::catalog::member_id;
+use honk_dns::PinnedNameResolver;
 use honk_outbound::runtime::PinnedServers;
 
 pub(super) struct Specification {

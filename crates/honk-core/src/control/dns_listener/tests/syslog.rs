@@ -98,13 +98,13 @@ async fn tcp_dns_records_each_frame_with_socket_peer_over_tcp_syslog() {
     let mut client = TcpStream::connect(address).await.unwrap();
     let source = client.local_addr().unwrap();
     for (name, txid) in [("one.example", 1), ("two.example", 2)] {
-        crate::dns::transport::write_length_prefixed(&mut client, &query(name, txid))
+        honk_dns::transport::write_length_prefixed(&mut client, &query(name, txid))
             .await
             .unwrap();
         let mut response = Vec::new();
         tokio::time::timeout(
             Duration::from_secs(2),
-            crate::dns::transport::read_length_prefixed_into(&mut client, &mut response, None),
+            honk_dns::transport::read_length_prefixed_into(&mut client, &mut response, None),
         )
         .await
         .unwrap()

@@ -338,11 +338,11 @@ async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
         hop_ids
     );
     assert_eq!(
-        crate::dns::node_host::index(&merged),
+        honk_dns::node_host::index(&merged),
         std::collections::HashMap::from([("front.example".to_owned(), vec!["P".to_owned()])]),
     );
     merged.dns.routing.request.rules.clear();
-    assert!(crate::dns::node_host::index(&merged).is_empty());
+    assert!(honk_dns::node_host::index(&merged).is_empty());
 }
 
 #[tokio::test]

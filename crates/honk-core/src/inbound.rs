@@ -20,7 +20,7 @@ use crate::download_route::{Route, SharedOutbounds};
 /// `GroupManager`, `EndpointManager`, `ConnectionTracker`, and `ProxyRegistry`.
 pub struct CoreInboundRouter {
     outbounds: SharedOutbounds,
-    dns_service: Option<crate::dns::DnsService>,
+    dns_service: Option<honk_dns::DnsService>,
     endpoints: Option<Arc<honk_endpoint::EndpointManager>>,
     tracker: Option<Arc<crate::connection_tracker::ConnectionTracker>>,
     connect_timeout: Duration,
@@ -37,7 +37,7 @@ impl CoreInboundRouter {
         }
     }
 
-    pub(crate) fn with_dns_service(mut self, dns_service: crate::dns::DnsService) -> Self {
+    pub(crate) fn with_dns_service(mut self, dns_service: honk_dns::DnsService) -> Self {
         self.dns_service = Some(dns_service);
         self
     }

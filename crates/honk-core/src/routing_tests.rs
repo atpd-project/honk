@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 
-use crate::dns::routing::DnsRouter;
 use crate::routing::{
     CompiledPredicate, ConnectionInfo, Router, SharedMatchers, builtin_clash_modes,
 };
+use honk_dns::routing::DnsRouter;
 
 fn make_conn(process_name: Option<&str>, mac: Option<&str>) -> ConnectionInfo {
     ConnectionInfo {

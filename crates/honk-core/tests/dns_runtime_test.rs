@@ -3,11 +3,11 @@ use std::sync::Arc;
 use honk_config::Config;
 use honk_config::node::Node;
 use honk_core::control::ControlPlane;
-use honk_core::dns;
-use honk_core::dns::DnsResolver;
 use honk_core::ebpf::mock::MockEbpfBackend;
 use honk_core::proxy::ProxyRegistry;
 use honk_core::routing::Router;
+use honk_dns as dns;
+use honk_dns::DnsResolver;
 use tempfile::NamedTempFile;
 
 mod dns_surface_support {
@@ -16,7 +16,7 @@ mod dns_surface_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use async_trait::async_trait;
-    use honk_core::dns::forwarder::DnsUpstreamPool;
+    use honk_dns::forwarder::DnsUpstreamPool;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, UdpSocket};
     use tokio::sync::Notify;
@@ -167,8 +167,8 @@ use dns_surface_support::{
 };
 use honk_config::dns::DnsUpstream;
 use honk_config::types::DnsProtocol;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
-use honk_core::dns::query::IngressProfile;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
+use honk_dns::query::IngressProfile;
 
 fn test_dns_forwarder(config: &Config, upstream: Arc<dyn DnsUpstreamPool>) -> Arc<DnsForwarder> {
     let cache = Arc::new(tokio::sync::Mutex::new(dns::cache::DnsCache::new(32)));

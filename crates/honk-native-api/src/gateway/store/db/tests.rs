@@ -28,8 +28,8 @@ fn fixture() -> Fixture {
 fn db_path(fixture: &Fixture) -> PathBuf {
     fixture
         .data_dir
-        .join(honk_core::state::STATE_DIR)
-        .join(honk_core::state::DB_FILE)
+        .join(honk_provider::state::STATE_DIR)
+        .join(honk_provider::state::DB_FILE)
 }
 
 fn sources(entry: &Path, content: &str) -> Vec<SourceSnapshot> {
@@ -328,10 +328,10 @@ fn hot_journal_copy(fixture: &Fixture) -> tempfile::TempDir {
         )
         .unwrap();
     let copy = tempfile::tempdir().unwrap();
-    let state = copy.path().join(honk_core::state::STATE_DIR);
+    let state = copy.path().join(honk_provider::state::STATE_DIR);
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-    for name in [honk_core::state::DB_FILE, "honk.db-journal"] {
+    for name in [honk_provider::state::DB_FILE, "honk.db-journal"] {
         let source = path.with_file_name(name);
         fs::copy(&source, state.join(name)).unwrap();
         fs::set_permissions(state.join(name), fs::Permissions::from_mode(0o600)).unwrap();
@@ -365,10 +365,10 @@ fn export_closing_last_leaves_the_wal_in_place() {
     assert_eq!(store.promote(write(&store, MAIN)), Ok(2));
     // A copy taken while the store is open is what a crashed daemon leaves.
     let copy = tempfile::tempdir().unwrap();
-    let state = copy.path().join(honk_core::state::STATE_DIR);
+    let state = copy.path().join(honk_provider::state::STATE_DIR);
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-    for name in [honk_core::state::DB_FILE, "honk.db-wal"] {
+    for name in [honk_provider::state::DB_FILE, "honk.db-wal"] {
         fs::copy(db_path(&fixture).with_file_name(name), state.join(name)).unwrap();
         fs::set_permissions(state.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
@@ -390,7 +390,7 @@ fn cache_writes_stop_at_the_budget_so_a_large_revision_still_commits() {
     let directory = tempfile::tempdir().unwrap();
     // 32 MiB ceiling: an 8 MiB budget for cache writes and 24 MiB for strict ones.
     let state = Arc::new(StateDb::open_for_test(directory.path(), 8192));
-    let db = honk_core::state::CacheDb::open(Arc::clone(&state)).unwrap();
+    let db = honk_provider::state::CacheDb::open(Arc::clone(&state)).unwrap();
     // Rows with a 64-hex key and an entry near 4 KiB spill to an overflow
     // page: 4096 of them take about 18 MiB.
     for batch in 0..8u64 {

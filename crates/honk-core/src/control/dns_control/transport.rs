@@ -1,7 +1,7 @@
 use super::DnsController;
-use crate::dns::query::{DnsRequestMeta, IngressProfile, ValidatedDnsQuery, is_exact_dns_query};
-use crate::dns::response::build_dns_refused;
-use crate::dns::transport::{read_length_prefixed_into, write_length_prefixed};
+use honk_dns::query::{DnsRequestMeta, IngressProfile, ValidatedDnsQuery, is_exact_dns_query};
+use honk_dns::response::build_dns_refused;
+use honk_dns::transport::{read_length_prefixed_into, write_length_prefixed};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpStream;

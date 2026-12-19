@@ -282,7 +282,7 @@ async fn attempt_wire(
                                 connect_timeout,
                             )
                             .await?;
-                        honk_core::dns::forwarder::udp_dns_probe(transport.as_ref()).await
+                        honk_dns::forwarder::udp_dns_probe(transport.as_ref()).await
                     }
                 }
             })
@@ -306,7 +306,7 @@ async fn attempt_wire(
 async fn tcp_dns<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
 ) -> anyhow::Result<ProbeMeasurement> {
-    let query = honk_core::dns::forwarder::dns_probe_query();
+    let query = honk_dns::forwarder::dns_probe_query();
     let start = std::time::Instant::now();
     stream.write_u16(u16::try_from(query.len())?).await?;
     stream.write_all(&query).await?;
@@ -314,7 +314,7 @@ async fn tcp_dns<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let length = usize::from(stream.read_u16().await?);
     let mut response = vec![0; length];
     stream.read_exact(&mut response).await?;
-    honk_core::dns::forwarder::validate_dns_probe_response(&query, &response)?;
+    honk_dns::forwarder::validate_dns_probe_response(&query, &response)?;
     Ok(ProbeMeasurement {
         latency: start.elapsed(),
         observed_at: SystemTime::now(),
@@ -382,7 +382,7 @@ mod tests {
         socket.connect(address).await.unwrap();
         let transport = honk_outbound::proxy::UdpSocketTransport::new(Arc::new(socket), address);
         assert!(
-            honk_core::dns::forwarder::udp_dns_probe(&transport)
+            honk_dns::forwarder::udp_dns_probe(&transport)
                 .await
                 .is_err()
         );

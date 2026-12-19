@@ -11,7 +11,7 @@ async fn snapshot_publication_does_not_wait_for_answer_query_exchange() {
         release: Some(release.clone()),
     }));
     let controller = snapshot_controller(old);
-    let query = crate::dns::forwarder::build_dns_query("example.com", 1);
+    let query = honk_dns::forwarder::build_dns_query("example.com", 1);
     let running = {
         let controller = controller.clone();
         let query = query.clone();
@@ -19,8 +19,8 @@ async fn snapshot_publication_does_not_wait_for_answer_query_exchange() {
             controller
                 .answer_query_for_test(
                     &query,
-                    crate::dns::query::DnsRequestMeta::EMPTY,
-                    crate::dns::query::IngressProfile::Internal,
+                    honk_dns::query::DnsRequestMeta::EMPTY,
+                    honk_dns::query::IngressProfile::Internal,
                 )
                 .await
         })
@@ -49,17 +49,17 @@ async fn snapshot_publication_does_not_wait_for_answer_query_exchange() {
     let new_response = controller
         .answer_query_for_test(
             &query,
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Internal,
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Internal,
         )
         .await;
 
     assert_eq!(
-        crate::dns::forwarder::extract_answer_ips(&old_response),
+        honk_dns::forwarder::extract_answer_ips(&old_response),
         ["192.0.2.1".parse::<std::net::IpAddr>().expect("old IP")]
     );
     assert_eq!(
-        crate::dns::forwarder::extract_answer_ips(&new_response),
+        honk_dns::forwarder::extract_answer_ips(&new_response),
         ["198.51.100.2".parse::<std::net::IpAddr>().expect("new IP")]
     );
 }
@@ -78,7 +78,7 @@ async fn admitted_query_keeps_shared_udp_quota_after_publication() {
         .try_admit_query(true)
         .expect("old-generation UDP admission");
     assert!(controller.try_admit_query(true).is_err());
-    let query = crate::dns::forwarder::build_dns_query("example.com", 1);
+    let query = honk_dns::forwarder::build_dns_query("example.com", 1);
     let running = {
         let controller = controller.clone();
         tokio::spawn(async move {
@@ -86,8 +86,8 @@ async fn admitted_query_keeps_shared_udp_quota_after_publication() {
                 .answer_query(
                     &old_admission,
                     &query,
-                    crate::dns::query::DnsRequestMeta::EMPTY,
-                    crate::dns::query::IngressProfile::Udp {
+                    honk_dns::query::DnsRequestMeta::EMPTY,
+                    honk_dns::query::IngressProfile::Udp {
                         advertised_size: 512,
                     },
                 )
@@ -114,15 +114,15 @@ async fn admitted_query_keeps_shared_udp_quota_after_publication() {
         Duration::from_secs(1),
         controller.answer_query(
             &new_admission,
-            &crate::dns::forwarder::build_dns_query("example.com", 1),
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Tcp,
+            &honk_dns::forwarder::build_dns_query("example.com", 1),
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Tcp,
         ),
     )
     .await
     .expect("new query must complete while the predecessor remains blocked");
     assert_eq!(
-        crate::dns::forwarder::extract_answer_ips(new_response.wire()),
+        honk_dns::forwarder::extract_answer_ips(new_response.wire()),
         ["198.51.100.9".parse::<std::net::IpAddr>().unwrap()]
     );
     assert!(!running.is_finished());
@@ -130,7 +130,7 @@ async fn admitted_query_keeps_shared_udp_quota_after_publication() {
     release.notify_waiters();
     let old_response = running.await.expect("old-generation query task");
     assert_eq!(
-        crate::dns::forwarder::extract_answer_ips(old_response.wire()),
+        honk_dns::forwarder::extract_answer_ips(old_response.wire()),
         ["192.0.2.9".parse::<std::net::IpAddr>().expect("old IP")]
     );
     let _new_udp = controller
@@ -151,7 +151,7 @@ async fn forced_retirement_does_not_reissue_held_udp_permits() {
     };
     let controller = snapshot_controller(forwarder());
     let held = controller.try_admit_query(true).unwrap();
-    for _ in 0..=crate::dns::runtime::MAX_RETIRED_RUNTIMES {
+    for _ in 0..=honk_dns::runtime::MAX_RETIRED_RUNTIMES {
         publish_snapshot_forwarder(&controller, forwarder()).await;
         assert!(controller.try_admit_query(true).is_err());
     }
@@ -200,8 +200,8 @@ async fn retirement_cancels_stalled_reply_but_allows_ready_servfail() {
     let (reply, received) = tokio::sync::oneshot::channel();
     ready_admission
         .run_reply(async {
-            reply.send(crate::dns::response::build_dns_servfail(
-                &crate::dns::forwarder::build_dns_query("example.com", 1),
+            reply.send(honk_dns::response::build_dns_servfail(
+                &honk_dns::forwarder::build_dns_query("example.com", 1),
             ))
         })
         .await
@@ -279,11 +279,9 @@ async fn projection_rollback_preserves_cached_deadline() {
         });
         let forwarder = Arc::new(DnsForwarder::new(
             upstream.clone(),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             Arc::new(
-                crate::dns::routing::DnsRouter::new_from_dns_config(
+                honk_dns::routing::DnsRouter::new_from_dns_config(
                     &honk_config::dns::DnsConfig::default(),
                 )
                 .unwrap(),
@@ -333,7 +331,7 @@ async fn projection_rollback_preserves_cached_deadline() {
             .await
             .unwrap();
         let outcome = answer.0.unwrap();
-        assert_eq!(outcome.provenance(), crate::dns::outcome::Provenance::Cache);
+        assert_eq!(outcome.provenance(), honk_dns::outcome::Provenance::Cache);
         if expire_while_waiting {
             assert!(
                 controller.project_routes(&snapshot).is_empty(),

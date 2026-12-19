@@ -1,6 +1,6 @@
 use super::*;
 use axum::body::{Body, to_bytes};
-use honk_core::dns::{
+use honk_dns::{
     cache::DnsCache,
     forwarder::{DnsForwarder, DnsUpstreamPool},
     routing::DnsRouter,
@@ -26,7 +26,7 @@ async fn state_with_control(mut config: Config) -> (NativeState, honk_core::cont
     config.experimental.native_api.allow_anonymous_loopback = true;
 
     config.ensure_builtin_nodes();
-    let resolver = honk_core::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,

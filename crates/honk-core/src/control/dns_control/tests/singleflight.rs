@@ -7,14 +7,14 @@ fn udp_profile_uses_exact_edns_advertised_size() {
     query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
 
     assert_eq!(
-        crate::dns::query::udp_ingress_profile(&query),
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::udp_ingress_profile(&query),
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: 1232,
         }
     );
     assert_eq!(
-        crate::dns::query::udp_ingress_profile(&query_with_txid("example.com", 2)),
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::udp_ingress_profile(&query_with_txid("example.com", 2)),
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: 512,
         }
     );
@@ -32,13 +32,13 @@ async fn singleflight_dedups_and_restores_txid() {
     let (first_response, second_response) = tokio::join!(
         controller.answer_query_for_test(
             &first,
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Internal,
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Internal,
         ),
         controller.answer_query_for_test(
             &second,
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Internal,
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Internal,
         ),
     );
 
@@ -66,13 +66,13 @@ async fn ineligible_queries_bypass_singleflight() {
     let _ = tokio::join!(
         controller.answer_query_for_test(
             &first,
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Internal,
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Internal,
         ),
         controller.answer_query_for_test(
             &second,
-            crate::dns::query::DnsRequestMeta::EMPTY,
-            crate::dns::query::IngressProfile::Internal,
+            honk_dns::query::DnsRequestMeta::EMPTY,
+            honk_dns::query::IngressProfile::Internal,
         ),
     );
 

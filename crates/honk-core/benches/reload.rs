@@ -10,14 +10,14 @@ use honk_config::dns::{
 use honk_config::node::{Group, GroupPolicy, Node};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_core::control::ControlPlane;
-use honk_core::dns::DnsResolver;
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::DnsForwarder;
-use honk_core::dns::routing::DnsRouter;
-use honk_core::dns::upstream_pool::UpstreamPool;
 use honk_core::ebpf::mock::MockEbpfBackend;
 use honk_core::proxy::ProxyRegistry;
 use honk_core::routing::Router;
+use honk_dns::DnsResolver;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::DnsForwarder;
+use honk_dns::routing::DnsRouter;
+use honk_dns::upstream_pool::UpstreamPool;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 

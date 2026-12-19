@@ -262,7 +262,7 @@ impl Target {
 
     /// Moves `temporary` to the target name; never replaces anything already there.
     fn install(&self, temporary: &mut TemporaryFile) -> Result<(), WriteError> {
-        honk_core::state::rename_noreplace(
+        honk_provider::state::rename_noreplace(
             &self.directory,
             temporary.name.as_str(),
             self.filename.as_os_str(),

@@ -20,14 +20,14 @@ use super::{
     ApiError, ErrorCode, NativeState, error, full_detail, invalid_query, secrets::ListenerSecrets,
     timestamp, types::RequestId,
 };
-use honk_core::dns::{
+use honk_core::observe::{DnsRecorder, flows::FlowStore};
+use honk_dns::{
     DiagnosticError, DiagnosticFailure,
     forwarder::{CacheAccess, ResolveOptions},
     outcome::RequestRoute,
     planner::UpstreamTag,
     query::IngressProfile,
 };
-use honk_core::observe::{DnsRecorder, flows::FlowStore};
 
 mod cache;
 pub(super) mod log;
@@ -381,7 +381,7 @@ pub(super) async fn delete_name(
     empty_body(request, false, id).await?;
     let result = state
         .dns
-        .invalidate_cache(honk_core::dns::cache::CacheInvalidation::Name { name, types })
+        .invalidate_cache(honk_dns::cache::CacheInvalidation::Name { name, types })
         .await
         .map_err(|_| unavailable(id))?;
     bounded_response(
@@ -401,9 +401,7 @@ pub(super) async fn delete_entry(
     empty_body(request, false, id).await?;
     let result = state
         .dns
-        .invalidate_cache(honk_core::dns::cache::CacheInvalidation::Id(
-            entry_id.to_owned(),
-        ))
+        .invalidate_cache(honk_dns::cache::CacheInvalidation::Id(entry_id.to_owned()))
         .await
         .map_err(|_| unavailable(id))?;
     bounded_response(state, &json!({"deleted":result.deleted}), id)
@@ -418,7 +416,7 @@ pub(super) async fn flush(
     empty_body(request, true, id).await?;
     let result = state
         .dns
-        .invalidate_cache(honk_core::dns::cache::CacheInvalidation::All)
+        .invalidate_cache(honk_dns::cache::CacheInvalidation::All)
         .await
         .map_err(|_| unavailable(id))?;
     bounded_response(

@@ -17,11 +17,11 @@ use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use honk_core::configuration::{DependencyReader, DependencySnapshot};
 use honk_core::control::ControlPlane;
-use honk_core::dns::forwarder::HostsSourceSet;
-use honk_core::dns::policy::PolicyId;
-use honk_core::dns::routing::DnsRouter;
 use honk_core::routing::Router;
 use honk_core::subscription::{StoredBodies, parse_subscription_content_with_diagnostics};
+use honk_dns::forwarder::HostsSourceSet;
+use honk_dns::policy::PolicyId;
+use honk_dns::routing::DnsRouter;
 
 /// Upper bound for one standard binary asset read during offline validation.
 pub(crate) const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;

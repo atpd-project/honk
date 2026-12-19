@@ -9,11 +9,11 @@ use super::{
 };
 use crate::control::{ControlCommand, ControlPlane};
 use crate::daens;
-use crate::dns::DnsResolver;
 use crate::ebpf::{EbpfBackend, real::start_interfaces};
 use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::Array;
+use honk_dns::DnsResolver;
 use honk_ebpf_common::{
     FlowMapValue, RedirectEntry, RedirectTuple,
     conn::ConnState,

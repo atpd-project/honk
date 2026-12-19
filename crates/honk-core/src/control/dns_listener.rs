@@ -7,9 +7,9 @@
 use super::ConnectionGuard;
 use crate::control::dns_control::DnsController;
 use crate::control::drain::DrainTracker;
-use crate::dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use crate::stats::StatsManager;
 use honk_config::dns::DnsBindEndpoint;
+use honk_dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -36,7 +36,7 @@ fn minimal_dns_error_response(query: &[u8], rcode: u8) -> [u8; 12] {
         response[..2].copy_from_slice(txid);
     }
     response[2..4]
-        .copy_from_slice(&crate::dns::response::dns_error_flags(query, rcode).to_be_bytes());
+        .copy_from_slice(&honk_dns::response::dns_error_flags(query, rcode).to_be_bytes());
     response
 }
 
@@ -443,10 +443,10 @@ async fn run_udp_supervisor(
                         #[cfg(feature = "native-api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "draining", operation);
                         #[cfg(not(feature = "native-api"))]
-                        let operation = async { operation.await.map_err(|_: crate::dns::runtime::RuntimeCancelled| ()) };
+                        let operation = async { operation.await.map_err(|_: honk_dns::runtime::RuntimeCancelled| ()) };
                         let _ = operation.await;
                         #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                         continue;
                     }
 
@@ -468,7 +468,7 @@ async fn run_udp_supervisor(
                             let operation = observe_bound_error(&observation, observer, query, client_addr, "admission_refused", operation);
                             let _ = operation.await;
                             #[cfg(feature = "native-api")]
-                            controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                            controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                             continue;
                         }
                     };
@@ -484,7 +484,7 @@ async fn run_udp_supervisor(
                             debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS FORMERR send failed");
                         }
                         #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
                         continue;
                     };
                     // All bounded admission is owned before the datagram copy and
@@ -657,8 +657,8 @@ async fn observe_bound_error(
     query: &[u8],
     client: SocketAddr,
     reason: &'static str,
-    operation: impl Future<Output = Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled>>,
-) -> Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled> {
+    operation: impl Future<Output = Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled>>,
+) -> Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled> {
     let operation = async {
         crate::observe::flows::dns::decision("rejected", Some(reason));
         let result = operation.await;
@@ -672,7 +672,7 @@ async fn observe_bound_error(
     let operation = std::pin::pin!(operation);
     let operation = crate::observe::flows::dns::client_scope(
         query,
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: 512,
         },
         DnsRequestMeta::new(Some(client.ip()), None),

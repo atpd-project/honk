@@ -1,4 +1,4 @@
-//! Configuration revisions in the state database (`honk_core::state`).
+//! Configuration revisions in the state database (`honk_provider::state`).
 //!
 //! A write is activated first and recorded after: `commit` only fences `head`,
 //! and `promote` inserts the revision and moves `head` in one transaction, so a
@@ -24,7 +24,7 @@ use super::super::ApiError;
 use super::super::config_write::WriteError;
 use super::super::secrets::ListenerSecrets;
 use honk_core::configuration::{MAX_SOURCE_BYTES, MAX_SOURCES, digest};
-use honk_core::state::{StateDb, StateError, log_sql};
+use honk_provider::state::{StateDb, StateError, log_sql};
 
 pub(crate) const MAX_REVISIONS: usize = 50;
 /// Of stored JSON, which escaping can make larger than the source bytes.
@@ -624,7 +624,7 @@ impl DbStore {
 /// The active revision as one runnable document, read without writing the db
 /// whether or not a daemon holds it open.
 pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, StoreError> {
-    let (_directory, mut connection) = honk_core::state::open_read_only(data_dir)?;
+    let (_directory, mut connection) = honk_provider::state::open_read_only(data_dir)?;
     let (root, revision, secrets) = {
         let transaction = connection.transaction().map_err(sql)?;
         let (_, root, revision) = active_revision(&transaction)?.ok_or(StoreError::Invalid)?;
@@ -886,7 +886,7 @@ fn lexical(path: &Path) -> Result<PathBuf, StoreError> {
 }
 
 fn sql(error: rusqlite::Error) -> StoreError {
-    honk_core::state::sql(error).into()
+    honk_provider::state::sql(error).into()
 }
 
 fn write_sql(error: rusqlite::Error) -> WriteError {

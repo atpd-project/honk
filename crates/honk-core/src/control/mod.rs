@@ -50,8 +50,6 @@ pub(crate) mod vpn_ready;
 use crate::connection_tracker::ConnectionTracker;
 use crate::control::packet_sniffer::PacketSnifferPool;
 use crate::control::udp_endpoint::{EndpointReservation, UdpEndpointPool, UdpInitLease};
-use crate::dns::DnsResolver;
-use crate::dns::query::{ValidatedDnsQuery, validate_exact_dns_query};
 use crate::ebpf::EbpfBackend;
 use crate::group::{GroupManager, SharedGroupManager};
 use crate::pool::ConnectionPool;
@@ -70,6 +68,8 @@ use honk_config::{
     node::Node,
     types::{DialMode, NodeProtocol},
 };
+use honk_dns::DnsResolver;
+use honk_dns::query::{ValidatedDnsQuery, validate_exact_dns_query};
 use honk_ebpf_common::*;
 use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use janitor::BpfJanitor;
@@ -190,11 +190,11 @@ pub struct ControlPlane {
     retirement: Arc<retirement_worker::RetirementPort>,
     /// Persistent cache (selector choices, delay samples); opened by `run()`
     /// via `init_cache_db` unless `experimental.cache_file.enabled` is false.
-    cache_db: Option<Arc<crate::state::cache::CacheDb>>,
+    cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     /// `cache_db` when `experimental.cache_file` also keeps the Clash mode.
-    mode_db: Option<Arc<crate::state::cache::CacheDb>>,
+    mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     /// The state database handed to `init_cache_db`.
-    state_db: Option<Arc<crate::state::StateDb>>,
+    state_db: Option<Arc<honk_provider::state::StateDb>>,
     state_tick: cache::StateTick,
     /// Features running reduced; shared with startup and the native API.
     degradations: Arc<crate::degradations::Degradations>,
@@ -203,7 +203,7 @@ pub struct ControlPlane {
     /// First group slot for raw health callbacks, extended with routed dependencies.
     outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
     resource_budget: ResourceBudget,
-    dns_socket_budget: crate::dns::transport::DnsSocketBudget,
+    dns_socket_budget: honk_dns::transport::DnsSocketBudget,
     concurrency_limit: Arc<tokio::sync::Semaphore>,
     tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
     /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
@@ -446,7 +446,7 @@ impl ControlPlane {
         self.runtime_registry.clone()
     }
 
-    pub fn dns_service(&self) -> crate::dns::DnsService {
+    pub fn dns_service(&self) -> honk_dns::DnsService {
         self.dns_controller.dns_service()
     }
 

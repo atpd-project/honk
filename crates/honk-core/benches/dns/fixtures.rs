@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::dns::{DnsRequestAction, DnsRequestRouting, DnsRouting};
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
-use honk_core::dns::routing::DnsRouter;
+use honk_dns::cache::DnsCache;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_dns::routing::DnsRouter;
 use tokio::sync::Mutex;
 
 pub(super) struct LoopbackPool {

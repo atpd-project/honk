@@ -15,12 +15,12 @@ use super::{
 };
 use crate::control::{ControlPlane, ControlPlaneHandle};
 use crate::daens;
-use crate::dns::DnsResolver;
 use crate::ebpf::{EbpfBackend, TcpSocketOwnership, real::RealEbpfBackend};
 use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::{Array, HashMap};
 use honk_config::node::Node;
+use honk_dns::DnsResolver;
 use honk_ebpf_common::{
     FlowMapValue, RedirectEntry, RedirectTuple,
     conn::{ConnState, FlowIncarnationSequence, TCP_CONN_STATE_ESTABLISHED_TIMEOUT_NS},

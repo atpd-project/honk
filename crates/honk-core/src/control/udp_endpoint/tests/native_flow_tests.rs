@@ -225,7 +225,7 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     let router =
         crate::routing::Router::new(&config.routing.rules, &config.routing.default_outbound)
             .unwrap();
-    let resolver = crate::dns::DnsResolver::new(&config.dns).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let mut control = crate::control::ControlPlane::new(
         config,
         Box::new(crate::ebpf::mock::MockEbpfBackend::new()),

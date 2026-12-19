@@ -4,8 +4,8 @@ pub(crate) struct PreparedControlPlane {
     config: Config,
     router: Router,
     proxy_registry: std::sync::Arc<ProxyRegistry>,
-    dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
-    dns_upstream_pool: Arc<crate::dns::upstream_pool::UpstreamPool>,
+    dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
+    dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
     resource_budget: ResourceBudget,
     effective_log_file: Option<PathBuf>,
     tx: mpsc::Sender<ControlCommand>,
@@ -25,7 +25,7 @@ impl PreparedControlPlane {
         &self.router
     }
 
-    pub(crate) fn dns_upstream_pool(&self) -> Arc<crate::dns::upstream_pool::UpstreamPool> {
+    pub(crate) fn dns_upstream_pool(&self) -> Arc<honk_dns::upstream_pool::UpstreamPool> {
         Arc::clone(&self.dns_upstream_pool)
     }
 
@@ -33,8 +33,8 @@ impl PreparedControlPlane {
         config: Config,
         router: Router,
         proxy_registry: std::sync::Arc<ProxyRegistry>,
-        dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
-        dns_upstream_pool: Arc<crate::dns::upstream_pool::UpstreamPool>,
+        dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
+        dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
         #[cfg(not(feature = "dns-syslog"))]
@@ -171,7 +171,7 @@ impl ControlPlane {
         router: Router,
         proxy_registry: std::sync::Arc<ProxyRegistry>,
         dns_resolver: DnsResolver,
-        dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
+        dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
     ) -> anyhow::Result<Self> {
         drop(dns_resolver);
         let config = if config.nodes().any(|node| node.chain_hops().is_some()) {
@@ -182,7 +182,7 @@ impl ControlPlane {
         let dns_router = dns_forwarder.routing_snapshot();
         let dns_upstreams = config.dns.upstreams();
         let dns_upstream_pool = Arc::new(
-            crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
+            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &dns_upstreams,
                 dns_router,
                 Some(Arc::clone(&proxy_registry)),
@@ -212,8 +212,8 @@ impl ControlPlane {
         ebpf: Box<dyn EbpfBackend>,
         router: Router,
         proxy_registry: std::sync::Arc<ProxyRegistry>,
-        dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
-        dns_upstream_pool: Arc<crate::dns::upstream_pool::UpstreamPool>,
+        dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
+        dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
     ) -> anyhow::Result<Self> {
         Self::new_with_upstream_pool_and_budget(
             config,
@@ -233,8 +233,8 @@ impl ControlPlane {
         ebpf: Box<dyn EbpfBackend>,
         router: Router,
         proxy_registry: std::sync::Arc<ProxyRegistry>,
-        dns_forwarder: std::sync::Arc<crate::dns::forwarder::DnsForwarder>,
-        dns_upstream_pool: Arc<crate::dns::upstream_pool::UpstreamPool>,
+        dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
+        dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
         resource_budget: ResourceBudget,
         degradations: Arc<crate::degradations::Degradations>,
     ) -> anyhow::Result<Self> {
@@ -294,20 +294,19 @@ impl ControlPlane {
         );
         let config_arc = Arc::new(RwLock::new(config));
         let initial_runtime =
-            crate::dns::runtime::DnsRuntime::new(crate::dns::runtime::DnsRuntimeParts {
-                generation: crate::dns::runtime::RuntimeGeneration::new(0),
+            honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
+                generation: honk_dns::runtime::RuntimeGeneration::new(0),
                 forwarder: dns_forwarder.clone(),
-                routing_projection: Arc::new(crate::dns::runtime::RoutingProjectionSnapshot::new(
+                routing_projection: Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(
                     0,
                     pinned_router,
                 )),
                 outbound_runtime: Some(outbound_runtime),
                 transport: dns_upstream_pool,
             });
-        let runtime_provider = Arc::new(crate::dns::runtime::DnsServiceProvider::new(
-            initial_runtime,
-        ));
-        let mut dns_service = crate::dns::DnsService::with_provider(Arc::clone(&runtime_provider));
+        let runtime_provider =
+            Arc::new(honk_dns::runtime::DnsServiceProvider::new(initial_runtime));
+        let mut dns_service = honk_dns::DnsService::with_provider(Arc::clone(&runtime_provider));
         dns_service.audit = dns_audit;
         let dns_resolver = Arc::new(DnsResolver::with_service(dns_service.clone()));
 

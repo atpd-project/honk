@@ -36,7 +36,7 @@ fn config() -> Config {
 
 async fn owner(
     mode: ModeState,
-    cache: Option<Arc<crate::state::cache::CacheDb>>,
+    cache: Option<Arc<honk_provider::state::cache::CacheDb>>,
 ) -> (DatapathFlagsHandle, Backend) {
     let backend: Backend = Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
     let state: SharedModeState = Arc::new(parking_lot::RwLock::new(mode));
@@ -300,7 +300,9 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
 #[tokio::test]
 async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
     let directory = tempfile::tempdir().unwrap();
-    let db = Arc::new(crate::state::cache::CacheDb::in_dir(directory.path()));
+    let db = Arc::new(honk_provider::state::cache::CacheDb::in_dir(
+        directory.path(),
+    ));
     db.save_clash_mode("Direct");
     db.save_clash_global("old-choice");
     let config = config();

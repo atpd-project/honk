@@ -1,7 +1,7 @@
 use super::*;
-use crate::dns::persist::unix_now;
-use crate::state::StateDb;
-use crate::state::cache::{
+use honk_dns::persist::unix_now;
+use honk_provider::state::StateDb;
+use honk_provider::state::cache::{
     CacheDb, DELAY_SAMPLE_MAX_AGE_SECS, Live, Maintenance, Missing, TickOwners, maintenance_tick,
 };
 
@@ -49,7 +49,7 @@ impl ControlPlane {
     pub async fn init_cache_db(
         &mut self,
         state: Option<Arc<StateDb>>,
-        legacy: Option<crate::state::import::LegacyCache>,
+        legacy: Option<honk_provider::state::import::LegacyCache>,
     ) {
         let cache_cfg = self.config.read().await.experimental.cache_file.clone();
         let Some(state) = state else {
@@ -63,17 +63,17 @@ impl ControlPlane {
         if let Some(legacy) = legacy {
             let scope = {
                 let config = self.config.read().await;
-                crate::state::import::ImportScope {
+                honk_provider::state::import::ImportScope {
                     selector_groups: config
                         .groups()
                         .filter(|group| group.policy == GroupPolicy::Selector)
                         .map(|group| group.name.clone())
                         .collect(),
                     nodes: config.nodes().map(|node| node.name.clone()).collect(),
-                    clash: crate::state::startup::clash_owner_active(&config),
+                    clash: honk_provider::state::startup::clash_owner_active(&config),
                 }
             };
-            crate::state::import::import_cache_db(&state, &legacy, &scope);
+            honk_provider::state::import::import_cache_db(&state, &legacy, &scope);
         }
         let db = match CacheDb::open(Arc::clone(&state)) {
             Ok(db) => Arc::new(db),
@@ -166,7 +166,7 @@ impl ControlPlane {
         // not immediately re-persisted.
         if cache_cfg.stores_dns() {
             let dns_cache = self.dns_controller.cache().await;
-            let persister = crate::dns::persist::DnsCachePersister::spawn(db.clone());
+            let persister = honk_dns::persist::DnsCachePersister::spawn(db.clone());
             let policy = self.dns_controller.forwarder().policy_id();
             match persister.restore_cache(&dns_cache, policy).await {
                 Ok(restored) if restored > 0 => {
@@ -186,7 +186,7 @@ impl ControlPlane {
             warn!(%error, "state db startup prune failed");
         }
         if let Some(fakeip_cfg) = self.config.read().await.dns.fakeip().cloned() {
-            let store = crate::dns::fakeip::FakeIpStore::open(
+            let store = honk_dns::fakeip::FakeIpStore::open(
                 fakeip_cfg,
                 Some(Arc::clone(&db) as Arc<dyn honk_adapter::DnsCacheStore>),
             );
@@ -274,12 +274,12 @@ impl ControlPlane {
     }
 
     /// Shared handle to the persistent cache database (clash API, etc.).
-    pub fn cache_db(&self) -> Option<Arc<crate::state::cache::CacheDb>> {
+    pub fn cache_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
         self.cache_db.clone()
     }
 
     /// The cache database when it also keeps the Clash mode and GLOBAL selection.
-    pub fn mode_db(&self) -> Option<Arc<crate::state::cache::CacheDb>> {
+    pub fn mode_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
         self.mode_db.clone()
     }
 }
@@ -404,8 +404,8 @@ mod tests {
         // A new inode under the same name fails the identity check.
         let file = directory
             .path()
-            .join(crate::state::STATE_DIR)
-            .join(crate::state::DB_FILE);
+            .join(honk_provider::state::STATE_DIR)
+            .join(honk_provider::state::DB_FILE);
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, b"").unwrap();
         let mut plane = control_plane(config);
@@ -512,7 +512,7 @@ mod tests {
             config.push_node(node);
             config.dns.bind = format!("tcp://{}", occupied.local_addr()?);
             config.experimental.cache_file.enabled = Some(true);
-            let state = Arc::new(crate::state::StateDb::open(directory.path())?);
+            let state = Arc::new(honk_provider::state::StateDb::open(directory.path())?);
             let mut plane = control_plane(config);
             plane.init_cache_db(Some(state), None).await;
             let db = plane.cache_db().unwrap();

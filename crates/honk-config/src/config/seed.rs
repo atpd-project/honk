@@ -208,13 +208,9 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                         .as_object()
                         .is_some_and(|obj| obj.contains_key("native_api"))
                     {
-                        self.diagnostics.push(DetailedDiagnostic::warning(
-                            "deprecated-native-api",
-                            self.source.clone(),
-                            SettingPath::new("experimental").field("native_api"),
-                            crate::diagnostic::SafeValue::Redacted,
-                            "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead",
-                        ));
+                        tracing::warn!(
+                            "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead"
+                        );
                     }
                     strip_compat_experimental_fields(&mut exp_val, self.diagnostics, &self.source);
                     config.experimental =
@@ -957,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn experimental_native_api_emits_deprecation_warning() {
+    fn experimental_native_api_parses_without_extra_diagnostics() {
         for raw in [
             r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}}}"#,
             r#"{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:9091"}},"services":[{"type":"api","listen":"127.0.0.1:9092"}]}"#,
@@ -967,9 +963,10 @@ mod tests {
             Config::from_json_str_with_detailed_diagnostics(raw, &mut diagnostics)
                 .expect("deprecated experimental.native_api should still parse");
             assert!(
-                diagnostics.iter().any(|d| d.code == "deprecated-native-api"
-                    && d.setting.to_string() == "experimental.native_api"),
-                "expected deprecated-native-api warning for {raw}, got: {diagnostics:?}"
+                diagnostics
+                    .iter()
+                    .all(|d| d.code != "deprecated-native-api"),
+                "unexpected deprecated-native-api diagnostic for {raw}, got: {diagnostics:?}"
             );
         }
     }

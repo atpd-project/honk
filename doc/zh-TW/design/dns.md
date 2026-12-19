@@ -39,7 +39,7 @@ hosts、快取、請求和回應策略，以及投影。
 被持有並 join，查詢 panic 會讓 teardown 失敗。批次處理不會繞過容量或 generation 檢查。
 接收錯誤的 warning 以 supervisor 為單位計，同一個 socket 故障最多記四次 warning。
 
-- [`src/dns.rs`](../../../crates/honk-config/src/dns.rs) — `DnsConfig`，欄位包括
+- [`src/dns/mod.rs`](../../../crates/honk-config/src/dns/mod.rs) — `DnsConfig`，欄位包括
   `bind`、`upstream`、`routing`、`strategy`、`cache` 和 `fixed_domain_ttl`。
   `DnsBindEndpoint`、`DnsBindTransport`、`DnsBindError` 負責解析目前的 dae
   listener 設定，並支援語意相等判斷；`DnsConfig::bind_endpoint` 把空值對映為關閉。

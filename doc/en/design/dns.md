@@ -29,7 +29,7 @@ Non-`must` transparent DNS and the standalone ingress adapter use the same `DnsC
 
 The standalone UDP listener runs `min(runtime workers, 4)` receive supervisors on one socket. Each receives up to eight datagrams per batch, retaining each datagram's destination metadata and admission separately, and reuses its own 512 KiB of payload buffers, up to 2 MiB per listener. The socket requests a 4 MiB kernel receive buffer; Linux silently caps it at `net.core.rmem_max`. Each supervisor polls a query once before spawning it, so ready cache answers need no task. Unfinished queries remain owned and joined through stop/drain, and a query panic fails teardown. Batching does not bypass capacity or generation checks. Receive-error warnings are per supervisor, so one socket fault can warn up to four times.
 
-- [`src/dns.rs`](../../../crates/honk-config/src/dns.rs) holds `DnsConfig`
+- [`src/dns/mod.rs`](../../../crates/honk-config/src/dns/mod.rs) holds `DnsConfig`
   (`bind`, `upstream`, `routing`, `strategy`, `cache`, `fixed_domain_ttl`).
   `DnsBindEndpoint` / `DnsBindTransport` / `DnsBindError` parse current-dae
   listeners with semantic equality, and `DnsConfig::bind_endpoint` maps empty to

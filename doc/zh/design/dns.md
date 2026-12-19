@@ -29,7 +29,7 @@ flowchart LR
 
 独立 UDP listener 在同一个 socket 上运行 `min(runtime worker 数, 4)` 个接收 supervisor。每个 supervisor 每批最多收八个报文，各自保留目的地元数据、独立 admission，并复用自己的 512 KiB payload 缓冲，每个 listener 最多 2 MiB。socket 请求 4 MiB 的内核接收缓冲区，Linux 会静默截断到 `net.core.rmem_max`。每个查询先在 supervisor 上 poll 一次，再决定要不要 spawn，所以已经就绪的缓存应答不需要任务。未完成的查询在停止和排空期间仍被持有并 join，查询 panic 会让 teardown 失败。批处理不会绕过容量或 generation 检查。接收错误的 warning 按 supervisor 计，同一个 socket 故障最多记四次 warning。
 
-- [`src/dns.rs`](../../../crates/honk-config/src/dns.rs) — `DnsConfig`，字段包括
+- [`src/dns/mod.rs`](../../../crates/honk-config/src/dns/mod.rs) — `DnsConfig`，字段包括
   `bind`、`upstream`、`routing`、`strategy`、`cache` 和 `fixed_domain_ttl`。
   `DnsBindEndpoint`、`DnsBindTransport`、`DnsBindError` 负责解析当前的 dae
   listener 配置，并支持语义相等判断；`DnsConfig::bind_endpoint` 把空值映射为关闭。

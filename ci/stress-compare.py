@@ -2234,6 +2234,16 @@ def benchmark_scenario(
         raise RuntimeError(f"Suspiciously low Peak HWM ({peak_hwm_mib} MiB) for {name}")
     result["overall_peak_hwm_mib"] = peak_hwm_mib
     result["overall_max_pss_anon_mib"] = round(max(p.pss_anon_kib for p in all_pts) / 1024, 2)
+    idle_s = result.get("idle_startup") or {}
+    steady_s = result.get("http_keepalive_stats") or result.get("tcp_throughput_stats") or {}
+    if isinstance(idle_s.get("hwm_mib"), (int, float)):
+        result["startup_hwm_mib"] = idle_s["hwm_mib"]
+    if isinstance(idle_s.get("pss_anon_max_mib"), (int, float)):
+        result["startup_anon_pss_mib"] = idle_s["pss_anon_max_mib"]
+    if isinstance(steady_s.get("rss_median_mib"), (int, float)):
+        result["steady_rss_mib"] = steady_s["rss_median_mib"]
+    if isinstance(steady_s.get("pss_anon_max_mib"), (int, float)):
+        result["steady_anon_pss_mib"] = steady_s["pss_anon_max_mib"]
     return result, all_pts
 
 

@@ -268,6 +268,12 @@ def analyze_stress_compare(
                 d_pct = _pct_delta(float(a), float(b))
                 if d_pct is None:
                     continue
+                reason = "compare CPU cores & profile"
+                if mlabel == "hwm":
+                    sh = hv.get("startup_hwm_mib")
+                    sr = hv.get("steady_rss_mib")
+                    if isinstance(sh, (int, float)) and isinstance(sr, (int, float)):
+                        reason = f"startup HWM {sh:.1f} MiB, steady RSS {sr:.1f} MiB"
                 trailing.append({
                     "vs": plabel,
                     "protocol": slug,
@@ -277,7 +283,7 @@ def analyze_stress_compare(
                     "delta_pct": round(d_pct, 2),
                     "unit": unit,
                     "category": "MEM-OVERHEAD" if mlabel == "hwm" else "THROUGHPUT-GAP",
-                    "reason": "compare CPU cores & profile",
+                    "reason": reason,
                 })
 
     trailing.sort(key=lambda r: -abs(r["delta_pct"]))

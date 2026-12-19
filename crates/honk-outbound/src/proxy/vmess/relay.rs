@@ -35,32 +35,37 @@ pub(super) async fn run(
         let mut body = (security != VmessSecurity::Zero)
             .then(|| BodyChunks::for_session(&session, true))
             .transpose()?;
-        let mut buf = vec![0u8; 4 * CHUNK_MAX_LEN];
-        let mut wire_buf = Vec::with_capacity(4 * (CHUNK_MAX_LEN + 2 + GCM_TAG_LEN + 64));
+        const RELAY_PLAIN_CAP: usize = 4 * CHUNK_MAX_LEN;
+        const RELAY_WIRE_CAP: usize = 4 * (CHUNK_MAX_LEN + 2 + GCM_TAG_LEN + 64);
+        let mut buf = honk_transport::headroom::HeadroomBuffer::acquire(RELAY_PLAIN_CAP);
+        let mut wire_buf = Vec::with_capacity(RELAY_WIRE_CAP);
         let mut relayed = 0u64;
         loop {
-            let n = match client_read.read(&mut buf).now_or_never() {
+            buf.reset(0)?;
+            let plain = buf.payload_mut(RELAY_PLAIN_CAP);
+            let n = match client_read.read(plain).now_or_never() {
                 Some(read) => read?,
                 None => {
                     server_write.flush().await?;
                     if let Some(fence) = fence {
                         fence.advance(relayed);
                     }
-                    client_read.read(&mut buf).await?
+                    client_read.read(buf.payload_mut(RELAY_PLAIN_CAP)).await?
                 }
             };
             if n == 0 {
                 break;
             }
+            buf.set_payload_len(n)?;
             relayed += n as u64;
             let bytes: &[u8] = if let Some(body) = &mut body {
                 wire_buf.clear();
-                for part in buf[..n].chunks(CHUNK_MAX_LEN) {
+                for part in buf.as_slice().chunks(CHUNK_MAX_LEN) {
                     body.seal_chunk_into(part, &mut wire_buf)?;
                 }
                 &wire_buf
             } else {
-                &buf[..n]
+                buf.as_slice()
             };
             let writer = &mut server_write;
             pipe.forward(relayed, |flush| async move {

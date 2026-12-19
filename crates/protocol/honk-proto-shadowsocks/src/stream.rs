@@ -737,6 +737,103 @@ impl<T: SsTransport> AsyncWrite for SsStream<T> {
     }
 
     #[inline]
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let Some(first) = bufs.iter().find(|b| !b.is_empty()) else {
+            return Poll::Ready(Ok(0));
+        };
+        if bufs.len() == 1 {
+            return self.poll_write(cx, first);
+        }
+        let this = self.as_mut().get_mut();
+        let max_chunk_len = if this.is_2022 {
+            CHUNK_MAX_LEN_2022
+        } else {
+            CHUNK_MAX_LEN
+        };
+        if let Some(pipe) = &this.tx_pipeline {
+            let mut dst = std::task::ready!(pipe.poll_acquire(cx, TX_PIPELINE_MAX_PLAIN + 1024))?;
+            let mut accepted = 0usize;
+            for slice in bufs {
+                let rem = TX_PIPELINE_MAX_PLAIN.saturating_sub(accepted);
+                if rem == 0 {
+                    break;
+                }
+                let take = slice.len().min(rem);
+                if take == 0 {
+                    continue;
+                }
+                seal_chunks_append_with_limit(
+                    &this.send_cipher,
+                    &mut this.send_nonce,
+                    &slice[..take],
+                    max_chunk_len,
+                    &mut dst,
+                )
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                accepted += take;
+            }
+            pipe.push(dst);
+            return Poll::Ready(Ok(accepted));
+        }
+        let flush_pending = match this.poll_flush_ciphertext(cx) {
+            Poll::Ready(Ok(())) => false,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => {
+                if this.send_off > 0 {
+                    let remaining = this.send_buf.len() - this.send_off;
+                    this.send_buf.copy_within(this.send_off.., 0);
+                    this.send_buf.truncate(remaining);
+                    this.send_off = 0;
+                }
+                true
+            }
+        };
+        let room = SEND_BUF_CAP.saturating_sub(this.send_buf.len());
+        let chunk_overhead = 2 + 2 * this.tag_len();
+        let max_chunks = (room / max_chunk_len).saturating_add(bufs.len().max(1));
+        let max_plain = room.saturating_sub(max_chunks * chunk_overhead);
+        if max_plain < 1024 && flush_pending {
+            return Poll::Pending;
+        }
+        let mut accepted = 0usize;
+        for slice in bufs {
+            let rem = max_plain.saturating_sub(accepted);
+            if rem == 0 {
+                break;
+            }
+            let take = slice.len().min(rem);
+            if take == 0 {
+                continue;
+            }
+            seal_chunks_append_with_limit(
+                &this.send_cipher,
+                &mut this.send_nonce,
+                &slice[..take],
+                max_chunk_len,
+                &mut this.send_buf,
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            accepted += take;
+        }
+        if accepted == 0 {
+            return Poll::Pending;
+        }
+        if !flush_pending {
+            let _ = this.poll_flush_ciphertext(cx);
+        }
+        Poll::Ready(Ok(accepted))
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
         if let Some(pipe) = &this.tx_pipeline {

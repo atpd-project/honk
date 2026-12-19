@@ -1,14 +1,65 @@
 {
   "schema_version": 1,
-  "total_runs": 314,
+  "total_runs": 321,
   "counts_by_suite": {
-    "stress": 70,
-    "server": 135,
-    "windows": 101,
+    "stress": 72,
+    "server": 138,
+    "windows": 103,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "stress",
+      "run_id": "50466671661",
+      "path": "runs/50466671661",
+      "date": "2026-12-19",
+      "commit": "5f96b59",
+      "honk_version": "28.4 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/50466671661/summary.md",
+      "report_path": "runs/50466671661/stress-report.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-50461568665",
+      "path": "runs/server-50461568665",
+      "date": "2026-12-19",
+      "commit": "08034c0d",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50461568665/summary.md",
+      "report_path": "runs/server-50461568665/report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "50459335537",
+      "path": "runs/50459335537",
+      "date": "2026-12-19",
+      "commit": "584176d",
+      "honk_version": "28.39 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/50459335537/summary.md",
+      "report_path": "runs/50459335537/stress-report.json"
+    },
     {
       "suite": "server",
       "run_id": "server-50458843868",
@@ -5087,6 +5138,70 @@
       "note": "",
       "summary_path": "runs/tb324zc-sm8850-20261211-opt/summary.md",
       "report_path": "runs/tb324zc-sm8850-20261211-opt/measurements.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-50467544667",
+      "path": "runs/server-50467544667",
+      "date": "",
+      "commit": "",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50467544667/summary.md",
+      "report_path": "runs/server-50467544667/report.json"
+    },
+    {
+      "suite": "windows",
+      "run_id": "windows-50466279301",
+      "path": "runs/windows-50466279301",
+      "date": "",
+      "commit": "",
+      "honk_version": "22.92 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.2-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50466279301/summary.md",
+      "report_path": "runs/windows-50466279301/report.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-50413498310",
+      "path": "runs/server-50413498310",
+      "date": "",
+      "commit": "",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50413498310/summary.md",
+      "report_path": "runs/server-50413498310/report.json"
+    },
+    {
+      "suite": "windows",
+      "run_id": "windows-50411931962",
+      "path": "runs/windows-50411931962",
+      "date": "",
+      "commit": "",
+      "honk_version": "22.71 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.1-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-50411931962/summary.md",
+      "report_path": "runs/windows-50411931962/report.json"
     }
   ]
 }

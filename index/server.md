@@ -1,10 +1,11 @@
 # Linux Server Protocol Bench (`bench-server.yml`)
 
-- **Runs**: `135` (valid: `135`)
+- **Runs**: `138` (valid: `138`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-19 | [`server-50461568665`](../runs/server-50461568665/summary.md) | `08034c0d` | - | - | linux | yes |
 | 2026-12-19 | [`server-50458843868`](../runs/server-50458843868/summary.md) | `584176dc` | - | - | linux | yes |
 | 2026-12-18 | [`server-50317919933`](../runs/server-50317919933/summary.md) | `f4183483` | - | - | linux | yes |
 | 2026-12-18 | [`server-50283532488`](../runs/server-50283532488/summary.md) | `3ea78aa8` | - | - | linux | yes |
@@ -140,3 +141,5 @@
 | 2026-12-17 | [`server-49109055971`](../runs/server-49109055971/summary.md) | `a3f6d7be` | - | - | linux | yes |
 | 2026-12-17 | [`server-49105067442`](../runs/server-49105067442/summary.md) | `a3f6d7be` | - | - | linux | yes |
 | 2026-12-17 | [`server-49104428505`](../runs/server-49104428505/summary.md) | `a3f6d7be` | - | - | linux | yes |
+| - | [`server-50467544667`](../runs/server-50467544667/summary.md) | `-` | - | - | linux | yes |
+| - | [`server-50413498310`](../runs/server-50413498310/summary.md) | `-` | - | - | linux | yes |

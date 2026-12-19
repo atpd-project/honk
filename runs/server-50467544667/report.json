@@ -1,0 +1,128 @@
+{
+  "commit": "bc8baeca5a683af31c1bb75d3d85a70361e18823",
+  "runner": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "cpu_short": "AMD EPYC 7763",
+    "cores": 4,
+    "ram_gib": 15.6,
+    "os": "Linux",
+    "arch": "x86_64",
+    "tier": "unknown",
+    "image": "ubuntu26",
+    "runner_name": "GitHub Actions 1000017164"
+  },
+  "functional": [
+    {
+      "case": "mixed-http",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-socks5",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "shadowtls",
+      "status": "PASS",
+      "detail": "64 KiB SHA-256 verified"
+    },
+    {
+      "case": "mixed-udp",
+      "status": "PASS",
+      "detail": "SOCKS5 UDP echo verified"
+    },
+    {
+      "case": "routing-block",
+      "status": "PASS",
+      "detail": "domain(suffix: blocked.invalid) rejected"
+    },
+    {
+      "case": "vless-reality-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to fallback_dest"
+    },
+    {
+      "case": "shadowtls-v3-fallback",
+      "status": "PASS",
+      "detail": "unauthorized TLS spliced to handshake_dest"
+    }
+  ],
+  "honk_server": [
+    {
+      "name": "shadowtls",
+      "single_mbs": 1367.3038259766736,
+      "single_min_mbs": 1203.2886631223666,
+      "single_max_mbs": 1499.2675141176119,
+      "par4_mbs": 1683.5316200376544,
+      "par4_min_mbs": 1599.9950400169892,
+      "par4_max_mbs": 1926.149965702328,
+      "p50_ms": 5.084714999981088,
+      "p95_ms": 1237.4086980000243,
+      "max_ms": 1476.2169950000157,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.212,
+      "par4_cores_downloaders": 0.36,
+      "par4_cpu_ms_per_mb_client": 0.75,
+      "par4_cores_client": 1.28,
+      "par4_cpu_ms_per_mb_server": 0.625,
+      "par4_cores_server": 1.07,
+      "par4_cpu_ms_per_mb_harness": 0.0,
+      "par4_cores_harness": 0.0,
+      "par4_cpu_ms_per_mb_target": 0.219,
+      "par4_cores_target": 0.37
+    }
+  ],
+  "singbox_server": {
+    "shadowtls": {
+      "name": "sing-box/singbox/shadowtls",
+      "single_mbs": 265.80297313088585,
+      "single_min_mbs": 242.28680706845708,
+      "single_max_mbs": 294.94247211591863,
+      "par4_mbs": 411.1298424295052,
+      "par4_min_mbs": 407.0116611130947,
+      "par4_max_mbs": 441.4513552061296,
+      "p50_ms": 48.98605400001088,
+      "p95_ms": 1058.878655000001,
+      "max_ms": 1064.925001000006,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.977,
+      "par4_cores_downloaders": 0.41,
+      "par4_cpu_ms_per_mb_client": 4.406,
+      "par4_cores_client": 1.84,
+      "par4_cpu_ms_per_mb_server": 2.75,
+      "par4_cores_server": 1.15,
+      "par4_cpu_ms_per_mb_harness": 0.188,
+      "par4_cores_harness": 0.08,
+      "par4_cpu_ms_per_mb_target": 0.188,
+      "par4_cores_target": 0.08
+    }
+  },
+  "shoes_server": {},
+  "concord_client": {},
+  "singbox_on_honk_client": {
+    "shadowtls": {
+      "name": "sing-box/honk/shadowtls",
+      "single_mbs": 359.764099981421,
+      "single_min_mbs": 328.56469255515213,
+      "single_max_mbs": 377.18759522868834,
+      "par4_mbs": 577.051255820369,
+      "par4_min_mbs": 555.1852633704119,
+      "par4_max_mbs": 615.1986183638926,
+      "p50_ms": 53.38520699999094,
+      "p95_ms": 71.9216239999696,
+      "max_ms": 75.13564100003123,
+      "reqs": 96,
+      "par4_cpu_ms_per_mb_downloaders": 0.511,
+      "par4_cores_downloaders": 0.3,
+      "par4_cpu_ms_per_mb_client": 3.0,
+      "par4_cores_client": 1.74,
+      "par4_cpu_ms_per_mb_server": 2.125,
+      "par4_cores_server": 1.23,
+      "par4_cpu_ms_per_mb_harness": 0.188,
+      "par4_cores_harness": 0.11,
+      "par4_cpu_ms_per_mb_target": 0.188,
+      "par4_cores_target": 0.11
+    }
+  }
+}

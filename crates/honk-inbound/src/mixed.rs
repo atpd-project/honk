@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1112,7 +1112,10 @@ mod tests {
         let srv_router: Arc<dyn InboundRouter> = Arc::clone(&router) as Arc<dyn InboundRouter>;
 
         // Use IPv4-mapped IPv6 peer IP to verify dual-stack normalization.
-        let mapped_peer = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 40001);
+        let mapped_peer = SocketAddr::new(
+            std::net::IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+            40001,
+        );
         let srv = tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
             handle_socks5_udp_associate_with_limits(

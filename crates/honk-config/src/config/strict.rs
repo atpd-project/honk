@@ -129,6 +129,29 @@ const HTTP_CLIENT: &[&str] = &[
     "idle_timeout_ms",
 ];
 
+const GROUP: &[&str] = &[
+    "id",
+    "tag",
+    "icon",
+    "type",
+    "strategy",
+    "nodes",
+    "outbounds",
+    "filter",
+    "exclude_filter",
+    "providers",
+    "groups",
+    "default",
+    "final",
+    "exit",
+    "url",
+    "interval",
+    "tolerance",
+    "idle_timeout",
+    "interrupt_exist_connections",
+    "created_at",
+];
+
 /// Every key the strict schema rejects, as `block.key` or `block[n].key`
 /// paths (one-based). Legacy dae sections are reported by their top-level
 /// name. Keys starting with `_` are comments and always allowed.
@@ -147,6 +170,7 @@ pub fn unknown_sing_box_keys(root: &Value) -> Vec<String> {
             "route" => object_keys(&mut out, "route", value, ROUTE),
             "providers" => array_keys(&mut out, "providers", value, PROVIDER),
             "http_clients" => array_keys(&mut out, "http_clients", value, HTTP_CLIENT),
+            "outbounds" => group_keys(&mut out, value),
             other if !TOP_LEVEL.contains(&other) => out.push(other.to_owned()),
             _ => {}
         }
@@ -161,6 +185,21 @@ fn object_keys(out: &mut Vec<String>, path: &str, value: &Value, allowed: &[&str
                 .filter(|key| !key.starts_with('_') && !allowed.contains(&key.as_str()))
                 .map(|key| format!("{path}.{key}")),
         );
+    }
+}
+
+fn group_keys(out: &mut Vec<String>, value: &Value) {
+    if let Some(items) = value.as_array() {
+        for (index, item) in items.iter().enumerate() {
+            let is_group = item
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .is_some_and(|kind| super::seed::is_group_type(&kind));
+            if is_group {
+                object_keys(out, &format!("outbounds[{}]", index + 1), item, GROUP);
+            }
+        }
     }
 }
 
@@ -250,6 +289,10 @@ mod tests {
             "route": {"auto_detect_interfce": true},
             "providers": [{"tag": "a", "url": "u"}, {"tag": "b", "bogus": 1}],
             "http_clients": [{"tag": "h", "detour": "direct", "nope": 1}],
+            "outbounds": [
+                {"type": "selector", "tag": "g1", "filters": ["hk"], "_note": "ok"},
+                {"type": "direct", "tag": "direct", "extra": true}
+            ],
             "mystery": {}
         });
         let mut keys = unknown_sing_box_keys(&value);
@@ -261,11 +304,13 @@ mod tests {
                 "http_clients[1].nope",
                 "log.levl",
                 "mystery",
+                "outbounds[1].filters",
                 "providers[2].bogus",
                 "route.auto_detect_interfce",
             ]
         );
         assert_eq!(block_of("log.levl"), "log");
+        assert_eq!(block_of("outbounds[1].filters"), "outbounds");
         assert_eq!(block_of("providers[2].bogus"), "providers");
         assert_eq!(block_of("mystery"), "config");
     }
@@ -276,11 +321,18 @@ mod tests {
             r#"{"log":{"levl":"info"}}"#,
             r#"{"dns":{"disabel_cache":true}}"#,
             r#"{"route":{"auto_detect_interfce":true}}"#,
+            r#"{"outbounds":[{"type":"selector","tag":"g1","filters":["hk"]}]}"#,
             r#"{"include":["a.json"]}"#,
             r#"{"assets":{}}"#,
         ] {
             assert!(Config::check_sing_box_strict(raw).is_err(), "{raw}");
         }
         assert!(Config::check_sing_box_strict(r#"{"log":{"level":"info"}}"#).is_ok());
+        assert!(
+            Config::check_sing_box_strict(
+                r#"{"outbounds":[{"type":"selector","tag":"g1","filter":"hk","_note":"ok"}]}"#
+            )
+            .is_ok()
+        );
     }
 }

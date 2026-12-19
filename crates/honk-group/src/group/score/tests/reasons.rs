@@ -765,6 +765,7 @@ fn private_reason_counts_follow_committed_name_lifecycle() {
 
     let selector = Group {
         policy: GroupPolicy::Selector,
+        strategy: Default::default(),
         ..score.clone()
     };
     let hidden = super::super::super::GroupManager::with_alive_set_and_score_state(
@@ -900,6 +901,7 @@ fn score_reason_snapshot_reload_policy_is_name_based() {
 
     let selector = Group {
         policy: GroupPolicy::Selector,
+        strategy: Default::default(),
         ..score.clone()
     };
     let hidden = super::super::super::GroupManager::with_alive_set_and_score_state(

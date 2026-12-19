@@ -1313,6 +1313,21 @@ impl Config {
                     "group name must not be empty",
                 ));
             }
+            for (field, pattern) in [
+                ("filter", group.filter.as_deref()),
+                ("exclude_filter", group.exclude_filter.as_deref()),
+            ] {
+                if let Some(pattern) = pattern
+                    && regex::Regex::new(pattern).is_err()
+                {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("groups").index(index + 1).field(field),
+                        "invalid-group-filter-regex",
+                        "invalid group regex pattern",
+                    ));
+                }
+            }
             if self.nodes().any(|node| {
                 !matches!(
                     node.protocol(),
@@ -1971,6 +1986,28 @@ impl Config {
         };
 
         for (group_index, group) in self.groups().enumerate() {
+            for (outbound_index, tag) in group.outbounds.iter().enumerate() {
+                let parsed_uuid = uuid::Uuid::parse_str(tag).ok();
+                let known = matches!(
+                    tag.as_str(),
+                    Self::BUILTIN_DIRECT_NODE | Self::BUILTIN_BLOCK_NODE | "dns"
+                ) || group_names.contains(tag.as_str())
+                    || self.tailscales().any(|ts| ts.name == *tag)
+                    || self
+                        .nodes()
+                        .any(|node| node.name == *tag || parsed_uuid == Some(node.id));
+                if !known {
+                    return Err(error(
+                        SettingPath::new("groups")
+                            .index(group_index + 1)
+                            .field("outbounds")
+                            .index(outbound_index + 1),
+                        "invalid-group-outbound-reference",
+                        "group references an unknown outbound tag",
+                        group_index + 1,
+                    ));
+                }
+            }
             for (member_index, node_id) in group.nodes.iter().enumerate() {
                 if !node_ids.contains(node_id) {
                     return Err(error(
@@ -2388,6 +2425,7 @@ fn outbound_schema_field(field: &str) -> Option<&'static str> {
         "created_at" => "created_at",
         "updated_at" => "updated_at",
         "outbounds" => "outbounds",
+        "strategy" => "strategy",
         "filter" => "filter",
         "exclude_filter" => "exclude_filter",
         "providers" => "providers",

@@ -274,6 +274,7 @@ async fn check_recovery(response: Recovery) {
         if response == Recovery::OtherSelector {
             Group {
                 policy: GroupPolicy::Selector,
+                strategy: Default::default(),
                 default: Some(a.name.clone()),
                 ..group("only-a", vec![a.id, b.id], true)
             }

@@ -354,6 +354,7 @@ fn an_exit_group_offers_no_udp_candidates() {
     for policy in [GroupPolicy::Selector, GroupPolicy::Fallback] {
         let child = Group {
             policy,
+            strategy: Default::default(),
             ..exit_group("g", vec![nid("a")], "land")
         };
         let groups = [parent.clone(), child];
@@ -444,6 +445,7 @@ fn routed_score_preflight_obeys_custom_health_without_spending() {
     let url = "http://health.example/check";
     let group = Group {
         policy: GroupPolicy::Score,
+        strategy: Default::default(),
         check_url: Some(url.into()),
         ..exit_group("score", vec![nid("a"), nid("b")], "land")
     };
@@ -532,6 +534,7 @@ fn urltest_retry_caps_distinct_executable_routes_after_composition() {
 fn readonly_score_udp_excludes_exits_without_spending_selection_state() {
     let routed_score = Group {
         policy: GroupPolicy::Score,
+        strategy: Default::default(),
         ..exit_group("routed", vec![nid("a")], "land")
     };
     let round = make_group("round", GroupPolicy::LoadBalance, vec![nid("b"), nid("c")]);
@@ -1647,6 +1650,7 @@ fn node_packet_dns_preserves_warm_udp_policy_pins() {
         let all = [make_node(nid("front"), "front"), trojan("land")];
         let group = Group {
             policy,
+            strategy: Default::default(),
             interrupt_connections: true,
             ..exit_group("g", all.iter().map(|node| node.id).collect(), "land")
         };

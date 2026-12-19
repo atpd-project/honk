@@ -714,6 +714,8 @@ pub struct Group {
     pub icon: Option<String>,
     /// Group selection policy.
     pub policy: GroupPolicy,
+    /// Load-balance selection strategy (used when `policy == GroupPolicy::LoadBalance`).
+    pub strategy: LoadBalanceStrategy,
     /// Node UUIDs that belong to this group.
     pub nodes: Vec<uuid::Uuid>,
     /// Explicit outbound/node member tags (or UUID strings).
@@ -771,6 +773,7 @@ impl Default for Group {
             name: String::new(),
             icon: None,
             policy: GroupPolicy::default(),
+            strategy: LoadBalanceStrategy::default(),
             nodes: Vec::new(),
             outbounds: Vec::new(),
             filter: None,
@@ -809,6 +812,8 @@ impl Serialize for Group {
             id: uuid::Uuid,
             #[serde(rename = "type")]
             policy: GroupPolicy,
+            #[serde(skip_serializing_if = "is_default_lb_strategy")]
+            strategy: LoadBalanceStrategy,
             tag: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             icon: Option<&'a str>,
@@ -848,6 +853,7 @@ impl Serialize for Group {
         Wire {
             id: self.id,
             policy: self.policy,
+            strategy: self.strategy,
             tag: &self.name,
             icon: self.icon.as_deref(),
             nodes: &self.nodes,
@@ -885,6 +891,8 @@ impl<'de> Deserialize<'de> for Group {
             icon: Option<String>,
             #[serde(rename = "type", default)]
             policy: GroupPolicy,
+            #[serde(default)]
+            strategy: LoadBalanceStrategy,
             #[serde(default)]
             nodes: Vec<uuid::Uuid>,
             #[serde(default)]
@@ -926,6 +934,7 @@ impl<'de> Deserialize<'de> for Group {
             name: wire.tag,
             icon: wire.icon,
             policy: wire.policy,
+            strategy: wire.strategy,
             nodes: wire.nodes,
             outbounds: wire.outbounds,
             filter: wire.filter,
@@ -999,6 +1008,33 @@ impl Group {
 
 fn default_tolerance() -> u64 {
     50
+}
+
+fn is_default_lb_strategy(strategy: &LoadBalanceStrategy) -> bool {
+    *strategy == LoadBalanceStrategy::default()
+}
+
+/// Selection strategy for [`GroupPolicy::LoadBalance`] groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoadBalanceStrategy {
+    /// Rotate across alive candidates in member order (default).
+    #[default]
+    #[serde(alias = "round_robin")]
+    RoundRobin,
+    /// Jump-consistent-hash over the target's registrable domain or IP.
+    #[serde(alias = "consistent_hashing")]
+    ConsistentHashing,
+}
+
+impl LoadBalanceStrategy {
+    /// Serde wire name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RoundRobin => "round-robin",
+            Self::ConsistentHashing => "consistent-hashing",
+        }
+    }
 }
 
 /// Group policy for node selection — matches sing-box's outbound group types.

@@ -22,7 +22,7 @@ use honk_outbound::runtime::{
 };
 use tokio::sync::RwLock;
 use tokio::time::{Instant, timeout_at};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::marked_http::{self, Deadline, Reply};
 use honk_router::{ConnectionInfo, Router};

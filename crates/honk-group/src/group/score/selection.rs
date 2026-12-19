@@ -985,7 +985,13 @@ impl super::GroupManager {
                 pin_effects,
             )),
             honk_config::group::GroupPolicy::LoadBalance => {
-                let index = self.pick_load_balance(&candidates, group, context.network, effects);
+                let index = self.pick_load_balance(
+                    &candidates,
+                    group,
+                    context.network,
+                    context.target.as_ref(),
+                    effects,
+                );
                 Some(candidates.swap_remove(index))
             }
             honk_config::group::GroupPolicy::Fallback => {

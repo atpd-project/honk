@@ -246,6 +246,7 @@ fn packet_dns_cannot_replace_an_ordinary_subgroup_representative() {
     let (front, land) = packet_score_fixture();
     let child = Group {
         policy: GroupPolicy::Fallback,
+        strategy: Default::default(),
         exit: Some(land.name.clone()),
         ..group("child", &[front.clone(), land.clone()])
     };
@@ -356,6 +357,7 @@ fn packet_ipv4_fallback_cannot_seed_a_pool_that_ordinary_ipv6_would_not_use() {
     let safe = node("safe");
     let child = Group {
         policy: GroupPolicy::Selector,
+        strategy: Default::default(),
         exit: Some(land.name.clone()),
         ..group("route", std::slice::from_ref(&front))
     };

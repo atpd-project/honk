@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use regex::Regex;
 
 use crate::node::Node;
-pub use crate::node::{Group, GroupPolicy, OwnOptions};
+pub use crate::node::{Group, GroupPolicy, LoadBalanceStrategy, OwnOptions};
 use crate::subscription::Subscription;
 
 /// Groups one selection path may cross: the root is at depth 0 and a group
@@ -61,7 +61,13 @@ fn resolve_group_members(
         let include_re = match group.filter.as_deref() {
             Some(pat) => match Regex::new(pat) {
                 Ok(re) => Some(re),
-                Err(_) => {
+                Err(err) => {
+                    tracing::warn!(
+                        group = %group.name,
+                        field = "filter",
+                        error = %err,
+                        "invalid group regex; clearing resolved members"
+                    );
                     group.nodes.clear();
                     continue;
                 }
@@ -71,7 +77,13 @@ fn resolve_group_members(
         let exclude_re = match group.exclude_filter.as_deref() {
             Some(pat) => match Regex::new(pat) {
                 Ok(re) => Some(re),
-                Err(_) => {
+                Err(err) => {
+                    tracing::warn!(
+                        group = %group.name,
+                        field = "exclude_filter",
+                        error = %err,
+                        "invalid group regex; clearing resolved members"
+                    );
                     group.nodes.clear();
                     continue;
                 }

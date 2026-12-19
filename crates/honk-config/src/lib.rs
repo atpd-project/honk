@@ -31,7 +31,9 @@ pub mod types;
 pub use config::{Config, LogConfig, OutboundItem};
 pub use diagnostic::ConfigDiagnostic;
 pub use error::{ConfigError, DetailedConfigError, ErrorCategory};
-pub use group::{Group, GroupPolicy, resolve_group_filters, resolve_programmatic_groups};
+pub use group::{
+    Group, GroupPolicy, LoadBalanceStrategy, resolve_group_filters, resolve_programmatic_groups,
+};
 pub use inbound::{InboundConfig, InboundType, InboundUser};
 pub use jsonc::strip_jsonc;
 pub use node::{Node, OutboundConfig};

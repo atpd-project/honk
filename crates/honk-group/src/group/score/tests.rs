@@ -61,6 +61,7 @@ fn group_with_children(name: &str, nodes: &[Node], groups: &[&str]) -> Group {
 fn selector_with_children(name: &str, nodes: &[Node], groups: &[&str]) -> Group {
     Group {
         policy: GroupPolicy::Selector,
+        strategy: Default::default(),
         ..group_with_children(name, nodes, groups)
     }
 }

@@ -21,6 +21,7 @@ fn group(name: &str, policy: GroupPolicy, nodes: &[Node]) -> Group {
         name: name.to_owned(),
         icon: None,
         policy,
+        strategy: Default::default(),
         nodes: nodes.iter().map(|node| node.id).collect(),
         outbounds: Vec::new(),
         filter: None,

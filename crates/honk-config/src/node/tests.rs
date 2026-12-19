@@ -49,6 +49,43 @@ fn test_group_policy_serde_rejects_legacy_honk() {
 }
 
 #[test]
+fn test_load_balance_strategy_serde_roundtrip() {
+    let default_group: Group =
+        serde_json::from_str(r#"{"tag":"lb","type":"loadbalance"}"#).unwrap();
+    assert_eq!(default_group.strategy, LoadBalanceStrategy::RoundRobin);
+    assert!(
+        serde_json::to_value(&default_group)
+            .unwrap()
+            .get("strategy")
+            .is_none()
+    );
+
+    let ch_group: Group = serde_json::from_str(
+        r#"{"tag":"lb","type":"loadbalance","strategy":"consistent-hashing"}"#,
+    )
+    .unwrap();
+    assert_eq!(ch_group.strategy, LoadBalanceStrategy::ConsistentHashing);
+    assert_eq!(
+        serde_json::to_value(&ch_group).unwrap()["strategy"],
+        "consistent-hashing"
+    );
+
+    assert_eq!(
+        serde_json::from_str::<LoadBalanceStrategy>("\"consistent_hashing\"").unwrap(),
+        LoadBalanceStrategy::ConsistentHashing
+    );
+    assert_eq!(
+        serde_json::from_str::<LoadBalanceStrategy>("\"round_robin\"").unwrap(),
+        LoadBalanceStrategy::RoundRobin
+    );
+    assert_eq!(
+        serde_json::from_str::<LoadBalanceStrategy>("\"round-robin\"").unwrap(),
+        LoadBalanceStrategy::RoundRobin
+    );
+    assert!(serde_json::from_str::<LoadBalanceStrategy>("\"random\"").is_err());
+}
+
+#[test]
 fn vmess_uot_identity_and_packet_permission_follow_the_effective_network() {
     let mut node = Node::from_share_link(VMESS_GOLDEN_LINK).unwrap();
     let legacy = node.id;

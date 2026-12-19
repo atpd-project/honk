@@ -347,22 +347,39 @@ impl GroupManager {
         best
     }
 
-    /// LoadBalance policy: round-robin over the alive candidates in member
-    /// order. Dead members never enter `candidates`, so the rotation skips
-    /// them automatically. Each group/network counter is independent
-    /// (`lb_counters`), and the pick never fires the interrupt callback:
-    /// rotation is per-connection by design, so there is no stable
-    /// group-level selection whose change would justify closing every
-    /// tracked connection of the group (that would defeat load balancing).
-    /// Connections to a node that actually dies are reaped by the alive
-    /// set's traffic-failure reporting instead.
+    /// LoadBalance policy: round-robin (default) or jump-consistent-hashing
+    /// over the alive candidates in member order. Dead members never enter
+    /// `candidates`, so selection skips them automatically. Each
+    /// group/network round-robin counter is independent (`lb_counters`), and
+    /// the pick never fires the interrupt callback: per-connection load
+    /// balancing has no stable group-level selection whose change would
+    /// justify closing every tracked connection of the group. Connections to
+    /// a node that actually dies are reaped by the alive set's
+    /// traffic-failure reporting instead.
     pub(super) fn pick_load_balance(
         &self,
         candidates: &[Candidate<'_>],
         group: &Group,
         network: SelectionNetwork,
+        target: Option<&ScoreTarget>,
         effects: SelectionEffects,
     ) -> usize {
+        if group.strategy == honk_config::group::LoadBalanceStrategy::ConsistentHashing
+            && let Some(target) = target
+        {
+            let key_buf: String;
+            let key = match target {
+                ScoreTarget::Domain { host, .. } => {
+                    registrable_domain(host).unwrap_or(host.as_str())
+                }
+                ScoreTarget::Socket(addr) => {
+                    key_buf = addr.ip().to_string();
+                    key_buf.as_str()
+                }
+            };
+            observation::reason("consistent_hashing");
+            return jump_hash(fnv1a64(key.as_bytes()), candidates.len()) as usize;
+        }
         observation::reason("round_robin");
         let Some(counter) = self
             .lb_counters
@@ -527,5 +544,175 @@ impl GroupManager {
         candidates.sort_by_key(|c| self.node_latency(c.node, network, ipver, check_url, c.tag()));
         observation::ordered(&candidates);
         candidates
+    }
+}
+
+pub(super) fn fnv1a64(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in data {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+pub(super) fn jump_hash(mut key: u64, buckets: usize) -> u32 {
+    if buckets <= 1 {
+        return 0;
+    }
+    let mut b: i64 = -1;
+    let mut j: i64 = 0;
+    let buckets = buckets as i64;
+    while j < buckets {
+        b = j;
+        key = key.wrapping_mul(2_862_933_555_777_941_757).wrapping_add(1);
+        j = ((b + 1) as f64 * (f64::from(1u32 << 31) / ((key >> 33) + 1) as f64)) as i64;
+    }
+    b as u32
+}
+
+pub(super) fn registrable_domain(host: &str) -> Option<&str> {
+    let host = host.trim_end_matches('.');
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return Some(host);
+    }
+    let last_two = &labels[labels.len() - 2..];
+    let suffix_len = if labels.len() >= 3 && is_two_label_public_suffix(last_two[0], last_two[1]) {
+        3
+    } else {
+        2
+    };
+    let tail = &labels[labels.len() - suffix_len..];
+    let start = host.len() - tail.iter().map(|s| s.len()).sum::<usize>() - (suffix_len - 1);
+    Some(&host[start..])
+}
+
+fn is_two_label_public_suffix(sld: &str, tld: &str) -> bool {
+    matches!(
+        (sld, tld),
+        ("co", "uk")
+            | ("org", "uk")
+            | ("ac", "uk")
+            | ("gov", "uk")
+            | ("com", "cn")
+            | ("net", "cn")
+            | ("org", "cn")
+            | ("gov", "cn")
+            | ("edu", "cn")
+            | ("co", "jp")
+            | ("ne", "jp")
+            | ("or", "jp")
+            | ("com", "au")
+            | ("net", "au")
+            | ("org", "au")
+            | ("com", "br")
+            | ("com", "tw")
+            | ("com", "hk")
+            | ("co", "kr")
+            | ("co", "nz")
+            | ("co", "in")
+            | ("com", "sg")
+            | ("com", "mx")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jump_hash_is_deterministic_and_bounded() {
+        for buckets in [1usize, 2, 5, 16, 64] {
+            for seed in 0u64..128 {
+                let first = jump_hash(seed, buckets);
+                let second = jump_hash(seed, buckets);
+                assert_eq!(first, second);
+                assert!((first as usize) < buckets);
+            }
+        }
+        assert_eq!(jump_hash(42, 0), 0);
+        assert_eq!(jump_hash(42, 1), 0);
+    }
+
+    #[test]
+    fn registrable_domain_groups_subdomains_and_skips_ips() {
+        assert_eq!(registrable_domain("a.example.com"), Some("example.com"));
+        assert_eq!(registrable_domain("b.example.com."), Some("example.com"));
+        assert_eq!(
+            registrable_domain("sub.service.co.uk"),
+            Some("service.co.uk")
+        );
+        assert_eq!(registrable_domain("localhost"), Some("localhost"));
+        assert_eq!(registrable_domain("1.1.1.1"), None);
+        assert_eq!(registrable_domain("2001:db8::1"), None);
+    }
+
+    #[test]
+    fn consistent_hashing_maps_subdomains_consistently_and_distributes() {
+        let mut nodes = Vec::new();
+        for i in 0..8 {
+            let mut node = Node::from_share_link(&format!("socks5://127.0.0.1:{}", 1080 + i))
+                .expect("socks5 node");
+            node.name = format!("n{i}");
+            node.id = node.derive_id();
+            nodes.push(node);
+        }
+        let group = Group {
+            name: "lb".into(),
+            policy: GroupPolicy::LoadBalance,
+            strategy: honk_config::group::LoadBalanceStrategy::ConsistentHashing,
+            nodes: nodes.iter().map(|n| n.id).collect(),
+            ..Default::default()
+        };
+        let manager = GroupManager::new(&[group], &nodes);
+        let group_ref = &manager.groups.get("lb").unwrap().group;
+        let candidates: Vec<Candidate<'_>> = nodes
+            .iter()
+            .map(|node| Candidate {
+                via: None,
+                node,
+                attribution: Vec::new(),
+                pool_bound: 0,
+                selection_chain: Vec::new(),
+                exit_on_path: false,
+                final_owners: Vec::new(),
+                score_work: Vec::new(),
+            })
+            .collect();
+
+        let t1 = ScoreTarget::domain("a.example.com", 443);
+        let t2 = ScoreTarget::domain("b.example.com", 443);
+        let p1 = manager.pick_load_balance(
+            &candidates,
+            group_ref,
+            SelectionNetwork::Tcp,
+            Some(&t1),
+            SelectionEffects::Apply,
+        );
+        let p2 = manager.pick_load_balance(
+            &candidates,
+            group_ref,
+            SelectionNetwork::Tcp,
+            Some(&t2),
+            SelectionEffects::Apply,
+        );
+        assert_eq!(p1, p2);
+
+        let mut distinct = std::collections::HashSet::new();
+        for i in 0..64 {
+            let target = ScoreTarget::domain(&format!("host{i}.test"), 443);
+            distinct.insert(manager.pick_load_balance(
+                &candidates,
+                group_ref,
+                SelectionNetwork::Tcp,
+                Some(&target),
+                SelectionEffects::Apply,
+            ));
+        }
+        assert!(distinct.len() > 1);
     }
 }

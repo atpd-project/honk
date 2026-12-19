@@ -76,6 +76,13 @@
       "final": "iris"
     },
     {
+      "tag": "lb",
+      "type": "loadbalance",
+      "strategy": "consistent-hashing",
+      "groups": ["hk", "jp"],
+      "final": "iris"
+    },
+    {
       "tag": "direct",
       "type": "direct"
     }
@@ -186,7 +193,7 @@
         "outbound": "direct"
       },
       {
-        "dscp": ["4"],
+        "dscp": [4],
         "outbound": "direct",
         "must": true
       },

@@ -891,3 +891,62 @@ fn phase3_step4_multiplex_ss_trojan_socks5_validation_and_ids() {
     };
     socks_uot.validate().unwrap();
 }
+
+mod group_strict_validation {
+    use honk_config::{Config, Group, Node, resolve_group_filters};
+
+    #[test]
+    fn invalid_filter_and_exclude_filter_regex_are_rejected() {
+        for (field, json) in [
+            (
+                "filter",
+                r#"{"outbounds":[{"tag":"g1","type":"selector","filter":"[unclosed"}]}"#,
+            ),
+            (
+                "exclude_filter",
+                r#"{"outbounds":[{"tag":"g1","type":"selector","exclude_filter":"(unclosed"}]}"#,
+            ),
+        ] {
+            let config = Config::from_json_str(json).unwrap();
+            let err = config.validate_detailed().unwrap_err();
+            assert_eq!(err.diagnostic.code, "invalid-group-filter-regex");
+            assert_eq!(
+                err.diagnostic.setting.to_string(),
+                format!("groups[1].{field}")
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_group_outbounds_tag_is_rejected_on_assembled_validation() {
+        let mut node = Node::from_share_link("socks5://127.0.0.1:1080").unwrap();
+        node.name = "edge".into();
+        node.id = node.derive_id();
+
+        let mut ok_cfg = Config::default();
+        ok_cfg.push_node(node.clone());
+        ok_cfg.push_group(Group {
+            name: "sub".into(),
+            outbounds: vec!["edge".into()],
+            ..Default::default()
+        });
+        ok_cfg.push_group(Group {
+            name: "main".into(),
+            outbounds: vec!["edge".into(), "direct".into(), "block".into(), "sub".into()],
+            ..Default::default()
+        });
+        let assembled_ok = ok_cfg.assemble(resolve_group_filters).unwrap();
+        assembled_ok.validate_assembled().unwrap();
+
+        let mut bad_cfg = Config::default();
+        bad_cfg.push_node(node);
+        bad_cfg.push_group(Group {
+            name: "main".into(),
+            outbounds: vec!["missing".into()],
+            ..Default::default()
+        });
+        let err = bad_cfg.assemble(resolve_group_filters).unwrap_err();
+        assert_eq!(err.diagnostic.code, "invalid-group-outbound-reference");
+        assert_eq!(err.diagnostic.setting.to_string(), "groups[1].outbounds[1]");
+    }
+}

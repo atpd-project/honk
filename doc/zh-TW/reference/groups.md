@@ -38,6 +38,7 @@
 | --- | --- | --- |
 | `tag` | 必填 | 在路由和 API 中用作出站的群組 tag；內部欄位為 `name`。 |
 | `type` | `selector` | 成員選擇策略；接受的取值見[策略](#策略)。 |
+| `strategy` | `round-robin` | `loadbalance` 群組的負載平衡策略：`round-robin`（預設；別名 `round_robin`）或 `consistent-hashing`（別名 `consistent_hashing`，對目標的可註冊網域或 IP 執行 FNV-1a 64 + Jump Consistent Hash）。其他策略忽略此欄位。 |
 | `filters[]`：`name(...)` | `[]` | 依節點名稱選擇節點；結果存入 `filters` 和 `nodes`，符合的項目解析為節點 UUID。 |
 | `filters[]`：`subtag(...)` | `[]` | 依產生節點的訂閱目前的 tag 選擇節點；結果存入 `filters` 和 `nodes`，tag 來自訂閱項目，見[內部模型](./subscription.md#內部模型)。 |
 | `filters[]`：`group(...)`，或 `groups[]` | `[]` | 把巢狀群組 tag 加入 `groups`；`group(...)` 接受逗號分隔的引數和豎線分隔的 tag。 |
@@ -61,6 +62,11 @@
 取值是節點、群組、`direct` 或 `block`。預設 `null`，也就是沒有設定 final 目標；內部欄位為 `final_outbound`。
 
 未知目標會使設定在啟動或 reload 時以 `invalid-group-final-target` 被拒絕。`final` 節點仍受健康檢查約束。繞回自身的 `final` 路徑不選擇任何節點，也不會退回 `direct`。
+
+### 嚴格成員選擇器驗證
+
+- 無效的 `filter` 或 `exclude_filter` 正規表示式會在驗證時以 `invalid-group-filter-regex`（路徑 `groups[n].filter` 或 `groups[n].exclude_filter`）被拒絕。
+- `outbounds` 中無法比對任何已裝配節點名稱/UUID、群組 tag、tailscale 實例或內建 `direct`/`block`/`dns` 的字面量項目，會在裝配驗證時以 `invalid-group-outbound-reference`（路徑 `groups[n].outbounds[m]`）被拒絕。
 
 ```json
 {
@@ -169,7 +175,7 @@ URLTest 群組會保留目前成員，直到另一個成員的延遲比它低出
 | ------ | --------------- | ---- |
 | `selector` | `selector`、`select`、`fixed`、`fixed(0)` | TCP 和 UDP 各自維護執行時選擇：先看對應網路的選擇，再看 `default`，最後取第一個現存成員，全部在健康過濾之前決定。健康狀態不會把有效選擇換成兄弟成員；選擇可以是直接節點，也可以是巢狀群組 tag。 |
 | `urltest` | `urltest`、`min_moving_avg`、`min_avg10`、`min_last_delay` | 選擇減半移動平均 `(prev + sample) / 2` 最低的存活成員；近期失敗尚未恢復的成員排在其他成員之後。`tolerance` 限制切換。TCP 與 UDP 選擇相互獨立。 |
-| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 對存活成員輪詢；每個群組以及 TCP/UDP 網路各有獨立計數器。連向同一目標的相鄰連線會從不同節點出去，TCP 與 UDP 也各自輪換，因此把 session 繫結到用戶端位址的服務會斷線：登入狀態失效，Cloudflare 會重新要求驗證其放行狀態。需要穩定出口時改用 `urltest` 或 `score`。 |
+| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 在存活成員間分發流量。預設 `strategy: "round-robin"` 時，每個群組以及 TCP/UDP 網路各有獨立計數器輪詢（連向同一目標的相鄰連線會從不同節點出去，可能導致綁定用戶端 IP 的 session 失效；需要穩定出口時改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 時，對目標的可註冊網域或 IP 執行 Jump Consistent Hash，使同一主網域下的子網域盡量落到同一後端；缺少目標上下文時退回輪詢。 |
 | `fallback` | `fallback` | 分別為 TCP 和 UDP 依成員順序固定第一個存活成員；更靠前的成員恢復後不會立即切回。 |
 | `score` | `score` | 依實際可靠性、新鮮的目標品質與有界驗證選擇一個存活成員；TCP/UDP 和目標 IPv4/IPv6 證據各自隔離。 |
 

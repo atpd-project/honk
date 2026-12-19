@@ -789,7 +789,15 @@ impl ControlPlaneHandle {
                     .groups()
                     .nth(user_idx as usize)
                     .map(|g| g.name.clone())
-                    .unwrap_or_else(|| config.routing.default_outbound.clone())
+                    .unwrap_or_else(|| {
+                        tracing::warn!(
+                            index,
+                            user_idx,
+                            group_count = config.group_count(),
+                            "kernel outbound group index out of range; failing closed to block"
+                        );
+                        "block".into()
+                    })
             }
         }
     }

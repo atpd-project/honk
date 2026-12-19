@@ -111,6 +111,7 @@ fn test_group(
         name: name.into(),
         icon: None,
         policy,
+        strategy: Default::default(),
         nodes: node_ids,
         outbounds: vec![],
         filter: None,

@@ -463,10 +463,10 @@ fn apply_log_and_route_hints(
     }
 }
 
-fn is_group_type(kind: &str) -> bool {
+pub(super) fn is_group_type(kind: &str) -> bool {
     matches!(
         kind,
-        "selector" | "select" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
+        "selector" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
     )
 }
 

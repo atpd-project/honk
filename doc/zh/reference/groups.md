@@ -38,6 +38,7 @@
 | --- | --- | --- |
 | `tag` | 必填 | 在路由和 API 中用作出站的组 tag；内部字段为 `name`。 |
 | `type` | `selector` | 成员选择策略；接受的取值见[策略](#策略)。 |
+| `strategy` | `round-robin` | `loadbalance` 组的负载均衡策略：`round-robin`（默认；别名 `round_robin`）或 `consistent-hashing`（别名 `consistent_hashing`，对目标的可注册域名或 IP 执行 FNV-1a 64 + Jump Consistent Hash）。其他策略忽略此字段。 |
 | `filters[]`：`name(...)` | `[]` | 按节点名选择节点；结果存入 `filters` 和 `nodes`，匹配项解析为节点 UUID。 |
 | `filters[]`：`subtag(...)` | `[]` | 按产生节点的订阅的当前 tag 选择节点；结果存入 `filters` 和 `nodes`，tag 来自订阅条目，见[内部模型](./subscription.md#内部模型)。 |
 | `filters[]`：`group(...)`，或 `groups[]` | `[]` | 把嵌套组 tag 加入 `groups`；`group(...)` 接受逗号分隔的参数和竖线分隔的 tag。 |
@@ -61,6 +62,11 @@
 取值是节点、组、`direct` 或 `block`。默认 `null`，即没有配置 final 目标；内部字段为 `final_outbound`。
 
 未知目标会使配置在启动或 reload 时以 `invalid-group-final-target` 被拒绝。`final` 节点仍受健康检查约束。绕回自身的 `final` 路径不选择任何节点，也不会退回 `direct`。
+
+### 严格成员选择器校验
+
+- 无效的 `filter` 或 `exclude_filter` 正则表达式会在校验时以 `invalid-group-filter-regex`（路径 `groups[n].filter` 或 `groups[n].exclude_filter`）被拒绝。
+- `outbounds` 中无法匹配任何已装配节点名称/UUID、组 tag、tailscale 实例或内置 `direct`/`block`/`dns` 的字面量条目，会在装配校验时以 `invalid-group-outbound-reference`（路径 `groups[n].outbounds[m]`）被拒绝。
 
 ```json
 {
@@ -169,7 +175,7 @@ URLTest 组会保留当前成员，直到另一个成员的延迟比它低出 `m
 | ------ | --------------- | ---- |
 | `selector` | `selector`、`select`、`fixed`、`fixed(0)` | TCP 和 UDP 各自维护运行时选择：先看对应网络的选择，再看 `default`，最后取第一个现存成员，全部在健康过滤之前决定。健康状态不会把有效选择换成兄弟成员；选择可以是直接节点，也可以是嵌套组 tag。 |
 | `urltest` | `urltest`、`min_moving_avg`、`min_avg10`、`min_last_delay` | 选择减半移动平均 `(prev + sample) / 2` 最低的存活成员；近期失败尚未恢复的成员排在其他成员之后。`tolerance` 限制切换。TCP 与 UDP 选择相互独立。 |
-| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 对存活成员轮询；每个组以及 TCP/UDP 网络各有独立计数器。连向同一目标的相邻连接会从不同节点出去，TCP 与 UDP 也各自轮换，因此把 session 绑定到客户端地址的服务会断线：登录状态失效，Cloudflare 会重新质询其放行记录。需要稳定出口时改用 `urltest` 或 `score`。 |
+| `loadbalance` | `loadbalance`、`roundrobin`、`round_robin`、`balance` | 在存活成员间分发流量。默认 `strategy: "round-robin"` 时，每个组以及 TCP/UDP 网络各有独立计数器轮询（连向同一目标的相邻连接会从不同节点出去，可能导致绑定客户端 IP 的会话失效；需要稳定出口时改用 `consistent-hashing`、`urltest` 或 `score`）。`strategy: "consistent-hashing"` 时，对目标的可注册域名或 IP 执行 Jump Consistent Hash，使同一主域下的子域名尽量落到同一后端；缺少目标上下文时回退到轮询。 |
 | `fallback` | `fallback` | 分别为 TCP 和 UDP 按成员顺序固定第一个存活成员；更靠前的成员恢复后不会立即切回。 |
 | `score` | `score` | 根据实际可靠性、新鲜目标质量与有界验证选择一个存活成员；TCP/UDP 和目标 IPv4/IPv6 证据各自隔离。 |
 

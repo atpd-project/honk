@@ -4355,6 +4355,7 @@ fn preconnect_test_group(name: &str, policy: GroupPolicy, ids: Vec<uuid::Uuid>) 
         name: name.into(),
         icon: None,
         policy,
+        strategy: Default::default(),
         nodes: ids,
         outbounds: vec![],
         filter: None,

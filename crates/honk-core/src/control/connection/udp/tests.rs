@@ -1296,6 +1296,7 @@ async fn selected_block_after_ready_prevents_the_first_trojan_datagram() {
     let group = honk_config::group::Group {
         nodes: vec![front.id, block.id],
         policy: honk_config::group::GroupPolicy::Selector,
+        strategy: Default::default(),
         ..exit_group("g", &front, &land)
     };
     let fixture = RouteFixture::new(vec![front, land, block], vec![group]);

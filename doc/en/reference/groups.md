@@ -38,6 +38,7 @@ Verified JSON keys on a group entry are `tag`, `type`, `filters`, `groups` and `
 | --- | --- | --- |
 | `tag` | required | Group tag used as an outbound in routing and APIs; the internal field is `name`. |
 | `type` | `selector` | Member-selection policy; accepted values are in [Policies](#policies). |
+| `strategy` | `round-robin` | Load-balance selection strategy for `loadbalance` groups: `round-robin` (default; alias `round_robin`) or `consistent-hashing` (alias `consistent_hashing`, hashes the target's registrable domain or IP via FNV-1a 64 + Jump Consistent Hash). Ignored by other policies. |
 | `filters[]`: `name(...)` | `[]` | Select nodes by node name; stored in `filters` and `nodes`, with matches resolved to node UUIDs. |
 | `filters[]`: `subtag(...)` | `[]` | Select nodes by the current tag of the subscription that produced them; stored in `filters` and `nodes`. The tag comes from the subscription entry; see [Internal model](./subscription.md#internal-model). |
 | `filters[]`: `group(...)`, or `groups[]` | `[]` | Add nested group tags to `groups`; `group(...)` accepts comma-separated arguments and pipe-separated tags. |
@@ -61,6 +62,11 @@ Target used when the group's policy has no eligible selection, including when th
 The value is a node, a group, `direct`, or `block`. The default is `null`: no final target is configured. The internal field is `final_outbound`.
 
 An unknown target rejects the configuration at startup or reload with `invalid-group-final-target`. Final nodes remain health-gated. A final path that loops back selects nothing and never falls back to `direct`.
+
+### Strict member selector validation
+
+- Invalid `filter` or `exclude_filter` regular expressions fail validation with `invalid-group-filter-regex` at `groups[n].filter` or `groups[n].exclude_filter`.
+- Unknown literal entries in `outbounds` (matching no assembled node name/UUID, group tag, tailscale instance, or builtin `direct`/`block`/`dns`) fail assembled validation with `invalid-group-outbound-reference` at `groups[n].outbounds[m]`.
 
 ```json
 {
@@ -169,7 +175,7 @@ A value outside this form rejects the configuration. Native group reads mask lis
 | -------------- | ---------------------- | -------- |
 | `selector` | `selector`, `select`, `fixed`, `fixed(0)` | For TCP and UDP independently, the group uses that network's runtime choice, then `default`, then the first existing member before health filtering. Health never replaces a valid choice with a sibling. The choice may be a direct node or nested group. |
 | `urltest` | `urltest`, `min_moving_avg`, `min_avg10`, `min_last_delay` | Selects the alive member with the lowest halving moving average `(prev + sample) / 2`; members with recent unrecovered failures rank after all others. `tolerance` limits switching. TCP and UDP selections are independent. |
-| `loadbalance` | `loadbalance`, `roundrobin`, `round_robin`, `balance` | Round-robins over alive members, with independent counters per group and TCP/UDP network. Consecutive connections to one destination leave through different nodes, and TCP and UDP rotate separately. A service that ties a session to the client address loses the session: sign-ins end, and Cloudflare clearances are challenged again. Use `urltest` or `score` when sessions must persist. |
+| `loadbalance` | `loadbalance`, `roundrobin`, `round_robin`, `balance` | Distributes across alive members in member order. With the default `strategy: "round-robin"`, it rotates using independent counters per group and TCP/UDP network (consecutive connections to one destination leave through different nodes, which can break session-pinned services; use `consistent-hashing`, `urltest` or `score` when sessions must persist). With `strategy: "consistent-hashing"`, it maps the target's registrable domain or IP via Jump Consistent Hash so subdomains share a backend when available, falling back to round-robin if no target context is present. |
 | `fallback` | `fallback` | Pins the first alive member in member order independently for TCP and UDP; recovery of an earlier member does not immediately fail back. |
 | `score` | `score` | Always compiled; chooses one alive member using observed reliability, fresh target quality and bounded validation. TCP/UDP and target IPv4/IPv6 evidence remain separate. |
 

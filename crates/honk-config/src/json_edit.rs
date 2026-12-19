@@ -627,6 +627,6 @@ fn compact_rule_display(rule: &Value) -> String {
 fn is_sing_box_group_type(kind: &str) -> bool {
     matches!(
         kind.to_ascii_lowercase().as_str(),
-        "selector" | "select" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
+        "selector" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
     )
 }

@@ -15,8 +15,10 @@ pub use ech::{
     MAX_ECH_CONFIG_BASE64_LEN, decode_and_validate_ech_config_list, validate_ech_config_list,
 };
 pub use protocol::*;
-pub(crate) use validation::bind_node_collection;
-pub use validation::{MAX_CHAIN_HOPS, validate_node_collection, validate_partial_node_collection};
+pub use validation::{
+    MAX_CHAIN_HOPS, bind_node_collection, validate_node_collection,
+    validate_partial_node_collection,
+};
 pub use vless::*;
 pub use wire::NodeSeed;
 pub(crate) use wire::RawNodeSeed;

@@ -81,9 +81,10 @@ impl UserspaceState {
         alive: &Arc<AliveDialerSet>,
         fakeip: &Option<Arc<FakeIpStore>>,
     ) -> anyhow::Result<Self> {
-        let assembled = cfg.clone().assemble(honk_config::resolve_group_filters)?;
-        let cfg_nodes = assembled.nodes_vec();
-        let cfg_groups = assembled.groups_vec();
+        let mut cfg_nodes = cfg.nodes_vec();
+        let _ = honk_config::node::bind_node_collection(&mut cfg_nodes)?;
+        let mut cfg_groups = cfg.groups_vec();
+        honk_config::resolve_group_filters(&mut cfg_groups, &cfg_nodes, &cfg.subscriptions);
         let mut nodes_map = HashMap::with_capacity(cfg_nodes.len());
         for node in &cfg_nodes {
             nodes_map.insert(node.name.clone(), node.clone());

@@ -946,7 +946,7 @@ pub fn validate_node_collection(nodes: &[Node]) -> Result<(), DetailedConfigErro
 }
 
 /// Bind the final IDs and return the previous IDs of changed chains, in node order.
-pub(crate) fn bind_node_collection(
+pub fn bind_node_collection(
     nodes: &mut [Node],
 ) -> Result<Vec<(usize, uuid::Uuid)>, DetailedConfigError> {
     validate_node_declarations(nodes)?;

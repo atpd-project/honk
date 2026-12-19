@@ -147,7 +147,9 @@ pub(super) fn build_node_proxy_info(
 /// time, not the render time (dashboards treat "now" timestamps as fresh).
 fn delay_history_entry(ms: u64, at: std::time::SystemTime) -> serde_json::Value {
     serde_json::json!({
-        "time": chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339(),
+        "time": jiff::Timestamp::try_from(at)
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .to_string(),
         "delay": ms,
     })
 }

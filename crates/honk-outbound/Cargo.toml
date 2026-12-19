@@ -71,7 +71,7 @@ honk-proto-snell = { workspace = true, features = ["test-util"] }
 honk-proto-vless = { workspace = true, features = ["test-util"] }
 honk-proto-vmess = { workspace = true, features = ["test-util"] }
 honk-transport = { workspace = true, features = ["test-util"] }
-chrono.workspace = true
+jiff.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true

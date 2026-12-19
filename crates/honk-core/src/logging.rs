@@ -7,7 +7,7 @@ use honk_config::Config;
 /// Log timestamps in the machine's local time zone with its UTC offset,
 /// e.g. `2026-09-12T02:30:15.123456+10:00`. The default timer prints UTC,
 /// which does not line up with a router's syslog or an operator's clock.
-/// chrono reads the zone itself, so this stays sound after threads exist.
+/// jiff reads the zone itself, so this stays sound after threads exist.
 pub struct LocalTime;
 
 impl tracing_subscriber::fmt::time::FormatTime for LocalTime {
@@ -15,7 +15,7 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTime {
         write!(
             w,
             "{}",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f%:z")
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%.6f%:z")
         )
     }
 }
@@ -242,7 +242,7 @@ mod local_time_tests {
         assert_eq!(&stamp[10..11], "T", "{out}");
         assert!(offset.starts_with('+') || offset.starts_with('-'), "{out}");
         assert_eq!(&offset[3..4], ":", "{out}");
-        let expected = chrono::Local::now().format("%:z").to_string();
+        let expected = jiff::ZonedDateTime::now().strftime("%:z").to_string();
         assert_eq!(offset, expected, "{out}");
     }
 

@@ -1,11 +1,11 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use chrono::Utc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use honk_config::node::{Group, GroupPolicy, NODE_ID_NAMESPACE, Node};
 use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
 use honk_group::group::{GroupManager, SelectionNetwork};
+use jiff::Timestamp;
 use uuid::Uuid;
 fn node(name: &str) -> Node {
     Node {
@@ -36,7 +36,7 @@ fn group(name: &str, policy: GroupPolicy, nodes: &[Node]) -> Group {
         idle_timeout: None,
         interrupt_connections: false,
         own: Default::default(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     }
 }
 

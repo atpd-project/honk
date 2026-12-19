@@ -79,8 +79,8 @@ pub struct Node {
     pub tags: Vec<String>,
     pub subscription_id: Option<uuid::Uuid>,
     pub group_id: Option<uuid::Uuid>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }
 
 impl Default for Node {
@@ -97,8 +97,8 @@ impl Default for Node {
             tags: Vec::new(),
             subscription_id: None,
             group_id: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 }
@@ -761,7 +761,7 @@ pub struct Group {
     /// Source metadata used when resolving group defaults.
     #[serde(skip)]
     pub own: OwnOptions,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 impl Default for Group {
@@ -786,7 +786,7 @@ impl Default for Group {
             idle_timeout: None,
             interrupt_connections: false,
             own: OwnOptions::default(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         }
     }
 }
@@ -843,7 +843,7 @@ impl Serialize for Group {
                 skip_serializing_if = "Option::is_none"
             )]
             interrupt_connections: Option<bool>,
-            created_at: chrono::DateTime<chrono::Utc>,
+            created_at: jiff::Timestamp,
         }
         Wire {
             id: self.id,
@@ -917,8 +917,8 @@ impl<'de> Deserialize<'de> for Group {
             idle_timeout: Option<u64>,
             #[serde(rename = "interrupt_exist_connections", default)]
             interrupt_connections: Option<bool>,
-            #[serde(default = "chrono::Utc::now")]
-            created_at: chrono::DateTime<chrono::Utc>,
+            #[serde(default = "jiff::Timestamp::now")]
+            created_at: jiff::Timestamp,
         }
         let wire = Wire::deserialize(deserializer)?;
         Ok(Group {

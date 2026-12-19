@@ -120,8 +120,10 @@ impl Provider {
             expires_at: load
                 .userinfo
                 .expire
-                .and_then(|seconds| chrono::DateTime::from_timestamp(seconds.try_into().ok()?, 0))
-                .map(|expires| timestamp(expires.into())),
+                .and_then(|seconds| {
+                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+                })
+                .map(timestamp),
             traffic: (load.userinfo.upload.is_some()
                 || load.userinfo.download.is_some()
                 || load.userinfo.total.is_some())

@@ -261,7 +261,10 @@ impl Drop for DnsAuditQuery {
 }
 
 fn timestamp(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    jiff::Timestamp::try_from(time)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
+        .to_string()
 }
 
 fn encode(entry: &Entry, id: &str) -> Result<serde_json::Value, presentation::ProjectionError> {

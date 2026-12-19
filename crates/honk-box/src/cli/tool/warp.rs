@@ -120,7 +120,9 @@ async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
         key: &public_key,
         install_id: "",
         fcm_token: "",
-        tos: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        tos: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
         model: "PC",
         serial_number: "",
         locale: "en_US",

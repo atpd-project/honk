@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::SourceRef;
@@ -38,13 +38,13 @@ pub struct Subscription {
     pub download_detour: String,
     /// Last update time (runtime/persisted state, not a declarative config input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_updated: Option<DateTime<Utc>>,
+    pub last_updated: Option<Timestamp>,
     /// Number of nodes from this subscription (runtime/persisted state, not a declarative config input).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub node_count: u32,
     /// Created at (runtime/persisted state, not a declarative config input).
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
     /// The dae file that declared this subscription; `None` when it was not
     /// parsed from one.
     #[serde(skip)]
@@ -157,7 +157,7 @@ impl Default for Subscription {
             download_detour: String::new(),
             last_updated: None,
             node_count: 0,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             source: None,
         }
     }

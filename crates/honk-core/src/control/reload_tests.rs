@@ -2723,7 +2723,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
         let mut candidate = before.clone();
         for group in candidate.groups_mut() {
             group.id = uuid::Uuid::new_v4();
-            group.created_at += chrono::Duration::seconds(1);
+            group.created_at += jiff::SignedDuration::from_secs(1);
         }
         match change {
             0 => {
@@ -2801,7 +2801,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
         let mut reparsed = accepted.clone();
         for group in reparsed.groups_mut() {
             group.id = uuid::Uuid::new_v4();
-            group.created_at += chrono::Duration::seconds(1);
+            group.created_at += jiff::SignedDuration::from_secs(1);
         }
         assert_eq!(
             cp.apply_runtime_config(reparsed, Default::default(), &DrainTracker::new())
@@ -3200,8 +3200,8 @@ async fn identical_subscription_merge_skips_runtime_generation() {
         .get();
 
     let mut fetched = node;
-    fetched.created_at += chrono::Duration::seconds(1);
-    fetched.updated_at += chrono::Duration::seconds(1);
+    fetched.created_at += jiff::SignedDuration::from_secs(1);
+    fetched.updated_at += jiff::SignedDuration::from_secs(1);
     cp.merge_subscription_nodes(subscription_id, vec![fetched], Vec::new())
         .await;
 

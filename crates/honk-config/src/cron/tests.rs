@@ -1,17 +1,21 @@
-use chrono::{FixedOffset, Local, NaiveDateTime};
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 
 use super::*;
 
-fn utc(text: &str) -> DateTime<Utc> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+fn utc(text: &str) -> Timestamp {
+    DateTime::strptime("%Y-%m-%d %H:%M", text)
         .unwrap()
-        .and_utc()
+        .to_zoned_datetime(TimeZone::UTC)
+        .unwrap()
+        .timestamp()
 }
 
-fn next(expression: &str, after: &str) -> Option<DateTime<Utc>> {
+fn next(expression: &str, after: &str) -> Option<Timestamp> {
     Cron::parse(expression)
         .unwrap()
-        .next_after(utc(after), &Utc)
+        .next_after(utc(after), &TimeZone::UTC)
 }
 
 #[test]
@@ -26,15 +30,15 @@ fn fields_take_lists_ranges_and_steps() {
         "2026-01-01 03:30",
         "2026-01-11 01:00",
     ] {
-        let fire = cron.next_after(after, &Utc).unwrap();
+        let fire = cron.next_after(after, &TimeZone::UTC).unwrap();
         assert_eq!(fire, utc(expected));
         after = fire;
     }
     for after in ["2026-02-01 00:00", "2026-12-01 00:00"] {
         let after = utc(after);
         assert_eq!(
-            cron.next_after(after, &Utc),
-            Some(after + chrono::TimeDelta::hours(1))
+            cron.next_after(after, &TimeZone::UTC),
+            Some(after + SignedDuration::from_hours(1))
         );
     }
     for expression in ["0 3 * * 0", "0 3 * * 7", "0 3 * * 5-7"] {
@@ -104,7 +108,7 @@ fn an_expression_that_names_no_date_is_refused() {
     assert!(Cron::parse("0 0 31 2 1").is_ok());
     let leap = Cron::parse("0 0 29 2 *").unwrap();
     assert_eq!(
-        leap.next_after(utc("2026-11-11 00:00"), &Utc),
+        leap.next_after(utc("2026-11-11 00:00"), &TimeZone::UTC),
         Some(utc("2028-02-29 00:00"))
     );
 }
@@ -179,13 +183,13 @@ fn day_of_month_and_day_of_week_combine_as_in_cron() {
 #[test]
 fn local_times_follow_the_zone() {
     let cron = Cron::parse("0 3 * * *").unwrap();
-    let east = FixedOffset::east_opt(10 * 3600).unwrap();
+    let east = TimeZone::fixed(Offset::from_seconds(10 * 3600).unwrap());
     assert_eq!(
         cron.next_after(utc("2026-11-11 00:00"), &east),
         Some(utc("2026-11-11 17:00")),
         "03:00 at UTC+10 is 17:00 UTC the day before"
     );
-    let west = FixedOffset::west_opt(5 * 3600).unwrap();
+    let west = TimeZone::fixed(Offset::from_seconds(-5 * 3600).unwrap());
     assert_eq!(
         cron.next_after(utc("2026-11-11 00:00"), &west),
         Some(utc("2026-11-11 08:00"))
@@ -225,16 +229,16 @@ fn local_dst_skips_gaps_and_fires_once_at_the_first_fold() {
         assert_eq!(
             Cron::parse(expression)
                 .unwrap()
-                .next_after(utc("2026-03-07 12:00"), &Local),
+                .next_after(utc("2026-03-07 12:00"), &TimeZone::system()),
             Some(utc(expected)),
             "{expression}"
         );
     }
     let cron = Cron::parse("30 1 * * *").unwrap();
-    let first = cron.next_after(utc("2026-10-31 12:00"), &Local);
+    let first = cron.next_after(utc("2026-10-31 12:00"), &TimeZone::system());
     assert_eq!(first, Some(utc("2026-11-01 05:30")));
     assert_eq!(
-        cron.next_after(first.unwrap(), &Local),
+        cron.next_after(first.unwrap(), &TimeZone::system()),
         Some(utc("2026-11-02 06:30"))
     );
 }

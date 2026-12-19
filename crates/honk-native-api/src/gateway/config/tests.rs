@@ -369,10 +369,11 @@ impl Fixture {
                 match operation["status"].as_str().unwrap() {
                     "succeeded" | "failed" => {
                         for field in ["created_at", "started_at", "finished_at"] {
-                            chrono::DateTime::parse_from_rfc3339(
-                                operation[field].as_str().unwrap(),
-                            )
-                            .unwrap();
+                            operation[field]
+                                .as_str()
+                                .unwrap()
+                                .parse::<jiff::Timestamp>()
+                                .unwrap();
                         }
                         assert!(operation.get("result").is_some());
                         assert!(operation.get("error").is_some());
@@ -425,10 +426,11 @@ impl Fixture {
         );
         assert_eq!(runtime["last_reload"]["status"], operation["status"]);
         assert_eq!(runtime["last_reload"]["error"], operation["error"]);
-        chrono::DateTime::parse_from_rfc3339(
-            runtime["last_reload"]["finished_at"].as_str().unwrap(),
-        )
-        .unwrap();
+        runtime["last_reload"]["finished_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
         let config = self.get(CONFIG).await;
         assert_eq!(runtime["generation"]["active_id"], config["generation_id"]);
         assert_eq!(runtime["generation"]["config_revision"], config["revision"]);

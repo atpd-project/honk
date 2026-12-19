@@ -190,7 +190,7 @@ mod tests {
         };
         let mut effective = repeated.clone();
         effective.id = uuid::Uuid::new_v4();
-        effective.created_at += chrono::Duration::seconds(2);
+        effective.created_at += jiff::SignedDuration::from_secs(2);
         current.push_group(repeated);
         current.push_group(effective);
         current
@@ -198,13 +198,13 @@ mod tests {
             .push(honk_config::subscription::Subscription::default());
         let mut candidate = current.clone();
         let cand_node = candidate.nodes_mut().next().unwrap();
-        cand_node.created_at += chrono::Duration::seconds(1);
-        cand_node.updated_at += chrono::Duration::seconds(1);
+        cand_node.created_at += jiff::SignedDuration::from_secs(1);
+        cand_node.updated_at += jiff::SignedDuration::from_secs(1);
         let cand_group = candidate.groups_mut().next().unwrap();
         cand_group.id = uuid::Uuid::new_v4();
-        cand_group.created_at += chrono::Duration::seconds(1);
-        candidate.subscriptions[0].created_at += chrono::Duration::seconds(1);
-        candidate.subscriptions[0].last_updated = Some(chrono::Utc::now());
+        cand_group.created_at += jiff::SignedDuration::from_secs(1);
+        candidate.subscriptions[0].created_at += jiff::SignedDuration::from_secs(1);
+        candidate.subscriptions[0].last_updated = Some(jiff::Timestamp::now());
         candidate.subscriptions[0].node_count += 1;
         assert!(effective_config_unchanged(&current, &mut candidate));
 

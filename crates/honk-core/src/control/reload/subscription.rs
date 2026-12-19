@@ -222,8 +222,8 @@ mod tests {
         current.push_node(node.clone());
 
         let mut reparsed = node.clone();
-        reparsed.created_at += chrono::Duration::seconds(1);
-        reparsed.updated_at += chrono::Duration::seconds(1);
+        reparsed.created_at += jiff::SignedDuration::from_secs(1);
+        reparsed.updated_at += jiff::SignedDuration::from_secs(1);
         assert!(subscription_nodes_unchanged(
             &current,
             subscription_id,

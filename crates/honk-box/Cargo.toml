@@ -22,7 +22,7 @@ core = [
     "dep:honk-ebpf-common",
     "dep:honk-ebpf-runtime",
     "dep:boring",
-    "dep:chrono",
+    "dep:jiff",
     "dep:reqwest",
     "dep:serde",
     "dep:url",
@@ -69,7 +69,7 @@ mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 boring = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 honk-ebpf-common = { workspace = true, optional = true }
 honk-ebpf-runtime = { workspace = true, optional = true }
 libc.workspace = true

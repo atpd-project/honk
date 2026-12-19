@@ -1100,7 +1100,13 @@ mod tests {
         assert_eq!(entry["code"], "persistence_unavailable");
         assert_eq!(entry["message"], "Lost.");
         assert_eq!(entry["details"]["reason"], "unsafe");
-        assert!(chrono::DateTime::parse_from_rfc3339(entry["since"].as_str().unwrap()).is_ok());
+        assert!(
+            entry["since"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .is_ok()
+        );
         assert_eq!(body["lifecycle"]["state"], "running");
     }
 
@@ -1326,8 +1332,13 @@ mod tests {
             &settings["observed_at"],
         ] {
             let observed = observed.as_str().unwrap();
-            let parsed = chrono::DateTime::parse_from_rfc3339(observed).unwrap();
-            assert_eq!(observed, timestamp(parsed.into()));
+            let parsed: jiff::Timestamp = observed.parse().unwrap();
+            let parsed_sys = std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    parsed.as_second() as u64,
+                    parsed.subsec_nanosecond() as u32,
+                );
+            assert_eq!(observed, timestamp(parsed_sys));
         }
     }
 

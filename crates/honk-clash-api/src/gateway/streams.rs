@@ -44,7 +44,11 @@ fn connections_json_tracker(
             let (dst_ip, dst_port) = connection_addr_parts(&e.destination);
             let start = std::time::SystemTime::now()
                 .checked_sub(e.start_time.elapsed())
-                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+                .map(|time| {
+                    jiff::Timestamp::try_from(time)
+                        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+                        .to_string()
+                })
                 .unwrap_or_default();
 
             let mut metadata = serde_json::json!({

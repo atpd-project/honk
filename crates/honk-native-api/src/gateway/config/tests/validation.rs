@@ -25,7 +25,11 @@ async fn validation_is_offline_readonly_and_distinguishes_syntax_from_full_admis
         let result = ok(fixture.validate(mode, content).send().await.unwrap()).await;
         assert_eq!(result["valid"], valid);
         assert_eq!(result["generation_id"], before["generation_id"]);
-        chrono::DateTime::parse_from_rfc3339(result["validated_at"].as_str().unwrap()).unwrap();
+        result["validated_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
         if !valid {
             diagnostics(
                 &result["diagnostics"],

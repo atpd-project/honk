@@ -122,7 +122,11 @@ async fn concurrent_retries_share_pending_admission_and_the_original_operation()
     );
     assert_eq!(terminal["error"], Value::Null);
     for field in ["created_at", "started_at", "finished_at"] {
-        chrono::DateTime::parse_from_rfc3339(terminal[field].as_str().unwrap()).unwrap();
+        terminal[field]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
     }
 }
 

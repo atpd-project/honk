@@ -32,7 +32,7 @@ honk-outbound = { workspace = true, features = ["test-util"] }
 honk-transport = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 boring.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 rcgen.workspace = true
 serde_json.workspace = true

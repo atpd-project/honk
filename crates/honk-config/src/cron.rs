@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 
 /// The most times an expression may fire in one day, which keeps scheduled
@@ -96,44 +98,46 @@ impl Cron {
     /// `zone`'s local time. A local time that a forward offset change skips
     /// is skipped too; one that a backward change repeats fires only the
     /// first time.
-    pub fn next_after<Tz: TimeZone>(
-        &self,
-        after: DateTime<Utc>,
-        zone: &Tz,
-    ) -> Option<DateTime<Utc>> {
+    pub fn next_after(&self, after: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
         // A day earlier, because an offset change can put a time of the
         // previous local day after `after`.
-        let first = after.with_timezone(zone).date_naive().pred_opt()?;
-        first
-            .iter_days()
-            .take(SEARCH_DAYS)
-            .filter(|date| self.fires_on(*date))
-            .flat_map(|date| {
-                self.times().filter_map(move |(hour, minute)| {
-                    let local = date.and_hms_opt(hour, minute, 0)?;
+        let mut date = after
+            .to_zoned_datetime(zone.clone())
+            .date()
+            .yesterday()
+            .ok()?;
+        for _ in 0..SEARCH_DAYS {
+            if self.fires_on(date) {
+                for (hour, minute) in self.times() {
+                    let local = date.at(hour as i8, minute as i8, 0, 0);
                     // Local may return fold offsets out of order and map a gap boundary
                     // with the old offset. Compare instants and require a real round trip.
-                    let times = match zone.from_local_datetime(&local) {
-                        chrono::MappedLocalTime::None => return None,
-                        chrono::MappedLocalTime::Single(time) => [Some(time), None],
-                        chrono::MappedLocalTime::Ambiguous(a, b) => [Some(a), Some(b)],
+                    let times = match zone.to_ambiguous_timestamp(local).offset() {
+                        AmbiguousOffset::Gap { .. } => continue,
+                        AmbiguousOffset::Unambiguous { offset } => [Some(offset), None],
+                        AmbiguousOffset::Fold { before, after } => [Some(before), Some(after)],
                     };
-                    times
+                    let time = times
                         .into_iter()
                         .flatten()
-                        .map(|time| time.with_timezone(&Utc))
-                        .filter(|time| time.with_timezone(zone).naive_local() == local)
-                        .min()
-                })
-            })
-            .find(|time| *time > after)
+                        .filter_map(|offset| offset.to_timestamp(local).ok())
+                        .filter(|time| time.to_zoned_datetime(zone.clone()).datetime() == local)
+                        .min();
+                    if let Some(time) = time.filter(|time| *time > after) {
+                        return Some(time);
+                    }
+                }
+            }
+            date = date.tomorrow().ok()?;
+        }
+        None
     }
 
-    fn fires_on(&self, date: NaiveDate) -> bool {
+    fn fires_on(&self, date: Date) -> bool {
         self.matches(
-            date.month(),
-            date.day(),
-            date.weekday().num_days_from_sunday(),
+            date.month() as u32,
+            date.day() as u32,
+            date.weekday().to_sunday_zero_offset() as u32,
         )
     }
 

@@ -129,12 +129,29 @@ impl Telemetry {
         if let Some(ring) = &mut samples.traffic {
             prune(ring, now);
             if let Some(sampled_at) = &traffic.sampled_at
-                && let Ok(sample_time) = chrono::DateTime::parse_from_rfc3339(sampled_at)
+                && let Ok(sample_time) = sampled_at.parse::<jiff::Timestamp>()
             {
                 push(
                     ring,
                     Sample {
-                        at: sample_time.into(),
+                        at: if sample_time.as_second() >= 0 {
+                            std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(
+                                sample_time.as_second() as u64,
+                                sample_time.subsec_nanosecond() as u32,
+                            ))
+                        } else {
+                            std::time::UNIX_EPOCH
+                                .checked_sub(std::time::Duration::new(
+                                    sample_time.as_second().unsigned_abs(),
+                                    0,
+                                ))
+                                .and_then(|t| {
+                                    t.checked_add(std::time::Duration::from_nanos(
+                                        sample_time.subsec_nanosecond() as u64,
+                                    ))
+                                })
+                        }
+                        .unwrap_or(std::time::UNIX_EPOCH),
                         recorded: now,
                         value: TrafficPoint {
                             sampled_at: sampled_at.clone(),

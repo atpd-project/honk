@@ -36,7 +36,7 @@ tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 bytes.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 dashmap.workspace = true
 futures.workspace = true
 http.workspace = true

@@ -1449,7 +1449,7 @@ async fn test_connections_snapshot_and_delete() {
     );
     // RFC3339 start timestamp.
     let start = c["start"].as_str().unwrap();
-    assert!(chrono::DateTime::parse_from_rfc3339(start).is_ok());
+    assert!(start.parse::<jiff::Timestamp>().is_ok());
     // A flow without process attribution emits both keys with empty values
     // (mihomo semantics; zashboard reads processPath unguarded).
     let c2 = conns.iter().find(|c| c["id"] == "conn-2").unwrap();

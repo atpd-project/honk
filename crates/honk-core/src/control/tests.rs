@@ -4370,7 +4370,7 @@ fn preconnect_test_group(name: &str, policy: GroupPolicy, ids: Vec<uuid::Uuid>) 
         idle_timeout: None,
         interrupt_connections: false,
         own: Default::default(),
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     }
 }
 

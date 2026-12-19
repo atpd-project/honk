@@ -436,8 +436,8 @@ fn build_reusing_ignores_parse_timestamps() {
     parsed.id = parsed.derive_id();
     let first = OutboundRuntimeRegistry::build(std::slice::from_ref(&parsed)).unwrap();
     let mut reparsed = parsed.clone();
-    reparsed.created_at = chrono::Utc::now();
-    reparsed.updated_at = chrono::Utc::now();
+    reparsed.created_at = jiff::Timestamp::now();
+    reparsed.updated_at = jiff::Timestamp::now();
     let (second, _) =
         OutboundRuntimeRegistry::build_reusing(std::slice::from_ref(&reparsed), 64, Some(&first))
             .unwrap();

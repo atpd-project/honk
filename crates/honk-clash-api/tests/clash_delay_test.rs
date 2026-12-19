@@ -858,7 +858,7 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
             assert_eq!(history[0]["delay"], measured);
             assert_ne!(
                 history[0]["time"],
-                chrono::DateTime::<chrono::Utc>::from(restored_at).to_rfc3339()
+                jiff::Timestamp::try_from(restored_at).unwrap().to_string()
             );
             history
         })

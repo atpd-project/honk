@@ -69,8 +69,8 @@ pub(super) struct NodeMeta {
     pub(super) tags: Vec<String>,
     pub(super) subscription_id: Option<uuid::Uuid>,
     pub(super) group_id: Option<uuid::Uuid>,
-    pub(super) created_at: chrono::DateTime<chrono::Utc>,
-    pub(super) updated_at: chrono::DateTime<chrono::Utc>,
+    pub(super) created_at: jiff::Timestamp,
+    pub(super) updated_at: jiff::Timestamp,
 }
 
 macro_rules! outbound_de_struct {
@@ -122,10 +122,10 @@ macro_rules! outbound_de_struct {
             subscription_id: Option<uuid::Uuid>,
             #[serde(default)]
             group_id: Option<uuid::Uuid>,
-            #[serde(default = "chrono::Utc::now")]
-            created_at: chrono::DateTime<chrono::Utc>,
-            #[serde(default = "chrono::Utc::now")]
-            updated_at: chrono::DateTime<chrono::Utc>,
+            #[serde(default = "jiff::Timestamp::now")]
+            created_at: jiff::Timestamp,
+            #[serde(default = "jiff::Timestamp::now")]
+            updated_at: jiff::Timestamp,
         }
 
         impl $name {

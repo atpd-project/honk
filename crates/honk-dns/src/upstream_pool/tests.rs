@@ -126,6 +126,6 @@ fn test_group(
         idle_timeout: None,
         interrupt_connections: false,
         own: Default::default(),
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     }
 }

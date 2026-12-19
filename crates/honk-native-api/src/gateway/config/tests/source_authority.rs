@@ -101,7 +101,11 @@ async fn admin_reads_exact_accepted_bytes_but_never_auth_source_or_unapproved_wr
                 "include"
             }
         );
-        chrono::DateTime::parse_from_rfc3339(row["loaded_at"].as_str().unwrap()).unwrap();
+        row["loaded_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
         let id = row["id"].as_str().unwrap();
         assert!(!id.is_empty() && !id.contains(name));
         assert_eq!(row["writable"], *name != "auth.json");

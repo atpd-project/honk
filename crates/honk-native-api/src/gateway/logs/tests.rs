@@ -290,9 +290,8 @@ async fn actual_tracing_http_stream_withholds_untrusted_nested_messages_and_path
     assert_eq!(records[0]["fields"]["native_withheld_fields"], true);
     assert_eq!(records[0]["target"], "honk_core::control::runtime");
     assert_eq!(records[0]["level"], "error");
-    let observed =
-        chrono::DateTime::parse_from_rfc3339(records[0]["ts"].as_str().unwrap()).unwrap();
-    assert!(observed.timestamp() >= chrono::DateTime::<chrono::Utc>::from(before).timestamp());
+    let observed: jiff::Timestamp = records[0]["ts"].as_str().unwrap().parse().unwrap();
+    assert!(observed.as_second() >= jiff::Timestamp::try_from(before).unwrap().as_second());
     assert_eq!(records[1]["message"], WITHHELD);
     assert!(records[1]["fields"].is_null());
     assert_eq!(records[2]["message"], WITHHELD);

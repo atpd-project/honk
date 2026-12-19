@@ -59,8 +59,8 @@ macro_rules! outbound_ser_struct {
             subscription_id: Option<uuid::Uuid>,
             #[serde(skip_serializing_if = "Option::is_none")]
             group_id: Option<uuid::Uuid>,
-            created_at: chrono::DateTime<chrono::Utc>,
-            updated_at: chrono::DateTime<chrono::Utc>,
+            created_at: jiff::Timestamp,
+            updated_at: jiff::Timestamp,
         }
     };
 }

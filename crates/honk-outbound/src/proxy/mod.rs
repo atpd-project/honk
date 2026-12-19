@@ -111,11 +111,11 @@ pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
 
 /// Runtime that should run the relay of `stream`, when it is not the caller's.
 ///
-/// Windows Hysteria2 streams relay on [`crate::quic::quic_thread`] beside
-/// their QUIC connection driver.
+/// Windows QUIC streams (Hysteria2, TUIC) relay on [`crate::quic::quic_thread`]
+/// beside their QUIC connection driver.
 pub fn relay_runtime(stream: &dyn AsyncReadWrite) -> Option<tokio::runtime::Handle> {
     #[cfg(windows)]
-    if hysteria2::is_tcp_stream(stream) {
+    if hysteria2::is_tcp_stream(stream) || tuic::is_tcp_stream(stream) {
         return Some(crate::quic::quic_thread().clone());
     }
     let _ = stream;

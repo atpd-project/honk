@@ -14,6 +14,64 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::quic::defrag::Defragmenter;
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct TuicTcpStream {
+    inner: crate::quic::QuicBiStream,
+    read_defer: crate::proxy::hysteria2::ReadDefer,
+}
+
+#[cfg(windows)]
+pub(crate) fn is_tcp_stream(stream: &dyn crate::proxy::AsyncReadWrite) -> bool {
+    stream.as_any().is::<TuicTcpStream>()
+}
+
+#[cfg(windows)]
+impl tokio::io::AsyncRead for TuicTcpStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        output: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        if self.read_defer.should_defer() {
+            let mut yield_now = std::pin::pin!(tokio::task::yield_now());
+            let _ = std::future::Future::poll(yield_now.as_mut(), cx);
+            return std::task::Poll::Pending;
+        }
+        let before = output.filled().len();
+        let res = tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.inner), cx, output);
+        if res.is_ready() {
+            self.read_defer.record(output.filled().len() - before);
+        }
+        res
+    }
+}
+
+#[cfg(windows)]
+impl tokio::io::AsyncWrite for TuicTcpStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.inner), cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.inner), cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.inner), cx)
+    }
+}
 use crate::quic::{QuicClient, QuicConnState, now_secs, recv_read_exact as read_exact};
 use honk_transport::transport_quality::TransportQuality;
 
@@ -413,8 +471,15 @@ impl TuicHandler {
             "TUIC",
         )
         .await?;
+        #[cfg(windows)]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(TuicTcpStream {
+            inner: stream,
+            read_defer: crate::proxy::hysteria2::ReadDefer::default(),
+        });
+        #[cfg(not(windows))]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(stream);
         Ok(ProxyStream {
-            stream: Box::new(stream),
+            stream,
             target_addr: target,
             target_domain: target_domain.map(str::to_string),
         })

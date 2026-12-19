@@ -245,7 +245,7 @@ struct Hy2TcpStream {
 /// driver first lets the QUIC endpoint queue more packets per read.
 #[cfg(any(windows, test))]
 #[derive(Debug, Default)]
-struct ReadDefer {
+pub(crate) struct ReadDefer {
     last_read: usize,
     deferred: bool,
 }
@@ -254,13 +254,13 @@ struct ReadDefer {
 impl ReadDefer {
     const SMALL_READ: usize = 16 * 1024;
 
-    fn should_defer(&mut self) -> bool {
+    pub(crate) fn should_defer(&mut self) -> bool {
         let defer = !self.deferred && self.last_read < Self::SMALL_READ;
         self.deferred = defer;
         defer
     }
 
-    fn record(&mut self, n: usize) {
+    pub(crate) fn record(&mut self, n: usize) {
         self.last_read = n;
     }
 }

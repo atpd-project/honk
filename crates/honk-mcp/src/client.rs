@@ -1,29 +1,12 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::{Client, Method, RequestBuilder};
 use serde_json::Value;
 
 use crate::config::DeviceProfile;
+pub use honk_adapter::encode_path_segment;
 use honk_adapter::redact_sensitive_lines;
-
-const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'/')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}');
-
-pub fn encode_path_segment(segment: &str) -> String {
-    utf8_percent_encode(segment, PATH_SEGMENT_ENCODE_SET).to_string()
-}
 
 pub struct HonkApiClient {
     http: Client,

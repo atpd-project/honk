@@ -371,3 +371,45 @@ jobs:
           name: bench-windows-client-${{ github.run_id }}
           path: target/bench-win-client
           retention-days: 30
+
+      - name: Archive windows benchmark report to bench branch
+        # Filtered protocol runs carry partial tables; full and tun_only runs are archived.
+        if: success() && !inputs.protocols
+        shell: bash
+        run: |
+          set -euo pipefail
+          bench_dir="$RUNNER_TEMP/bench-branch-win"
+          rm -rf "$bench_dir"
+          git clone --depth 1 --branch bench "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$bench_dir"
+          dest="$bench_dir/runs/windows-${{ github.run_id }}"
+          mkdir -p "$dest"
+          copied=0
+          for f in summary.md report.json tun-compare.md tun-compare.json; do
+            if [[ -f "target/bench-win-client/$f" ]]; then
+              cp "target/bench-win-client/$f" "$dest/$f"
+              copied=1
+            fi
+          done
+          if [[ "$copied" -eq 0 ]]; then
+            echo "No Windows benchmark report files found; skipping archive."
+            exit 0
+          fi
+          short_sha="${GITHUB_SHA::8}"
+          cd "$bench_dir"
+          if command -v python3 >/dev/null 2>&1; then
+            python3 tools/generate_index.py
+          else
+            python tools/generate_index.py
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "runs/windows-${{ github.run_id }}" index.json index/ README.md
+          if ! git diff --cached --quiet; then
+            TZ=Asia/Tokyo git commit --no-gpg-sign -m "chore(bench): archive windows compare run ${GITHUB_RUN_ID} (${short_sha})"
+            for attempt in 1 2 3; do
+              if git push origin bench; then exit 0; fi
+              git pull --rebase origin bench
+            done
+            echo "::error::Failed to push archived Windows benchmark results to bench branch"
+            exit 1
+          fi

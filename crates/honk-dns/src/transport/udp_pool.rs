@@ -86,7 +86,15 @@ enum Received {
 fn socket_failed(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
-        Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL | libc::EIO)
+        Some(
+            libc::EBADF
+                | libc::ENOTSOCK
+                | libc::EINVAL
+                | libc::EIO
+                | libc::ECONNRESET
+                | libc::ENOTCONN
+                | libc::EPIPE
+        )
     )
 }
 
@@ -94,8 +102,45 @@ fn socket_failed(error: &io::Error) -> bool {
 fn socket_failed(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::InvalidInput | io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+        io::ErrorKind::InvalidInput
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionReset
     )
+}
+
+/// Errors on a connected UDP `send()` that indicate the bound local address or
+/// cached route is no longer valid (e.g. PPPoE reconnect or Android Wi-Fi/5G
+/// handoff / netd `SOCK_DESTROY`). Excludes `EMSGSIZE` and transient errors so
+/// oversized datagrams fail only that query without tearing down a healthy pool.
+#[cfg(unix)]
+fn send_invalidated_socket(error: &io::Error) -> bool {
+    socket_failed(error)
+        || matches!(
+            error.raw_os_error(),
+            Some(
+                libc::ENETUNREACH
+                    | libc::EHOSTUNREACH
+                    | libc::EADDRNOTAVAIL
+                    | libc::ENETDOWN
+                    | libc::ECONNREFUSED
+                    | libc::EPERM
+            )
+        )
+}
+
+#[cfg(not(unix))]
+fn send_invalidated_socket(error: &io::Error) -> bool {
+    socket_failed(error)
+        || matches!(
+            error.kind(),
+            io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::AddrNotAvailable
+                | io::ErrorKind::NetworkDown
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::PermissionDenied
+        )
 }
 
 struct State {
@@ -353,7 +398,16 @@ impl UdpPool {
         let mut wire = query.to_vec();
         wire[..2].copy_from_slice(&id.to_be_bytes());
         tokio::time::timeout(self.timeout, async {
-            self.socket.send(&wire).await?;
+            if let Err(error) = self.socket.send(&wire).await {
+                if send_invalidated_socket(&error) {
+                    let stop_err = error
+                        .raw_os_error()
+                        .map(io::Error::from_raw_os_error)
+                        .unwrap_or_else(|| io::Error::new(error.kind(), error.to_string()));
+                    self.stop(stop_err);
+                }
+                return Err(error.into());
+            }
             if let Some(reporter) = reporter {
                 reporter.setup_succeeded();
                 reporter.tx(query.len() as u64);
@@ -958,5 +1012,34 @@ mod tests {
         assert_eq!(budget.available_sockets(), 0);
         drop(socket);
         assert_eq!(budget.available_sockets(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_invalidated_socket_classifies_route_errors() {
+        for code in [
+            libc::ENETUNREACH,
+            libc::EHOSTUNREACH,
+            libc::EADDRNOTAVAIL,
+            libc::ENETDOWN,
+            libc::ECONNREFUSED,
+            libc::ECONNRESET,
+            libc::EPERM,
+            libc::EBADF,
+            libc::ENOTSOCK,
+            libc::EINVAL,
+            libc::EIO,
+        ] {
+            assert!(
+                send_invalidated_socket(&io::Error::from_raw_os_error(code)),
+                "errno {code} should stop the UDP pool for rebuild"
+            );
+        }
+        for code in [libc::EMSGSIZE, libc::EAGAIN, libc::EINTR] {
+            assert!(
+                !send_invalidated_socket(&io::Error::from_raw_os_error(code)),
+                "errno {code} must not tear down a healthy UDP pool"
+            );
+        }
     }
 }

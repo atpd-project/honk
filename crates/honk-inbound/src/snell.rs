@@ -1,6 +1,6 @@
 //! Snell v4, v5 & v6 TCP + QUIC-proxy UDP server inbound.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -21,7 +21,7 @@ use honk_outbound::proxy::snell::v6::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::UdpSocket;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -31,6 +31,13 @@ const COMMAND_PING: u8 = 0;
 const MAX_UDP_SESSIONS: usize = 2048;
 const MAX_CONN_UDP_SESSIONS: usize = 256;
 const UDP_SESSION_IDLE_TTL: Duration = Duration::from_secs(60);
+const QUIC_INIT_REPLAY_TTL: Duration = Duration::from_secs(90);
+const QUIC_INIT_REPLAY_MAX_ENTRIES: usize = 16_384;
+const QUIC_INIT_RATE_REFILL_PER_SEC: f64 = 10.0;
+const QUIC_INIT_RATE_BURST: f64 = 20.0;
+const QUIC_INIT_RATE_MAX_IPS: usize = 4_096;
+const QUIC_INIT_RATE_STALE_TTL: Duration = Duration::from_secs(60);
+const QUIC_INIT_KDF_MAX_CONCURRENT: usize = 4;
 
 enum ServerSnellStream<S> {
     V4(V4Conn<S>),
@@ -478,6 +485,123 @@ fn encode_udp_response_frame(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Bounded TTL replay filter for Snell QUIC-proxy init packets (keyed by BLAKE3 digest).
+struct QuicInitReplayFilter {
+    ttl: Duration,
+    max_entries: usize,
+    entries: HashMap<[u8; 32], Instant>,
+    order: VecDeque<([u8; 32], Instant)>,
+}
+
+impl QuicInitReplayFilter {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn check_and_insert(&mut self, pkt: &[u8], now: Instant) -> bool {
+        let key: [u8; 32] = blake3::hash(pkt).into();
+
+        while let Some(&(_, inserted_at)) = self.order.front() {
+            if now.saturating_duration_since(inserted_at) >= self.ttl {
+                if let Some((old_key, old_ts)) = self.order.pop_front()
+                    && self.entries.get(&old_key) == Some(&old_ts)
+                {
+                    self.entries.remove(&old_key);
+                }
+            } else {
+                break;
+            }
+        }
+
+        if let Some(&inserted_at) = self.entries.get(&key)
+            && now.saturating_duration_since(inserted_at) < self.ttl
+        {
+            return false;
+        }
+
+        while self.entries.len() >= self.max_entries {
+            let Some((old_key, old_ts)) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            if self.entries.get(&old_key) == Some(&old_ts) {
+                self.entries.remove(&old_key);
+            }
+        }
+
+        self.entries.insert(key, now);
+        self.order.push_back((key, now));
+        true
+    }
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+struct IpTokenBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Per-source-IP token bucket rate limiter for Snell QUIC-proxy init packets.
+struct QuicInitRateLimiter {
+    buckets: HashMap<IpAddr, IpTokenBucket>,
+    refill_per_sec: f64,
+    burst: f64,
+    max_ips: usize,
+    stale_ttl: Duration,
+}
+
+impl QuicInitRateLimiter {
+    fn new(refill_per_sec: f64, burst: f64, max_ips: usize, stale_ttl: Duration) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            refill_per_sec,
+            burst: burst.max(1.0),
+            max_ips: max_ips.max(1),
+            stale_ttl,
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+        let ip = normalize_ip(ip);
+        if !self.buckets.contains_key(&ip) && self.buckets.len() >= self.max_ips {
+            let stale_ttl = self.stale_ttl;
+            self.buckets
+                .retain(|_, b| now.saturating_duration_since(b.last_refill) < stale_ttl);
+            if self.buckets.len() >= self.max_ips {
+                return false;
+            }
+        }
+
+        let bucket = self.buckets.entry(ip).or_insert(IpTokenBucket {
+            tokens: self.burst,
+            last_refill: now,
+        });
+        let elapsed = now
+            .saturating_duration_since(bucket.last_refill)
+            .as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * self.refill_per_sec).min(self.burst);
+        bucket.last_refill = now;
+
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct QuicSession {
     target: TargetAddr,
     transport: Arc<dyn PacketTransport>,
@@ -516,6 +640,15 @@ async fn run_quic_proxy_udp(
 ) {
     let sessions: Arc<Mutex<HashMap<SocketAddr, QuicSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let mut replay_filter =
+        QuicInitReplayFilter::new(QUIC_INIT_REPLAY_TTL, QUIC_INIT_REPLAY_MAX_ENTRIES);
+    let mut rate_limiter = QuicInitRateLimiter::new(
+        QUIC_INIT_RATE_REFILL_PER_SEC,
+        QUIC_INIT_RATE_BURST,
+        QUIC_INIT_RATE_MAX_IPS,
+        QUIC_INIT_RATE_STALE_TTL,
+    );
+    let kdf_sem = Arc::new(Semaphore::new(QUIC_INIT_KDF_MAX_CONCURRENT));
     let mut buf = vec![0u8; 65535];
 
     while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
@@ -538,69 +671,92 @@ async fn run_quic_proxy_udp(
             continue;
         }
 
-        let Ok((host, port, user_key, quic_payload)) = decode_quic_proxy_init(&psk, pkt) else {
+        if !rate_limiter.allow(peer.ip(), now) {
+            continue;
+        }
+        if !replay_filter.check_and_insert(pkt, now) {
+            continue;
+        }
+        let Ok(permit) = Arc::clone(&kdf_sem).try_acquire_owned() else {
             continue;
         };
-        let Ok(auth_user) = resolve_snell_user(&users, &user_key) else {
-            continue;
-        };
-        let target = match host.parse::<IpAddr>() {
-            Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
-            Err(_) => TargetAddr::Domain(host, port),
-        };
 
-        let existing = {
-            let mut guard = sessions.lock().await;
-            if let Some(s) = guard.get_mut(&peer)
-                && s.target == target
-            {
-                s.last_used = now;
-                Some(Arc::clone(&s.transport))
-            } else {
-                None
-            }
-        };
+        let pkt_owned = pkt.to_vec();
+        let psk = Arc::clone(&psk);
+        let users = Arc::clone(&users);
+        let inbound_name = inbound_name.clone();
+        let router = Arc::clone(&router);
+        let sock = Arc::clone(&sock);
+        let sessions = Arc::clone(&sessions);
 
-        let transport = if let Some(t) = existing {
-            t
-        } else {
-            let meta = InboundMeta {
-                inbound_name: inbound_name.clone(),
-                inbound_type: "snell",
-                protocol: "snell",
-                auth_user,
-                src_addr: peer,
+        tokio::spawn(async move {
+            let decoded =
+                tokio::task::spawn_blocking(move || decode_quic_proxy_init(&psk, &pkt_owned)).await;
+            drop(permit);
+            let Ok(Ok((host, port, user_key, quic_payload))) = decoded else {
+                return;
             };
-            let Ok(t) = router.open_udp(&meta, &target).await else {
-                continue;
+            let Ok(auth_user) = resolve_snell_user(&users, &user_key) else {
+                return;
             };
-            let t_recv = Arc::clone(&t);
-            let sock_reply = Arc::clone(&sock);
-            let reply_task = tokio::spawn(async move {
-                let mut rbuf = vec![0u8; 65535];
-                while let Ok((rn, _)) = t_recv.recv_packet(&mut rbuf).await {
-                    if sock_reply.send_to(&rbuf[..rn], peer).await.is_err() {
-                        break;
-                    }
+            let target = match host.parse::<IpAddr>() {
+                Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
+                Err(_) => TargetAddr::Domain(host, port),
+            };
+
+            let existing = {
+                let mut guard = sessions.lock().await;
+                if let Some(s) = guard.get_mut(&peer)
+                    && s.target == target
+                {
+                    s.last_used = now;
+                    Some(Arc::clone(&s.transport))
+                } else {
+                    None
                 }
-            });
-            let mut guard = sessions.lock().await;
-            evict_quic_sessions(&mut guard, now);
-            if let Some(replaced) = guard.insert(
-                peer,
-                QuicSession {
-                    target,
-                    transport: Arc::clone(&t),
-                    reply_task,
-                    last_used: now,
-                },
-            ) {
-                replaced.reply_task.abort();
-            }
-            t
-        };
+            };
 
-        let _ = transport.send_packet(&quic_payload).await;
+            let transport = if let Some(t) = existing {
+                t
+            } else {
+                let meta = InboundMeta {
+                    inbound_name,
+                    inbound_type: "snell",
+                    protocol: "snell",
+                    auth_user,
+                    src_addr: peer,
+                };
+                let Ok(t) = router.open_udp(&meta, &target).await else {
+                    return;
+                };
+                let t_recv = Arc::clone(&t);
+                let sock_reply = Arc::clone(&sock);
+                let reply_task = tokio::spawn(async move {
+                    let mut rbuf = vec![0u8; 65535];
+                    while let Ok((rn, _)) = t_recv.recv_packet(&mut rbuf).await {
+                        if sock_reply.send_to(&rbuf[..rn], peer).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut guard = sessions.lock().await;
+                evict_quic_sessions(&mut guard, now);
+                if let Some(replaced) = guard.insert(
+                    peer,
+                    QuicSession {
+                        target,
+                        transport: Arc::clone(&t),
+                        reply_task,
+                        last_used: now,
+                    },
+                ) {
+                    replaced.reply_task.abort();
+                }
+                t
+            };
+
+            let _ = transport.send_packet(&quic_payload).await;
+        });
     }
 
     for (_, s) in sessions.lock().await.drain() {
@@ -949,5 +1105,58 @@ mod tests {
         for (_, s) in guard.drain() {
             s.reply_task.abort();
         }
+    }
+
+    #[test]
+    fn quic_init_replay_filter_rejects_duplicates_and_evicts_expired() {
+        let mut filter = QuicInitReplayFilter::new(Duration::from_secs(90), 2);
+        let t0 = Instant::now();
+        let pkt_a = b"init-packet-a";
+        let pkt_b = b"init-packet-b";
+        let pkt_c = b"init-packet-c";
+
+        assert!(filter.check_and_insert(pkt_a, t0));
+        assert!(!filter.check_and_insert(pkt_a, t0 + Duration::from_secs(10)));
+        assert!(filter.check_and_insert(pkt_b, t0 + Duration::from_secs(20)));
+        assert!(!filter.check_and_insert(pkt_b, t0 + Duration::from_secs(30)));
+
+        // Capacity bound (2) evicts oldest entry (pkt_a).
+        assert!(filter.check_and_insert(pkt_c, t0 + Duration::from_secs(40)));
+        assert!(!filter.check_and_insert(pkt_b, t0 + Duration::from_secs(41)));
+        assert!(!filter.check_and_insert(pkt_c, t0 + Duration::from_secs(41)));
+
+        // After TTL expires, previously seen entries are evicted and accepted again.
+        let after_ttl = t0 + Duration::from_secs(140);
+        assert!(filter.check_and_insert(pkt_b, after_ttl));
+        assert!(filter.check_and_insert(pkt_c, after_ttl));
+    }
+
+    #[test]
+    fn quic_init_rate_limiter_enforces_burst_refill_and_ipv4_mapped_normalization() {
+        let mut limiter = QuicInitRateLimiter::new(10.0, 3.0, 2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        let ip1: IpAddr = "198.51.100.1".parse().unwrap();
+        let ip1_mapped: IpAddr = "::ffff:198.51.100.1".parse().unwrap();
+        let ip2: IpAddr = "198.51.100.2".parse().unwrap();
+        let ip3: IpAddr = "198.51.100.3".parse().unwrap();
+
+        // Exhaust burst (3) across IPv4 and IPv4-mapped IPv6 forms of the same host.
+        assert!(limiter.allow(ip1, t0));
+        assert!(limiter.allow(ip1_mapped, t0));
+        assert!(limiter.allow(ip1, t0));
+        assert!(!limiter.allow(ip1, t0));
+
+        // Refill 1 token after 100ms at 10/s.
+        let t1 = t0 + Duration::from_millis(100);
+        assert!(limiter.allow(ip1, t1));
+        assert!(!limiter.allow(ip1, t1));
+
+        // Bound max_ips (2): reject new active IP while existing buckets are fresh.
+        assert!(limiter.allow(ip2, t1));
+        assert!(!limiter.allow(ip3, t1));
+
+        // Once existing entries become stale, prune allows new IP in.
+        let t_stale = t1 + Duration::from_secs(61);
+        assert!(limiter.allow(ip3, t_stale));
     }
 }

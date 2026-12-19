@@ -10,7 +10,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
+use honk_adapter::constant_time_eq;
 use honk_config::inbound::AnyTlsInboundConfig;
+use honk_transport::tasks::AbortOnDrop;
 use md5::Md5;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -44,14 +46,6 @@ const UOT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const UOT_REPLY_QUEUE_CAP: usize = 256;
 const UOT_V1_MAGIC_HOST: &str = "sp.udp-over-tcp.arpa";
 const UOT_V2_MAGIC_HOST: &str = "sp.v2.udp-over-tcp.arpa";
-
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 struct UotUdpSession {
     transport: Arc<dyn honk_adapter::PacketTransport>,
@@ -202,17 +196,6 @@ pub async fn spawn(
             });
         }
     }))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 async fn serve_session<S>(
@@ -531,21 +514,24 @@ where
         // where UoT v1 ATYP is IPv4=0x00, IPv6=0x01, Domain=0x02.
         let (mut r, mut w) = tokio::io::split(stream);
         let (reply_tx, mut reply_rx) = mpsc::channel::<(SocketAddr, Vec<u8>)>(UOT_REPLY_QUEUE_CAP);
-        let _writer_guard = AbortOnDrop(tokio::spawn(async move {
-            let mut frame = Vec::with_capacity(2048);
-            while let Some((from, data)) = reply_rx.recv().await {
-                let Ok(len) = u16::try_from(data.len()) else {
-                    continue;
-                };
-                frame.clear();
-                encode_uot_v1_socket_addr(from, &mut frame);
-                frame.extend_from_slice(&len.to_be_bytes());
-                frame.extend_from_slice(&data);
-                if w.write_all(&frame).await.is_err() || w.flush().await.is_err() {
-                    break;
+        let _writer_guard = AbortOnDrop(Some(
+            tokio::spawn(async move {
+                let mut frame = Vec::with_capacity(2048);
+                while let Some((from, data)) = reply_rx.recv().await {
+                    let Ok(len) = u16::try_from(data.len()) else {
+                        continue;
+                    };
+                    frame.clear();
+                    encode_uot_v1_socket_addr(from, &mut frame);
+                    frame.extend_from_slice(&len.to_be_bytes());
+                    frame.extend_from_slice(&data);
+                    if w.write_all(&frame).await.is_err() || w.flush().await.is_err() {
+                        break;
+                    }
                 }
-            }
-        }));
+            })
+            .abort_handle(),
+        ));
 
         let started_at = Instant::now();
         let mut sessions: HashMap<TargetAddr, UotUdpSession> = HashMap::new();

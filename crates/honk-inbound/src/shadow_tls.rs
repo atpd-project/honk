@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use honk_adapter::constant_time_eq;
 use honk_config::inbound::{ShadowTlsInboundConfig, WildcardSni};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
@@ -235,17 +236,6 @@ async fn connect_handshake_target(target: &HandshakeTarget) -> io::Result<TcpStr
             }))
         }
     }
-}
-
-fn constant_time_eq_4(a: &[u8], b: &[u8; 4]) -> bool {
-    if a.len() != 4 {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 #[derive(Clone)]
@@ -581,7 +571,7 @@ where
                             let mut candidate = base_cd.clone();
                             candidate.update(payload);
                             let expected_tag = candidate.digest();
-                            if constant_time_eq_4(received_tag, &expected_tag) {
+                            if constant_time_eq(received_tag, &expected_tag) {
                                 candidate.update(&expected_tag);
                                 return Ok(HandshakeOutcome {
                                     hmac_cd: candidate,
@@ -728,7 +718,7 @@ async fn handle_client(mut client: TcpStream, policy: &ShadowTlsPolicy) -> io::R
         policy.passwords.iter().find_map(|(uname, pw)| {
             let mut check = StlsHmac::new(pw.as_bytes());
             check.update(&zeroed);
-            if constant_time_eq_4(received, &check.digest()) {
+            if constant_time_eq(received, &check.digest()) {
                 debug!(user = %uname, "shadowtls user authenticated");
                 Some(pw.as_str())
             } else {
@@ -828,7 +818,7 @@ async fn handle_client(mut client: TcpStream, policy: &ShadowTlsPolicy) -> io::R
             let mut candidate = hmac_cd.clone();
             candidate.update(payload);
             let expected_tag = candidate.digest();
-            if !constant_time_eq_4(received_tag, &expected_tag) {
+            if !constant_time_eq(received_tag, &expected_tag) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "shadowtls client data HMAC verification failed",

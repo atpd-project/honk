@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use honk_adapter::PacketTransport;
+use honk_adapter::{PacketTransport, constant_time_eq, normalize_ip};
 use honk_config::inbound::MixedInboundConfig;
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,17 +57,6 @@ pub async fn spawn(
             });
         }
     }))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn authenticate_user_pass(users: &[(String, String)], user: &[u8], pass: &[u8]) -> Option<String> {
@@ -310,13 +299,6 @@ struct UdpAssocSession {
 impl Drop for UdpAssocSession {
     fn drop(&mut self) {
         self.reply_task.abort();
-    }
-}
-
-fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
     }
 }
 

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use honk_adapter::constant_time_eq;
 use honk_config::inbound::TrojanInboundConfig;
+use honk_transport::tasks::AbortOnDrop;
 use sha2::{Digest as _, Sha224};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -23,14 +25,6 @@ const CMD_UDP_ASSOCIATE: u8 = 0x03;
 const MAX_UDP_SESSIONS: usize = 256;
 const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const UDP_REPLY_QUEUE_CAP: usize = 256;
-
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 struct UdpSession {
     transport: Arc<dyn honk_adapter::PacketTransport>,
@@ -168,17 +162,6 @@ fn trojan_password_hash(password: &str) -> [u8; 56] {
     hex
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 async fn handle_client<S>(
     stream: S,
     peer: SocketAddr,
@@ -251,22 +234,26 @@ where
             let (mut reader, mut writer) = tokio::io::split(reader);
             let (reply_tx, mut reply_rx) =
                 mpsc::channel::<(SocketAddr, Vec<u8>)>(UDP_REPLY_QUEUE_CAP);
-            let _writer_guard = AbortOnDrop(tokio::spawn(async move {
-                let mut frame = Vec::with_capacity(2048);
-                while let Some((src, data)) = reply_rx.recv().await {
-                    let Ok(len) = u16::try_from(data.len()) else {
-                        continue;
-                    };
-                    frame.clear();
-                    encode_socket_addr(src, &mut frame);
-                    frame.extend_from_slice(&len.to_be_bytes());
-                    frame.extend_from_slice(b"\r\n");
-                    frame.extend_from_slice(&data);
-                    if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
-                        break;
+            let _writer_guard = AbortOnDrop(Some(
+                tokio::spawn(async move {
+                    let mut frame = Vec::with_capacity(2048);
+                    while let Some((src, data)) = reply_rx.recv().await {
+                        let Ok(len) = u16::try_from(data.len()) else {
+                            continue;
+                        };
+                        frame.clear();
+                        encode_socket_addr(src, &mut frame);
+                        frame.extend_from_slice(&len.to_be_bytes());
+                        frame.extend_from_slice(b"\r\n");
+                        frame.extend_from_slice(&data);
+                        if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err()
+                        {
+                            break;
+                        }
                     }
-                }
-            }));
+                })
+                .abort_handle(),
+            ));
 
             let started_at = Instant::now();
             let mut sessions: HashMap<TargetAddr, UdpSession> = HashMap::new();

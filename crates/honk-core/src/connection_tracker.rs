@@ -4,6 +4,7 @@
 //! (accept loop, relay workers, and HTTP API handlers).
 
 use dashmap::DashMap;
+use honk_adapter::normalize_ip;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Instant;
@@ -134,16 +135,6 @@ impl CloseRequest {
             Self::Immediate(outcome) => outcome,
             Self::Pending(signal) => signal.completed().await,
         }
-    }
-}
-
-pub(crate) fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(ip) => ip
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(ip)),
-        ip => ip,
     }
 }
 

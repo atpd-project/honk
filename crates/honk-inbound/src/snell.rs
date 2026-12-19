@@ -1,6 +1,6 @@
 //! Snell v4, v5 & v6 TCP + QUIC-proxy UDP server inbound.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use honk_adapter::PacketTransport;
+use honk_adapter::{PacketTransport, constant_time_eq, normalize_ip};
 use honk_config::inbound::{InboundUser, SnellInboundConfig};
 use honk_outbound::proxy::snell::protocol::{
     COMMAND_CONNECT, COMMAND_CONNECT_V2, COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION,
@@ -19,6 +19,7 @@ use honk_outbound::proxy::snell::v4::{MAX_PAYLOAD_LENGTH as V4_MAX_PAYLOAD, V4Co
 use honk_outbound::proxy::snell::v6::{
     MAX_RECORD_PAYLOAD as V6_MAX_PAYLOAD, SnellV6Mode, V6Codec, V6Conn,
 };
+use honk_transport::tasks::AbortOnDrop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, Semaphore, mpsc};
@@ -114,14 +115,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerSnellStream<S> {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 pub async fn spawn(
     cfg: SnellInboundConfig,
     listen: SocketAddr,
@@ -152,9 +145,12 @@ pub async fn spawn(
             let users = Arc::clone(&users);
             let router = Arc::clone(&router);
             let name = name.clone();
-            AbortOnDrop(tokio::spawn(async move {
-                run_quic_proxy_udp(sock, psk, users, name, router).await;
-            }))
+            AbortOnDrop(Some(
+                tokio::spawn(async move {
+                    run_quic_proxy_udp(sock, psk, users, name, router).await;
+                })
+                .abort_handle(),
+            ))
         });
 
         loop {
@@ -183,17 +179,6 @@ pub async fn spawn(
             });
         }
     }))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn resolve_snell_user(users: &[InboundUser], presented: &[u8]) -> io::Result<Option<String>> {
@@ -487,63 +472,18 @@ fn encode_udp_response_frame(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
 
 /// Bounded TTL replay filter for Snell QUIC-proxy init packets (keyed by BLAKE3 digest).
 struct QuicInitReplayFilter {
-    ttl: Duration,
-    max_entries: usize,
-    entries: HashMap<[u8; 32], Instant>,
-    order: VecDeque<([u8; 32], Instant)>,
+    inner: crate::TtlReplayFilter<[u8; 32]>,
 }
 
 impl QuicInitReplayFilter {
     fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
-            ttl,
-            max_entries: max_entries.max(1),
-            entries: HashMap::new(),
-            order: VecDeque::new(),
+            inner: crate::TtlReplayFilter::new(ttl, max_entries),
         }
     }
 
     fn check_and_insert(&mut self, pkt: &[u8], now: Instant) -> bool {
-        let key: [u8; 32] = blake3::hash(pkt).into();
-
-        while let Some(&(_, inserted_at)) = self.order.front() {
-            if now.saturating_duration_since(inserted_at) >= self.ttl {
-                if let Some((old_key, old_ts)) = self.order.pop_front()
-                    && self.entries.get(&old_key) == Some(&old_ts)
-                {
-                    self.entries.remove(&old_key);
-                }
-            } else {
-                break;
-            }
-        }
-
-        if let Some(&inserted_at) = self.entries.get(&key)
-            && now.saturating_duration_since(inserted_at) < self.ttl
-        {
-            return false;
-        }
-
-        while self.entries.len() >= self.max_entries {
-            let Some((old_key, old_ts)) = self.order.pop_front() else {
-                self.entries.clear();
-                break;
-            };
-            if self.entries.get(&old_key) == Some(&old_ts) {
-                self.entries.remove(&old_key);
-            }
-        }
-
-        self.entries.insert(key, now);
-        self.order.push_back((key, now));
-        true
-    }
-}
-
-fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
+        self.inner.check_and_insert(blake3::hash(pkt).into(), now)
     }
 }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use honk_adapter::{Service, StartStage};
+use honk_adapter::{Service, StartStage, constant_time_eq};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
@@ -64,17 +64,6 @@ impl SsmApiService {
     pub fn bound_addr(&self) -> Option<SocketAddr> {
         *self.bound_addr.lock()
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 async fn read_http_request(

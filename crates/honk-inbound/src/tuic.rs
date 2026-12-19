@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use honk_adapter::PacketTransport;
+use honk_adapter::{PacketTransport, constant_time_eq};
 use honk_config::inbound::TuicInboundConfig;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -52,17 +52,6 @@ fn parse_uuid_bytes(raw: &str) -> anyhow::Result<[u8; 16]> {
             .map_err(|_| anyhow::anyhow!("invalid TUIC UUID '{raw}'"))?;
     }
     Ok(out)
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn decode_tuic_addr_slice(cursor: &mut &[u8]) -> io::Result<Option<TargetAddr>> {

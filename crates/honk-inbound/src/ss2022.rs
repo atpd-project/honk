@@ -3,7 +3,7 @@
 //! Supports both single-user (`password: '<base64-psk>'`) and sing-box-compatible
 //! multi-user EIH (`password: '<server-iPSK>'` + `user: '<name>:<user-uPSK>'`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -77,27 +77,15 @@ impl SaltKey {
     }
 }
 
-struct SaltReplayState {
-    entries: HashMap<SaltKey, Instant>,
-    order: VecDeque<(SaltKey, Instant)>,
-}
-
 /// Bounded TTL replay filter for SS-2022 TCP client request salts.
 struct SaltReplayFilter {
-    ttl: Duration,
-    max_entries: usize,
-    state: Mutex<SaltReplayState>,
+    inner: Mutex<crate::TtlReplayFilter<SaltKey>>,
 }
 
 impl SaltReplayFilter {
     fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
-            ttl,
-            max_entries: max_entries.max(1),
-            state: Mutex::new(SaltReplayState {
-                entries: HashMap::new(),
-                order: VecDeque::new(),
-            }),
+            inner: Mutex::new(crate::TtlReplayFilter::new(ttl, max_entries)),
         }
     }
 
@@ -106,42 +94,9 @@ impl SaltReplayFilter {
     }
 
     fn check_and_insert_at(&self, salt: &[u8], now: Instant) -> bool {
-        let key = SaltKey::from_slice(salt);
-        let mut state = self.state.lock();
-
-        // Prune expired entries from the front of the insertion queue.
-        while let Some(&(_, inserted_at)) = state.order.front() {
-            if now.saturating_duration_since(inserted_at) >= self.ttl {
-                if let Some((old_key, old_ts)) = state.order.pop_front()
-                    && state.entries.get(&old_key) == Some(&old_ts)
-                {
-                    state.entries.remove(&old_key);
-                }
-            } else {
-                break;
-            }
-        }
-
-        if let Some(&inserted_at) = state.entries.get(&key)
-            && now.saturating_duration_since(inserted_at) < self.ttl
-        {
-            return false;
-        }
-
-        // Enforce hard capacity bound by evicting oldest entries first.
-        while state.entries.len() >= self.max_entries {
-            let Some((old_key, old_ts)) = state.order.pop_front() else {
-                state.entries.clear();
-                break;
-            };
-            if state.entries.get(&old_key) == Some(&old_ts) {
-                state.entries.remove(&old_key);
-            }
-        }
-
-        state.entries.insert(key, now);
-        state.order.push_back((key, now));
-        true
+        self.inner
+            .lock()
+            .check_and_insert(SaltKey::from_slice(salt), now)
     }
 }
 

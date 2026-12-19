@@ -49,8 +49,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_adapter::AsyncReadWrite;
+use honk_adapter::normalize_ip;
 pub use honk_adapter::{InboundMeta, InboundRouter, TargetAddr};
 use honk_config::inbound::InboundConfig;
+use honk_transport::tasks::AbortOnDrop;
 use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -157,13 +159,6 @@ impl InboundConnLimiter {
             per_ip: Arc::clone(&self.per_ip),
             ip,
         })
-    }
-}
-
-fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
     }
 }
 
@@ -640,7 +635,7 @@ async fn relay_on_runtime(
         tokio::task::coop::unconstrained(adaptive_copy_bidirectional(&mut a, &mut b, &reply_prefix))
             .await
     });
-    let _abort = AbortOnDrop(task.abort_handle());
+    let _abort = AbortOnDrop(Some(task.abort_handle()));
     match task.await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => warn!(inbound = label, error = %err, "inbound TCP relay ended with error"),
@@ -649,11 +644,57 @@ async fn relay_on_runtime(
     }
 }
 
-struct AbortOnDrop(tokio::task::AbortHandle);
+#[cfg(feature = "server-inbounds")]
+pub(crate) struct TtlReplayFilter<K> {
+    ttl: Duration,
+    max_entries: usize,
+    entries: HashMap<K, std::time::Instant>,
+    order: std::collections::VecDeque<(K, std::time::Instant)>,
+}
 
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
+#[cfg(feature = "server-inbounds")]
+impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
+    pub(crate) fn new(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            entries: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn check_and_insert(&mut self, key: K, now: std::time::Instant) -> bool {
+        while let Some(&(_, inserted_at)) = self.order.front() {
+            if now.saturating_duration_since(inserted_at) >= self.ttl {
+                if let Some((old_key, old_ts)) = self.order.pop_front()
+                    && self.entries.get(&old_key) == Some(&old_ts)
+                {
+                    self.entries.remove(&old_key);
+                }
+            } else {
+                break;
+            }
+        }
+
+        if let Some(&inserted_at) = self.entries.get(&key)
+            && now.saturating_duration_since(inserted_at) < self.ttl
+        {
+            return false;
+        }
+
+        while self.entries.len() >= self.max_entries {
+            let Some((old_key, old_ts)) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            if self.entries.get(&old_key) == Some(&old_ts) {
+                self.entries.remove(&old_key);
+            }
+        }
+
+        self.entries.insert(key, now);
+        self.order.push_back((key, now));
+        true
     }
 }
 

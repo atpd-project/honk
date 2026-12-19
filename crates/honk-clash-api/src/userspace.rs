@@ -16,7 +16,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
-use honk_adapter::{Lifecycle, StartStage};
+use honk_adapter::{Lifecycle, StartStage, constant_time_eq};
 use honk_config::Config;
 use honk_group::group::{SelectionNetwork, SelectorNetworks};
 use serde::Deserialize;
@@ -100,17 +100,6 @@ impl Lifecycle for UserspaceClashApiComponent {
         }
         Ok(())
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 async fn auth_middleware(State(state): State<Arc<ApiState>>, req: Request, next: Next) -> Response {

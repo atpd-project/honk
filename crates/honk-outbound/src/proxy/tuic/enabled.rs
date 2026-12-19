@@ -321,17 +321,21 @@ impl TuicHandler {
                 .max(1),
         );
         let options = crate::quic::QuicClientOptions {
-            congestion: Some(crate::quic::congestion_factory(tuic.congestion.as_deref())),
+            congestion: Some(crate::quic::congestion_factory_with_initial_window(
+                tuic.congestion.as_deref(),
+                Some(256 * 1024),
+            )),
             // Keep both protocol and QUIC PING liveness in fallback mode.
             keep_alive: Some(heartbeat_interval),
+            initial_rtt: Some(Duration::from_millis(20)),
             stream_receive_window: Some(tuic.init_stream_recv_window.unwrap_or(8 << 20)),
-            conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(8 << 20)),
+            conn_receive_window: Some(tuic.init_conn_recv_window.unwrap_or(20 << 20)),
             disable_mtu_discovery: tuic.quic.disable_mtu_discovery,
             max_udp_payload_size: tuic.quic.mtu,
             ..Default::default()
         };
         let config = crate::quic::client_config(node, &alpn, options).await?;
-        let mtu = tuic.quic.mtu.unwrap_or(1252);
+        let mtu = tuic.quic.mtu.unwrap_or(1452);
         let dialer =
             honk_transport::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)

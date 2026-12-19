@@ -574,6 +574,19 @@ def build_honk_client_protocols(server_host: str, base_port: int) -> list[tuple[
             29009,
             f"snell://{SNELL_PSK}@{server_host}:{base_port + 9}?version=6&mode=default#win-snell-v6",
         ),
+        ("vmess", 29010, f"vmess://{UUID_STR}@{server_host}:{base_port + 10}#win-vmess"),
+        (
+            "anytls",
+            29011,
+            f"anytls://{TROJAN_PASS}@{server_host}:{base_port + 11}?sni=localhost&insecure=1#win-anytls",
+        ),
+        (
+            "tuic",
+            29012,
+            f"tuic://{UUID_STR}:{TROJAN_PASS}@{server_host}:{base_port + 12}?sni=localhost&allow_insecure=1#win-tuic",
+        ),
+        ("http", 29013, f"http://{server_host}:{base_port + 1}#win-http"),
+        ("socks", 29014, f"socks5://{server_host}:{base_port + 1}#win-socks"),
     ]
 
 
@@ -674,6 +687,70 @@ def build_singbox_outbounds(server_host: str, base_port: int) -> list[tuple[str,
                 "version": 6,
                 "psk": SNELL_PSK,
                 "mode": "default",
+            },
+        ),
+        (
+            "vmess",
+            39010,
+            {
+                "type": "vmess",
+                "tag": "proxy",
+                "server": server_host,
+                "server_port": base_port + 10,
+                "uuid": UUID_STR,
+                "security": "aes-128-gcm",
+                "alter_id": 0,
+            },
+        ),
+        (
+            "anytls",
+            39011,
+            {
+                "type": "anytls",
+                "tag": "proxy",
+                "server": server_host,
+                "server_port": base_port + 11,
+                "password": TROJAN_PASS,
+                "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+            },
+        ),
+        (
+            "tuic",
+            39012,
+            {
+                "type": "tuic",
+                "tag": "proxy",
+                "server": server_host,
+                "server_port": base_port + 12,
+                "uuid": UUID_STR,
+                "password": TROJAN_PASS,
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "insecure": True,
+                    "alpn": ["h3"],
+                },
+            },
+        ),
+        (
+            "http",
+            39013,
+            {
+                "type": "http",
+                "tag": "proxy",
+                "server": server_host,
+                "server_port": base_port + 1,
+            },
+        ),
+        (
+            "socks",
+            39014,
+            {
+                "type": "socks",
+                "tag": "proxy",
+                "server": server_host,
+                "server_port": base_port + 1,
             },
         ),
     ]
@@ -816,6 +893,16 @@ def win_node_for_protocol(name: str, host: str = "127.0.0.1", base: int = 28000)
         return {"tag": "target_node", "type": "hysteria2", "server": host, "server_port": base + 8, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "snell-v6":
         return {"tag": "target_node", "type": "snell", "server": host, "server_port": base + 9, "psk": SNELL_PSK, "version": 6, "mode": "default"}
+    if name == "vmess":
+        return {"tag": "target_node", "type": "vmess", "server": host, "server_port": base + 10, "uuid": UUID_STR, "security": "aes-128-gcm"}
+    if name == "anytls":
+        return {"tag": "target_node", "type": "anytls", "server": host, "server_port": base + 11, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "tuic":
+        return {"tag": "target_node", "type": "tuic", "server": host, "server_port": base + 12, "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
+    if name == "http":
+        return {"tag": "target_node", "type": "http", "server": host, "server_port": base + 1}
+    if name == "socks":
+        return {"tag": "target_node", "type": "socks", "server": host, "server_port": base + 1}
     raise ValueError(name)
 
 
@@ -876,7 +963,7 @@ def run_shared_client_suite(
         base_port = 28000
         srv_env = {**os.environ, "RUST_LOG": "warn"}
         procs.append(subprocess.Popen([honk_bin, "--config", honk_server_cfg], env=srv_env))
-        for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
+        for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
     else:
@@ -888,6 +975,12 @@ def run_shared_client_suite(
                 {
                     "log": {"level": "error"},
                     "inbounds": [
+                        {
+                            "type": "mixed",
+                            "tag": "mixed",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38001,
+                        },
                         {
                             "type": "shadowsocks",
                             "tag": "ss-aes",
@@ -967,13 +1060,48 @@ def run_shared_client_suite(
                             "psk": SNELL_PSK,
                             "mode": "default",
                         },
+                        {
+                            "type": "vmess",
+                            "tag": "vmess",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38010,
+                            "users": [{"uuid": UUID_STR, "alterId": 0}],
+                        },
+                        {
+                            "type": "anytls",
+                            "tag": "anytls",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38011,
+                            "users": [{"name": "alice", "password": TROJAN_PASS}],
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "certificate_path": cert_path,
+                                "key_path": key_path,
+                            },
+                        },
+                        {
+                            "type": "tuic",
+                            "tag": "tuic",
+                            "listen": "127.0.0.1",
+                            "listen_port": 38012,
+                            "users": [{"uuid": UUID_STR, "password": TROJAN_PASS}],
+                            "congestion_control": "bbr",
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "certificate_path": cert_path,
+                                "key_path": key_path,
+                                "alpn": ["h3"],
+                            },
+                        },
                     ],
                     "outbounds": [{"type": "direct", "tag": "direct"}],
                 },
                 f,
             )
         procs.append(subprocess.Popen([singbox_bin, "run", "--disable-color", "-c", sb_srv_cfg]))
-        for p in [38002, 38003, 38004, 38005, 38006, 38007, 38009]:
+        for p in [38001, 38002, 38003, 38004, 38005, 38006, 38007, 38009, 38010, 38011]:
             wait_port(p, timeout=15.0)
         time.sleep(0.3)
 
@@ -1286,12 +1414,18 @@ def parse_protocols(raw: str) -> set[str] | None:
         "trojan-tls",
         "hysteria2",
         "snell-v6",
+        "vmess",
+        "anytls",
+        "tuic",
+        "http",
+        "socks",
     }
     aliases = {
         "hy2": "hysteria2",
         "vless-vision": "vless-tls-vision",
         "ss-aead": "ss-aes256",
         "snell": "snell-v6",
+        "tuic-v5": "tuic",
     }
     # The same dispatch input reaches the Linux job; its Linux-only protocols are skipped here.
     linux_only = {"ss-2022-multi", "vless-reality-vision"}
@@ -1373,6 +1507,9 @@ def main() -> int:
                         {"tag": "in_trojan", "type": "trojan", "listen": "127.0.0.1:28007", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_hy2", "type": "hysteria2", "listen": "127.0.0.1:28008", "password": HY2_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                         {"tag": "in_snell_v6", "type": "snell", "listen": "127.0.0.1:28009", "password": SNELL_PSK, "version": 6, "snell_mode": "default"},
+                        {"tag": "in_vmess", "type": "vmess", "listen": "127.0.0.1:28010", "uuid": UUID_STR},
+                        {"tag": "in_anytls", "type": "anytls", "listen": "127.0.0.1:28011", "password": TROJAN_PASS, "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
+                        {"tag": "in_tuic", "type": "tuic", "listen": "127.0.0.1:28012", "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "certificate_path": cert_path, "key_path": key_path}},
                     ],
                     "route": {"final": "direct"},
                 },
@@ -1408,6 +1545,19 @@ def main() -> int:
                 29009,
                 f"snell://{SNELL_PSK}@127.0.0.1:28009?version=6&mode=default#win-snell-v6",
             ),
+            ("vmess", 29010, f"vmess://{UUID_STR}@127.0.0.1:28010#win-vmess"),
+            (
+                "anytls",
+                29011,
+                f"anytls://{TROJAN_PASS}@127.0.0.1:28011?sni=localhost&insecure=1#win-anytls",
+            ),
+            (
+                "tuic",
+                29012,
+                f"tuic://{UUID_STR}:{TROJAN_PASS}@127.0.0.1:28012?sni=localhost&allow_insecure=1#win-tuic",
+            ),
+            ("http", 29013, "http://127.0.0.1:28001#win-http"),
+            ("socks", 29014, "socks5://127.0.0.1:28001#win-socks"),
         ]
         if selected_protocols is not None:
             protocols = [item for item in protocols if item[0] in selected_protocols]
@@ -1419,7 +1569,7 @@ def main() -> int:
             try:
                 srv_env = {**os.environ, "RUST_LOG": "warn"}
                 srv_procs.append(subprocess.Popen([args.honk_bin, "--config", server_cfg], env=srv_env))
-                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009]:
+                for p in [28001, 28002, 28003, 28004, 28005, 28006, 28007, 28009, 28010, 28011]:
                     wait_port(p, timeout=15.0)
                 time.sleep(0.3)
 

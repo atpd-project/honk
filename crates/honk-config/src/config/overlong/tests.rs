@@ -159,7 +159,7 @@ fn random_config(rng: &mut Rng) -> String {
             subgroups.push(format!("g{}", rng.below(groups_count)));
         }
         if group_outbounds.is_empty() && subgroups.is_empty() {
-            group_outbounds.push("nothing".to_string());
+            group_outbounds.push("direct".to_string());
         }
         let mut entry = serde_json::json!({
             "tag": format!("g{group}"),
@@ -246,7 +246,7 @@ fn two_level(exits: [&str; 9], leaf_group: usize) -> Config {
             group_outbounds.push("m".to_string());
         }
         if subgroups.is_empty() && group_outbounds.is_empty() {
-            group_outbounds.push("nothing".to_string());
+            group_outbounds.push("direct".to_string());
         }
         let mut obj = serde_json::json!({
             "tag": format!("g{level}"),

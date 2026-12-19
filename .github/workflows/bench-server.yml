@@ -58,7 +58,7 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: bench-server-${{ github.ref }}
+  group: bench-server-${{ github.ref }}-${{ inputs.platform || 'both' }}
   cancel-in-progress: true
 
 jobs:

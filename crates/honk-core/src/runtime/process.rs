@@ -132,7 +132,7 @@ pub(crate) fn total_memory_bytes() -> Option<u64> {
 }
 
 /// The interface `auto` resolves to; None when unresolved or unreadable.
-#[cfg(feature = "ebpf")]
+#[cfg(all(target_os = "android", feature = "ebpf"))]
 pub(crate) fn detect_default_interface() -> Option<String> {
     let links = ebpf::interface::dump_links().ok()?;
     ebpf::interface::default_route_interface(&links)

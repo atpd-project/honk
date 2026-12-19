@@ -229,7 +229,9 @@ impl Config {
                 "unknown configuration field; `honk-box check` lists the exact key",
             ));
         }
-        let config = Self::from_json_str_with_detailed_diagnostics(&stripped, diagnostics)?;
+        drop(value);
+        let mut config = super::parse_json_str_detailed(&stripped, diagnostics, source.clone())?;
+        config.derive_physical_node_ids(&source)?;
         config.validate_detailed()?;
         Ok(config)
     }

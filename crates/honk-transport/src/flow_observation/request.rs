@@ -223,6 +223,7 @@ struct Span {
 #[derive(Debug, Default)]
 struct PipeState {
     accepted: AtomicU64,
+    has_pending: AtomicBool,
     spans: Mutex<VecDeque<Span>>,
 }
 
@@ -236,7 +237,7 @@ impl RelayedPipe {
 
     #[inline]
     pub fn has_pending(&self) -> bool {
-        !self.0.spans.lock().is_empty()
+        self.0.has_pending.load(Ordering::Acquire)
     }
 
     pub fn poll_write(
@@ -269,12 +270,16 @@ impl RelayedPipe {
                     end,
                     delivery: request.pending(),
                 });
+                self.0.has_pending.store(true, Ordering::Release);
             }
         }
         result
     }
 
     pub fn take(&self, relayed: u64) -> Option<RelayedRequest> {
+        if !self.has_pending() {
+            return None;
+        }
         let mut spans = self.0.spans.lock();
         let mut first: Option<RequestDelivery> = None;
         let mut more = Vec::new();
@@ -296,6 +301,9 @@ impl RelayedPipe {
                 }
                 Some(_) => more.push(delivery),
             }
+        }
+        if spans.is_empty() {
+            self.0.has_pending.store(false, Ordering::Release);
         }
         let first = first?;
         let delivery = if more.is_empty() {

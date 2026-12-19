@@ -165,7 +165,7 @@ pub(crate) fn prepare_runtime_data_dir(
 
 /// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
 #[cfg(feature = "clash-api")]
-fn startup_clash_mode(
+pub(super) fn startup_clash_mode(
     mode_db: Option<&honk_provider::state::cache::CacheDb>,
     modes: &[String],
     default_mode: &str,

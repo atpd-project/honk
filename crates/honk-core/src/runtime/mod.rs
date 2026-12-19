@@ -11,7 +11,12 @@ pub use gateway::*;
 #[cfg(test)]
 pub(crate) use gateway::{
     RotatingLogFile, open_state_db, prepare_nfqueue_startup, prepare_runtime_data_dir,
-    prepare_runtime_data_dir_with_fallback,
+    prepare_runtime_data_dir_with_fallback, startup_clash_mode,
+};
+#[cfg(test)]
+pub(crate) use process::{
+    TEST_INSTANCE_LOCK, acquire_instance_lock, acquire_instance_lock_file, publish_instance_pid,
+    running_instance_pid,
 };
 
 #[cfg(test)]

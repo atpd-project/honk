@@ -3,12 +3,12 @@ use crate::gateway::NativeServer;
 use honk_config::{Config, node::Node};
 use honk_core::{
     control::{ControlCommand, ControlPlane},
-    dns::DnsResolver,
     download_route::Via,
     ebpf::mock::MockEbpfBackend,
     routing::Router,
     subscription::{SubscriptionStore, SubscriptionSupervisor},
 };
+use honk_dns::DnsResolver;
 use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},

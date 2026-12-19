@@ -44,8 +44,8 @@ async fn capture_runtime_admission(future: impl Future) -> String {
 }
 
 fn restart_required_changes(current: &Config, candidate: &Config) -> Vec<&'static str> {
-    let current_log_file = crate::resolved_log_file_path(current, None);
-    let candidate_log_file = crate::resolved_log_file_path(candidate, None);
+    let current_log_file = crate::logging::resolved_log_file_path(current, None);
+    let candidate_log_file = crate::logging::resolved_log_file_path(candidate, None);
     super::reload::restart_required_changes(
         current,
         candidate,
@@ -351,7 +351,7 @@ fn restart_fields_resolve_the_candidate_log_file_through_the_cli_override() {
     replacement.log.output = "new.log".into();
     let plain = super::LogFiles {
         cli_override: None,
-        effective: crate::resolved_log_file_path(&current, None),
+        effective: crate::logging::resolved_log_file_path(&current, None),
     };
     assert_eq!(
         super::restart_required_fields(&current, &replacement, &plain, &Default::default()),
@@ -362,7 +362,7 @@ fn restart_fields_resolve_the_candidate_log_file_through_the_cli_override() {
     );
     let cli_override = std::path::PathBuf::from("cli.log");
     let overridden = super::LogFiles {
-        effective: crate::resolved_log_file_path(&current, Some(&cli_override)),
+        effective: crate::logging::resolved_log_file_path(&current, Some(&cli_override)),
         cli_override: Some(cli_override),
     };
     assert!(
@@ -378,8 +378,9 @@ fn cli_log_override_shadows_configured_log_file_change() {
     let mut replacement = current.clone();
     replacement.log.output = "new.log".into();
     let cli_override = std::path::Path::new("cli.log");
-    let current_log_file = crate::resolved_log_file_path(&current, Some(cli_override));
-    let candidate_log_file = crate::resolved_log_file_path(&replacement, Some(cli_override));
+    let current_log_file = crate::logging::resolved_log_file_path(&current, Some(cli_override));
+    let candidate_log_file =
+        crate::logging::resolved_log_file_path(&replacement, Some(cli_override));
 
     assert!(
         super::reload::restart_required_changes(

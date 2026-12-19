@@ -435,7 +435,7 @@ mod tests {
             plane.init_cache_db(Some(Arc::clone(&state)), None).await;
             assert!(plane.cache_db().is_some());
             assert_eq!(
-                crate::startup_clash_mode(
+                crate::runtime::startup_clash_mode(
                     plane.mode_db().as_deref(),
                     &crate::routing::builtin_clash_modes(),
                     "Direct"
@@ -460,13 +460,13 @@ mod tests {
         plane.init_cache_db(Some(Arc::clone(&state)), None).await;
         let db = plane.mode_db();
         let declared = ["Rule", "Global", "Direct", "Google VPN"].map(str::to_owned);
-        let restored = crate::startup_clash_mode(db.as_deref(), &declared, "Direct");
+        let restored = crate::runtime::startup_clash_mode(db.as_deref(), &declared, "Direct");
         // ModeState resolves the cached spelling to the declared one.
         let state = crate::mode::ModeState::with_modes(declared.into(), &restored, "");
         assert_eq!((state.mode.as_str(), state.mode_id), ("Google VPN", 3));
         // A removed custom mode falls back to default_mode.
         assert_eq!(
-            crate::startup_clash_mode(
+            crate::runtime::startup_clash_mode(
                 db.as_deref(),
                 &crate::routing::builtin_clash_modes(),
                 "Direct"

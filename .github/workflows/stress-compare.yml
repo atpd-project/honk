@@ -58,7 +58,7 @@ on:
         type: boolean
         default: true
       protocols:
-        description: Comma-separated protocol filter (direct,vless-tls,vless-vision,ss-aead,ss-2022,snell-v6,hy2); empty runs all
+        description: Comma-separated protocol filter (direct,vless-tls,vless-vision,ss-aead,ss-2022,snell-v6,hy2,trojan,vmess,anytls,tuic); empty runs all
         required: false
         type: string
         default: ""

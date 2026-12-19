@@ -48,6 +48,10 @@ SNELL_PORT = 14433
 VLESS_VISION_PORT = 14434
 HY2_PORT = 14435
 SS2022_PORT = 14436
+TROJAN_PORT = 14437
+VMESS_PORT = 14438
+ANYTLS_PORT = 14439
+TUIC_PORT = 14440
 SB_UPSTREAM_OFFSET = 1000
 SHOES_UPSTREAM_OFFSET = 2000
 VLESS_UUID = "00000000-0000-4000-8000-000000000001"
@@ -57,6 +61,11 @@ SS2022_METHOD = "2022-blake3-aes-128-gcm"
 SS2022_PSK = base64.b64encode(b"0123456789abcdef").decode()
 SNELL_PSK = "honk-snell-v6-bench-psk"
 HY2_PASSWORD = "honk-bench-hy2-password"
+TROJAN_PASSWORD = "honk-bench-trojan-password"
+
+SHOES_SUPPORTED = {"vless-tls", "vless-vision", "ss-aead", "snell-v6", "hy2"}
+MEOW_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "snell-v6", "hy2"}
+CONCORD_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan"}
 
 NUM_EXACT_RULES = 550
 NUM_SUFFIX_RULES = 550
@@ -528,6 +537,47 @@ http {{
                         "key_path": str(key),
                     },
                 },
+                {
+                    "tag": "in_trojan",
+                    "type": "trojan",
+                    "listen": f"{UPSTREAM_IP}:{TROJAN_PORT}",
+                    "password": TROJAN_PASSWORD,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_vmess",
+                    "type": "vmess",
+                    "listen": f"{UPSTREAM_IP}:{VMESS_PORT}",
+                    "uuid": VLESS_UUID,
+                },
+                {
+                    "tag": "in_anytls",
+                    "type": "anytls",
+                    "listen": f"{UPSTREAM_IP}:{ANYTLS_PORT}",
+                    "password": TROJAN_PASSWORD,
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
+                {
+                    "tag": "in_tuic",
+                    "type": "tuic",
+                    "listen": f"{UPSTREAM_IP}:{TUIC_PORT}",
+                    "uuid": VLESS_UUID,
+                    "password": TROJAN_PASSWORD,
+                    "congestion_control": "bbr",
+                    "tls": {
+                        "enabled": True,
+                        "certificate_path": str(cert),
+                        "key_path": str(key),
+                    },
+                },
             ],
             "route": {"final": "direct"},
         }, indent=2))
@@ -544,6 +594,9 @@ http {{
             (UPSTREAM_IP, SS2022_PORT),
             (UPSTREAM_IP, SNELL_PORT),
             (UPSTREAM_IP, VLESS_VISION_PORT),
+            (UPSTREAM_IP, TROJAN_PORT),
+            (UPSTREAM_IP, VMESS_PORT),
+            (UPSTREAM_IP, ANYTLS_PORT),
         ])
 
     if shoes_bin and (not honk_server_bin or compare_shoes):
@@ -693,6 +746,54 @@ http {{
                     "key_path": str(key),
                 },
             },
+            {
+                "type": "trojan",
+                "tag": "trojan-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": TROJAN_PORT + sb_off,
+                "users": [{"password": TROJAN_PASSWORD}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+            {
+                "type": "vmess",
+                "tag": "vmess-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": VMESS_PORT + sb_off,
+                "users": [{"uuid": VLESS_UUID, "alterId": 0}],
+            },
+            {
+                "type": "anytls",
+                "tag": "anytls-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": ANYTLS_PORT + sb_off,
+                "users": [{"name": "alice", "password": TROJAN_PASSWORD}],
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                },
+            },
+            {
+                "type": "tuic",
+                "tag": "tuic-in",
+                "listen": UPSTREAM_IP,
+                "listen_port": TUIC_PORT + sb_off,
+                "users": [{"uuid": VLESS_UUID, "password": TROJAN_PASSWORD}],
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "server_name": "bench.internal",
+                    "certificate_path": str(cert),
+                    "key_path": str(key),
+                    "alpn": ["h3"],
+                },
+            },
         ]
         if not honk_server_bin:
             sb_inbounds.append({
@@ -723,6 +824,9 @@ http {{
             (UPSTREAM_IP, SS_PORT + sb_off),
             (UPSTREAM_IP, SS2022_PORT + sb_off),
             (UPSTREAM_IP, VLESS_VISION_PORT + sb_off),
+            (UPSTREAM_IP, TROJAN_PORT + sb_off),
+            (UPSTREAM_IP, VMESS_PORT + sb_off),
+            (UPSTREAM_IP, ANYTLS_PORT + sb_off),
         ])
         if not honk_server_bin:
             ready_ports.append((UPSTREAM_IP, SNELL_PORT))
@@ -790,6 +894,48 @@ def write_honk_config(
             "server_port": HY2_PORT + port_offset,
             "password": HY2_PASSWORD,
             "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "trojan":
+        outbounds.append({
+            "type": "trojan",
+            "tag": "trojan_node",
+            "server": UPSTREAM_IP,
+            "server_port": TROJAN_PORT + port_offset,
+            "password": TROJAN_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "vmess":
+        outbounds.append({
+            "type": "vmess",
+            "tag": "vmess_node",
+            "server": UPSTREAM_IP,
+            "server_port": VMESS_PORT + port_offset,
+            "uuid": VLESS_UUID,
+            "security": "aes-128-gcm",
+        })
+        target_group = "proxy"
+    elif outbound_mode == "anytls":
+        outbounds.append({
+            "type": "anytls",
+            "tag": "anytls_node",
+            "server": UPSTREAM_IP,
+            "server_port": ANYTLS_PORT + port_offset,
+            "password": TROJAN_PASSWORD,
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+        })
+        target_group = "proxy"
+    elif outbound_mode == "tuic":
+        outbounds.append({
+            "type": "tuic",
+            "tag": "tuic_node",
+            "server": UPSTREAM_IP,
+            "server_port": TUIC_PORT + port_offset,
+            "uuid": VLESS_UUID,
+            "password": TROJAN_PASSWORD,
+            "congestion_control": "bbr",
+            "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True, "alpn": ["h3"]},
         })
         target_group = "proxy"
     elif outbound_mode == "ss-aead":
@@ -968,6 +1114,57 @@ def write_singbox_config(
                 "psk": SNELL_PSK,
                 "reuse": False,
                 "mode": "default",
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "trojan":
+        outbounds = [
+            {
+                "type": "trojan",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": TROJAN_PORT + port_offset,
+                "password": TROJAN_PASSWORD,
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "vmess":
+        outbounds = [
+            {
+                "type": "vmess",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": VMESS_PORT + port_offset,
+                "uuid": VLESS_UUID,
+                "security": "aes-128-gcm",
+                "alter_id": 0,
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "anytls":
+        outbounds = [
+            {
+                "type": "anytls",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": ANYTLS_PORT + port_offset,
+                "password": TROJAN_PASSWORD,
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True},
+            },
+            {"type": "direct", "tag": "direct"},
+        ]
+    elif outbound_mode == "tuic":
+        outbounds = [
+            {
+                "type": "tuic",
+                "tag": "target",
+                "server": UPSTREAM_IP,
+                "server_port": TUIC_PORT + port_offset,
+                "uuid": VLESS_UUID,
+                "password": TROJAN_PASSWORD,
+                "congestion_control": "bbr",
+                "tls": {"enabled": True, "server_name": "bench.internal", "insecure": True, "alpn": ["h3"]},
             },
             {"type": "direct", "tag": "direct"},
         ]
@@ -1247,6 +1444,17 @@ def write_concord_config(
             "server": UPSTREAM_IP,
             "port": HY2_PORT,
             "password": HY2_PASSWORD,
+            "sni": "bench.internal",
+            "skip-cert-verify": True,
+        }]
+        target_name = "target"
+    elif outbound_mode == "trojan":
+        proxies = [{
+            "name": "target",
+            "type": "trojan",
+            "server": UPSTREAM_IP,
+            "port": TROJAN_PORT,
+            "password": TROJAN_PASSWORD,
             "sni": "bench.internal",
             "skip-cert-verify": True,
         }]
@@ -2091,6 +2299,10 @@ def generate_markdown_summary(report: dict[str, Any]) -> str:
         ("SS-2022", "honk_ss_2022", "singbox_ebpf_ss_2022", "singbox_tun_go_ss_2022", "meow_tproxy_ss_2022", "meow_tun_system_ss_2022", "concord_tproxy_ss_2022", "concord_tun_system_ss_2022"),
         ("Snell v6", "honk_snell_v6", "singbox_ebpf_snell_v6", "singbox_tun_go_snell_v6", "meow_tproxy_snell_v6", "meow_tun_system_snell_v6", "concord_tproxy_snell_v6", "concord_tun_system_snell_v6"),
         ("Hysteria2", "honk_hy2", "singbox_ebpf_hy2", "singbox_tun_go_hy2", "meow_tproxy_hy2", "meow_tun_system_hy2", "concord_tproxy_hy2", "concord_tun_system_hy2"),
+        ("Trojan+TLS", "honk_trojan", "singbox_ebpf_trojan", "singbox_tun_go_trojan", "meow_tproxy_trojan", "meow_tun_system_trojan", "concord_tproxy_trojan", "concord_tun_system_trojan"),
+        ("VMess", "honk_vmess", "singbox_ebpf_vmess", "singbox_tun_go_vmess", "meow_tproxy_vmess", "meow_tun_system_vmess", "concord_tproxy_vmess", "concord_tun_system_vmess"),
+        ("AnyTLS", "honk_anytls", "singbox_ebpf_anytls", "singbox_tun_go_anytls", "meow_tproxy_anytls", "meow_tun_system_anytls", "concord_tproxy_anytls", "concord_tun_system_anytls"),
+        ("TUIC", "honk_tuic", "singbox_ebpf_tuic", "singbox_tun_go_tuic", "meow_tproxy_tuic", "meow_tun_system_tuic", "concord_tproxy_tuic", "concord_tun_system_tuic"),
     ]
     def _cell(k: str) -> str:
         r = by_name.get(k)
@@ -2468,8 +2680,8 @@ def parse_protocols(raw: str) -> set[str] | None:
     tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
     if not tokens or tokens == ["all"]:
         return None
-    valid = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2"}
-    aliases = {"hysteria2": "hy2", "ss": "ss-aead", "snell": "snell-v6"}
+    valid = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan", "vmess", "anytls", "tuic"}
+    aliases = {"hysteria2": "hy2", "ss": "ss-aead", "snell": "snell-v6", "trojan-tls": "trojan", "tuic-v5": "tuic"}
     selected: set[str] = set()
     unknown: list[str] = []
     for tok in tokens:
@@ -2551,25 +2763,29 @@ def main() -> int:
             ("ss_2022", "ss-2022"),
             ("snell_v6", "snell-v6"),
             ("hy2", "hy2"),
+            ("trojan", "trojan"),
+            ("vmess", "vmess"),
+            ("anytls", "anytls"),
+            ("tuic", "tuic"),
         ]:
             if selected_protocols is not None and mode_key not in selected_protocols:
                 continue
-            if args.server_compare_only and mode_key == "ss-2022":
+            if args.server_compare_only and mode_key not in SHOES_SUPPORTED:
                 continue
             plan.append((f"honk_{mode_slug}", "honk", "ebpf", mode_key, False))
-            if args.compare_shoes and mode_key != "ss-2022":
+            if args.compare_shoes and mode_key in SHOES_SUPPORTED:
                 plan.append((f"honk_shoes_{mode_slug}", "honk", "ebpf", mode_key, False))
             if not args.server_compare_only:
                 plan.extend([
                     (f"singbox_ebpf_{mode_slug}", "sing-box", "ebpf_socket_assign", mode_key, False),
                     (f"singbox_tun_go_{mode_slug}", "sing-box", "default_go", mode_key, False),
                 ])
-                if args.meow_bin:
+                if args.meow_bin and mode_key in MEOW_SUPPORTED:
                     plan.extend([
                         (f"meow_tproxy_{mode_slug}", "meow-rs", "tproxy", mode_key, False),
                         (f"meow_tun_system_{mode_slug}", "meow-rs", "tun_system", mode_key, False),
                     ])
-                if args.concord_bin:
+                if args.concord_bin and mode_key in CONCORD_SUPPORTED:
                     plan.extend([
                         (f"concord_tproxy_{mode_slug}", "concord", "tproxy", mode_key, False),
                         (f"concord_tun_system_{mode_slug}", "concord", "tun_system", mode_key, False),

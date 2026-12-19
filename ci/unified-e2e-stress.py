@@ -823,6 +823,40 @@ def build_singbox_client_config(
                     "alpn": ["h3"],
                 },
             },
+            {
+                "type": "http",
+                "tag": "out-http",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 1,
+            },
+            {
+                "type": "socks",
+                "tag": "out-socks",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 1,
+            },
+            {
+                "type": "shadowtls",
+                "tag": "out-shadowtls-detour",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 11,
+                "version": 3,
+                "password": SHADOWTLS_PASS,
+                "tls": {
+                    "enabled": True,
+                    "server_name": "localhost",
+                    "insecure": True,
+                },
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "out-shadowtls",
+                "server": "127.0.0.1",
+                "server_port": server_base_port + 2,
+                "method": "aes-256-gcm",
+                "password": SS_PASS,
+                "detour": "out-shadowtls-detour",
+            },
     ]
     if include_naive:
         outbounds.append(
@@ -890,6 +924,9 @@ def run_singbox_client_against(
         ("anytls", client_port_base + 15),
         ("tuic", client_port_base + 16),
         ("naive", client_port_base + 17),
+        ("http", client_port_base + 18),
+        ("socks", client_port_base + 19),
+        ("shadowtls", client_port_base + 20),
     ]
     include_naive = singbox_supports_naive_outbound(singbox_bin)
     if not include_naive:
@@ -979,6 +1016,22 @@ def run_singbox_control_group(
     sb_cfg = {
         "log": {"level": "warn"},
         "inbounds": [
+            {
+                "type": "mixed",
+                "tag": "sb-mixed",
+                "listen": "127.0.0.1",
+                "listen_port": 22001,
+            },
+            {
+                "type": "shadowtls",
+                "tag": "sb-shadowtls",
+                "listen": "127.0.0.1",
+                "listen_port": 22011,
+                "version": 3,
+                "users": [{"password": SHADOWTLS_PASS}],
+                "handshake": {"server": "127.0.0.1", "server_port": FALLBACK_TLS_PORT},
+                "detour": "sb-ss-aes256",
+            },
             {
                 "type": "shadowsocks",
                 "tag": "sb-ss-aes256",
@@ -1148,7 +1201,7 @@ def run_singbox_control_group(
     )
     results = {}
     try:
-        for p in [22002, 22003, 22004, 22005, 22006, 22007, 22010, 22012, 22013, 22014, 22015, 22017]:
+        for p in [22001, 22002, 22003, 22004, 22005, 22006, 22007, 22010, 22011, 22012, 22013, 22014, 22015, 22017]:
             wait_port(p, timeout=10.0)
         sb_log.flush()
         results = run_singbox_client_against(
@@ -1319,6 +1372,12 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
         return {"tag": name, "type": "tuic", "server": "127.0.0.1", "server_port": sport, "uuid": UUID_STR, "password": TROJAN_PASS, "congestion_control": "bbr", "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "naive":
         return {"tag": name, "type": "naive", "server": "127.0.0.1", "server_port": sport, "username": "alice", "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+    if name == "http":
+        return {"tag": name, "type": "http", "server": "127.0.0.1", "server_port": sport}
+    if name == "socks":
+        return {"tag": name, "type": "socks", "server": "127.0.0.1", "server_port": sport}
+    if name == "shadowtls":
+        return {"tag": name, "type": "shadowsocks", "server": "127.0.0.1", "server_port": 20002, "method": "aes-256-gcm", "password": SS_PASS, "detour": "shadowtls_detour"}
     raise ValueError(name)
 
 
@@ -1405,6 +1464,9 @@ def parse_protocols(raw: str) -> set[str] | None:
         "anytls",
         "tuic",
         "naive",
+        "http",
+        "socks",
+        "shadowtls",
     }
     aliases = {
         "hy2": "hysteria2",
@@ -1533,6 +1595,21 @@ def main():
                 21017,
                 f"naive+https://alice:{TROJAN_PASS}@127.0.0.1:20017?sni=localhost&insecure=1#naive",
             ),
+            (
+                "http",
+                21018,
+                "http://127.0.0.1:20001#http",
+            ),
+            (
+                "socks",
+                21019,
+                "socks5://127.0.0.1:20001#socks",
+            ),
+            (
+                "shadowtls",
+                21020,
+                f"ss://{ss_aead_b64}@127.0.0.1:20011#shadowtls",
+            ),
         ]
         if selected_protocols is not None:
             client_protocols = [item for item in client_protocols if item[0] in selected_protocols]
@@ -1560,10 +1637,35 @@ def main():
 
             # Spawn one lightweight client honk per protocol (routing all traffic to its node).
             for name, cport, uri in client_protocols:
-                sport = int(re.search(r"@127\.0\.0\.1:(\d+)", uri).group(1))
+                sport = int(re.search(r"(?:@|//)127\.0\.0\.1:(\d+)", uri).group(1))
                 ccfg = os.path.join(workdir, f"client_{name}.json")
                 node = dict(node_for_protocol(name, sport, pub_b64))
                 node["tag"] = "target_node"
+                client_outbounds: list[dict[str, object]] = [node]
+                if name == "shadowtls":
+                    client_outbounds.insert(
+                        0,
+                        {
+                            "tag": "shadowtls_detour",
+                            "type": "shadowtls",
+                            "server": "127.0.0.1",
+                            "server_port": sport,
+                            "version": 3,
+                            "password": SHADOWTLS_PASS,
+                            "tls": {
+                                "enabled": True,
+                                "server_name": "localhost",
+                                "insecure": True,
+                            },
+                        },
+                    )
+                client_outbounds.append(
+                    {
+                        "tag": "proxy",
+                        "type": "selector",
+                        "outbounds": ["target_node"],
+                    }
+                )
                 with open(ccfg, "w") as f:
                     json.dump(
                         {
@@ -1575,14 +1677,7 @@ def main():
                                     "listen": f"127.0.0.1:{cport}",
                                 }
                             ],
-                            "outbounds": [
-                                node,
-                                {
-                                    "tag": "proxy",
-                                    "type": "selector",
-                                    "outbounds": ["target_node"],
-                                },
-                            ],
+                            "outbounds": client_outbounds,
                             "route": {
                                 "rules": [
                                     {"domain_suffix": ["blocked.invalid"], "outbound": "block"}

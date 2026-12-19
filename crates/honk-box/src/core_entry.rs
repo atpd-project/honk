@@ -7,7 +7,7 @@ use honk_core::Cli;
 /// Keep jemalloc's peak anonymous RSS tight across burst-to-idle transitions.
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
-pub static MALLOC_CONF: &[u8] = b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096\0";
+pub static MALLOC_CONF: &[u8] = b"narenas:2,dirty_decay_ms:250,muzzy_decay_ms:0,tcache_max:4096\0";
 
 /// Keep the gateway's RSS high-water mark accountable at base-page granularity.
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]

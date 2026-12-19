@@ -134,7 +134,7 @@ impl VmessStream {
         uot_flush: Option<Box<UotFlush>>,
         gate: Option<oneshot::Receiver<()>>,
     ) -> anyhow::Result<Self> {
-        let (inner, server) = tokio::io::duplex(65536);
+        let (inner, server) = tokio::io::duplex(256 * 1024);
         let failure = RelayFailure::default();
         let (pipe, reader) = super::transport::relay_upload::pipe();
         let (uploaded, upload_done) = super::transport::UploadEnd::channel();

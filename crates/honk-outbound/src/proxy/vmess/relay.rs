@@ -35,7 +35,8 @@ pub(super) async fn run(
         let mut body = (security != VmessSecurity::Zero)
             .then(|| BodyChunks::for_session(&session, true))
             .transpose()?;
-        let mut buf = vec![0u8; CHUNK_MAX_LEN];
+        let mut buf = vec![0u8; 4 * CHUNK_MAX_LEN];
+        let mut wire_buf = Vec::with_capacity(4 * (CHUNK_MAX_LEN + 2 + GCM_TAG_LEN + 64));
         let mut relayed = 0u64;
         loop {
             let n = match client_read.read(&mut buf).now_or_never() {
@@ -52,10 +53,12 @@ pub(super) async fn run(
                 break;
             }
             relayed += n as u64;
-            let framed;
             let bytes: &[u8] = if let Some(body) = &mut body {
-                framed = body.seal_chunk(&buf[..n])?;
-                &framed
+                wire_buf.clear();
+                for part in buf[..n].chunks(CHUNK_MAX_LEN) {
+                    body.seal_chunk_into(part, &mut wire_buf)?;
+                }
+                &wire_buf
             } else {
                 &buf[..n]
             };

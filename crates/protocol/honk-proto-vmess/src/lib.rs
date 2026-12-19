@@ -889,17 +889,14 @@ impl BodyChunks {
         }
     }
 
-    /// Seal one chunk: encoded length field + optional AEAD(payload) + optional padding.
-    pub fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
+    /// Seal one chunk into `out`: encoded length field + optional AEAD(payload) + optional padding.
+    pub fn seal_chunk_into(&mut self, payload: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         debug_assert!(payload.len() <= CHUNK_MAX_LEN);
         let tag_len = self.tag_len();
         let len_size = self.len_field_size();
-        let mut out = Vec::with_capacity(
-            len_size + payload.len() + tag_len + usize::from(MAX_GLOBAL_PADDING),
-        );
-        let padding_len = self
-            .size
-            .encode_chunk_len(payload.len() + tag_len, &mut out)?;
+        out.reserve(len_size + payload.len() + tag_len + usize::from(MAX_GLOBAL_PADDING));
+        let base = out.len();
+        let padding_len = self.size.encode_chunk_len(payload.len() + tag_len, out)?;
         out.extend_from_slice(payload);
         if let BodyCipher::Encrypted { ctx, iv, next } = &mut self.cipher {
             let count = next.ok_or_else(|| {
@@ -911,7 +908,7 @@ impl BodyChunks {
             *next = count.checked_add(1);
             let nonce = chunk_nonce(iv, count);
             out.resize(out.len() + GCM_TAG_LEN, 0);
-            let (body, tag) = out[len_size..].split_at_mut(payload.len());
+            let (body, tag) = out[base + len_size..].split_at_mut(payload.len());
             ctx.seal_in_place(&nonce, body, tag, b"")
                 .map_err(io::Error::other)?;
         }
@@ -920,6 +917,18 @@ impl BodyChunks {
             out.resize(start + padding_len, 0);
             rand::rng().fill_bytes(&mut out[start..]);
         }
+        Ok(())
+    }
+
+    /// Seal one chunk: encoded length field + optional AEAD(payload) + optional padding.
+    pub fn seal_chunk(&mut self, payload: &[u8]) -> io::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(
+            self.len_field_size()
+                + payload.len()
+                + self.tag_len()
+                + usize::from(MAX_GLOBAL_PADDING),
+        );
+        self.seal_chunk_into(payload, &mut out)?;
         Ok(out)
     }
 

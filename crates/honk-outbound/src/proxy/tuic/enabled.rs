@@ -345,7 +345,18 @@ impl TuicHandler {
         let quic = if dialer.has_custom_socket_options() {
             quic.with_endpoint_factory(move |ipv6| dialer.quic_endpoint(ipv6, mtu))
         } else {
-            quic
+            #[cfg(windows)]
+            {
+                quic.with_endpoint_factory(move |ipv6| {
+                    crate::quic::on_quic_thread(|runtime| {
+                        crate::quic::client_endpoint_with_runtime(ipv6, mtu, runtime)
+                    })
+                })
+            }
+            #[cfg(not(windows))]
+            {
+                quic
+            }
         };
         Ok(Arc::new(TuicClient {
             quic,

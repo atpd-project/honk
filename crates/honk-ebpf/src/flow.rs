@@ -74,6 +74,7 @@ pub struct ConnLifecycle {
     pub incarnation: u64,
     pub last_seen_ns: u64,
     pub state: u8,
+    pub is_native_direct: bool,
 }
 
 pub struct AuxiliaryIdentity {
@@ -86,10 +87,18 @@ pub struct AuxiliaryIdentity {
 pub fn conn_lifecycle(key: &TuplesKey) -> Option<ConnLifecycle> {
     let ptr = CONN_STATE_MAP.get_ptr_mut(key)?;
     Some(unsafe {
-        locked_read(ptr, |value| ConnLifecycle {
-            incarnation: (&raw const (*value).incarnation).read_volatile(),
-            last_seen_ns: (&raw const (*value).last_seen_ns).read_volatile(),
-            state: (&raw const (*value).state).read_volatile(),
+        locked_read(ptr, |value| {
+            let meta_raw = (&raw const (*value).meta.raw).read_volatile();
+            let has_routing = (meta_raw >> 56) & 1 != 0;
+            let is_offload = meta_raw & honk_ebpf_common::ROUTING_META_FLAG_OFFLOAD != 0;
+            let is_direct_must = (meta_raw & 0xFF) as u8 == crate::route::OUTBOUND_DIRECT
+                && ((meta_raw >> 40) & 0xFF) != 0;
+            ConnLifecycle {
+                incarnation: (&raw const (*value).incarnation).read_volatile(),
+                last_seen_ns: (&raw const (*value).last_seen_ns).read_volatile(),
+                state: (&raw const (*value).state).read_volatile(),
+                is_native_direct: has_routing && (is_offload || is_direct_must),
+            }
         })
     })
 }

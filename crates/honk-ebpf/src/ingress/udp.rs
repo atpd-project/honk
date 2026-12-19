@@ -301,10 +301,13 @@ fn lan_ingress_udp_pre(ctx: &TcContext) -> Verdict {
     if !short_lived_udp {
         // Refusal is not a miss: expired/Preparing tuples never reach probing
         // or new-flow publication.
-        if let Some(state) =
-            crate::contrack::udp::lookup_udp_available(&pkt.tuples.five).map_err(|_| TC_ACT_SHOT)?
-        {
-            return cached_udp_decision(ctx, pkt, state);
+        match crate::contrack::udp::lookup_udp_available(&pkt.tuples.five) {
+            Ok(Some(state)) => return cached_udp_decision(ctx, pkt, state),
+            Ok(None) => {}
+            Err(()) if crate::contrack::udp::is_expired_native_direct_udp(&pkt.tuples.five) => {
+                return Ok(LAN_CONTINUE_UDP_ROUTE as c_long);
+            }
+            Err(()) => return Err(TC_ACT_SHOT),
         }
     }
 

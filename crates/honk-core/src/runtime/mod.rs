@@ -13,6 +13,8 @@ pub(crate) use gateway::{
     RotatingLogFile, open_state_db, prepare_nfqueue_startup, prepare_runtime_data_dir,
     prepare_runtime_data_dir_with_fallback, startup_clash_mode,
 };
+#[cfg(all(test, feature = "ebpf"))]
+pub(crate) use process::apply_memlock_rlimit;
 #[cfg(test)]
 pub(crate) use process::{
     TEST_INSTANCE_LOCK, acquire_instance_lock, acquire_instance_lock_file, publish_instance_pid,

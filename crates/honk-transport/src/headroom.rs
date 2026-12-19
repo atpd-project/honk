@@ -175,8 +175,9 @@ impl HeadroomBuffer {
                 "insufficient front headroom",
             ));
         }
-        let next_start = self.start - header.len();
-        self.raw_mut()[next_start..self.start].copy_from_slice(header);
+        let start = self.start;
+        let next_start = start - header.len();
+        self.raw_mut()[next_start..start].copy_from_slice(header);
         self.start = next_start;
         Ok(())
     }

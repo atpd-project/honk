@@ -185,10 +185,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.routing = routing;
                 }
                 Field::Dns => {
-                    let mut dns_val: serde_json::Value = map.next_value()?;
-                    strip_compat_dns_fields(&mut dns_val, self.diagnostics, &self.source);
-                    let mut dns: crate::dns::DnsConfig =
-                        serde_json::from_value(dns_val).map_err(A::Error::custom)?;
+                    let mut dns = map.next_value_seed(DnsSeed {
+                        diagnostics: self.diagnostics,
+                        source: &self.source,
+                    })?;
                     dns.normalize();
                     config.dns = dns;
                 }
@@ -203,18 +203,10 @@ impl<'de> Visitor<'de> for RawConfigSeed<'_> {
                     config.services.extend(sys_services);
                 }
                 Field::Experimental => {
-                    let mut exp_val: serde_json::Value = map.next_value()?;
-                    if exp_val
-                        .as_object()
-                        .is_some_and(|obj| obj.contains_key("native_api"))
-                    {
-                        tracing::warn!(
-                            "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead"
-                        );
-                    }
-                    strip_compat_experimental_fields(&mut exp_val, self.diagnostics, &self.source);
-                    config.experimental =
-                        serde_json::from_value(exp_val).map_err(A::Error::custom)?;
+                    config.experimental = map.next_value_seed(ExperimentalSeed {
+                        diagnostics: self.diagnostics,
+                        source: &self.source,
+                    })?;
                     record_experimental_warnings(
                         &config.experimental,
                         self.diagnostics,
@@ -327,6 +319,44 @@ fn record_experimental_warnings(
 ) {
     if let Some(diagnostic) = experimental.clash_api.exposure_diagnostic(source.clone()) {
         diagnostics.push(diagnostic);
+    }
+}
+
+struct DnsSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: &'a SourceRef,
+}
+
+impl<'de> DeserializeSeed<'de> for DnsSeed<'_> {
+    type Value = crate::dns::DnsConfig;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let mut dns_val = serde_json::Value::deserialize(deserializer)?;
+        strip_compat_dns_fields(&mut dns_val, self.diagnostics, self.source);
+        serde_json::from_value(dns_val).map_err(D::Error::custom)
+    }
+}
+
+struct ExperimentalSeed<'a> {
+    diagnostics: &'a mut Vec<DetailedDiagnostic>,
+    source: &'a SourceRef,
+}
+
+impl<'de> DeserializeSeed<'de> for ExperimentalSeed<'_> {
+    type Value = crate::experimental::ExperimentalConfig;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let mut exp_val = serde_json::Value::deserialize(deserializer)?;
+        if exp_val
+            .as_object()
+            .is_some_and(|obj| obj.contains_key("native_api"))
+        {
+            tracing::warn!(
+                "experimental.native_api is deprecated; configure it under services with \"type\": \"api\" instead"
+            );
+        }
+        strip_compat_experimental_fields(&mut exp_val, self.diagnostics, self.source);
+        serde_json::from_value(exp_val).map_err(D::Error::custom)
     }
 }
 

@@ -677,10 +677,18 @@ impl EbpfInboundConfig {
         }
     }
 
-    /// Process socket mark; zero retains the historical bypass mark.
+    /// Process socket mark; zero retains the historical bypass mark
+    /// (`0x1000_0000` on Android to clear netd's low-16-bit rule 31000 mask).
     pub fn effective_so_mark(&self) -> u32 {
         if self.routing_mark == 0 {
-            0x100
+            #[cfg(target_os = "android")]
+            {
+                0x1000_0000
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                0x100
+            }
         } else {
             self.routing_mark
         }

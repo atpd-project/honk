@@ -76,7 +76,7 @@ pub(super) fn restart_required_fields_with_udp_dns(
     current_udp_check_dns: &[String],
 ) -> Vec<RestartField> {
     let candidate_log_file =
-        crate::resolved_log_file_path(candidate, log_files.cli_override.as_deref());
+        crate::logging::resolved_log_file_path(candidate, log_files.cli_override.as_deref());
     let mut changed = restart_required_changes(
         current,
         candidate,

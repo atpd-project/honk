@@ -51,7 +51,7 @@ impl PreparedControlPlane {
         );
         honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
         let (tx, rx) = mpsc::channel(256);
-        let effective_log_file = crate::resolved_log_file_path(&config, None);
+        let effective_log_file = crate::logging::resolved_log_file_path(&config, None);
 
         let alive_set = Arc::new(
             crate::outbound::AliveDialerSet::new()

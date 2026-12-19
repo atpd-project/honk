@@ -3,12 +3,12 @@
 use honk_config::{Config, node, routing};
 use honk_core::{
     control::ControlPlane,
-    dns::{self, DnsResolver},
     ebpf::mock::MockEbpfBackend,
     proxy::ProxyRegistry,
     routing::{ConnectionInfo, Router},
     stats::StatsManager,
 };
+use honk_dns::{self as dns, DnsResolver};
 use std::sync::Arc;
 
 /// Build a minimal DnsForwarder for integration tests.

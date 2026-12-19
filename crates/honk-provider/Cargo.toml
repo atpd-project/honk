@@ -67,9 +67,6 @@ honk-router = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 reqwest.workspace = true
 tempfile.workspace = true
-rcgen.workspace = true
-rustls-pemfile.workspace = true
-webpki-roots.workspace = true
 
 [lints]
 workspace = true

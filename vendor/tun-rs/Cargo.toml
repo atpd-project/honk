@@ -302,3 +302,6 @@ missing_safety_doc = "deny"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+[package.metadata.cargo-machete]
+ignored = ["bindgen"]

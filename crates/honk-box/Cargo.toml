@@ -43,7 +43,6 @@ honk-clash-api = { workspace = true, optional = true }
 honk-native-api = { workspace = true, optional = true }
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "rprx"] }
-honk-endpoint.workspace = true
 honk-inbound = { workspace = true, default-features = false }
 honk-platform.workspace = true
 honk-provider.workspace = true

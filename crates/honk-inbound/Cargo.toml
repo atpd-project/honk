@@ -29,7 +29,6 @@ h2.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 http.workspace = true
-ipnet.workspace = true
 md-5.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true

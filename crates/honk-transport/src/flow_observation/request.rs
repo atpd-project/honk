@@ -234,6 +234,11 @@ impl RelayedPipe {
         Self::default()
     }
 
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        !self.0.spans.lock().is_empty()
+    }
+
     pub fn poll_write(
         &self,
         write: impl FnOnce() -> Poll<std::io::Result<usize>>,

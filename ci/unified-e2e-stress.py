@@ -1259,6 +1259,9 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
     cfg = []
     legs = []
     for name, cport, uri in client_protocols:
+        if name != "hysteria2" and name not in servers:
+            print(f"[bench-shoes] skip {name}: no shoes server equivalent", flush=True)
+            continue
         sport = int(re.search(r"@127\.0\.0\.1:(\d+)", uri).group(1)) + 4000
         if name == "hysteria2":
             entry = {
@@ -1267,11 +1270,8 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                 "quic_settings": {"cert": cert_path, "key": key_path, "alpn_protocols": ["h3"]},
                 "protocol": {"type": "hysteria2", "password": HY2_PASS},
             }
-        elif name in servers:
-            entry = {"address": f"127.0.0.1:{sport}", "protocol": servers[name]}
         else:
-            print(f"[bench-shoes] skip {name}: no shoes server equivalent", flush=True)
-            continue
+            entry = {"address": f"127.0.0.1:{sport}", "protocol": servers[name]}
         cfg.append(entry)
         legs.append((name, cport + 4000, sport, re.sub(r"@127\.0\.0\.1:\d+", f"@127.0.0.1:{sport}", uri)))
 

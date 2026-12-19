@@ -41,8 +41,13 @@ pub(super) async fn run(
         let mut wire_buf = Vec::with_capacity(RELAY_WIRE_CAP);
         let mut relayed = 0u64;
         loop {
+            let read_cap = if fence.is_some() || pipe.has_pending_request() {
+                CHUNK_MAX_LEN
+            } else {
+                RELAY_PLAIN_CAP
+            };
             buf.reset(0)?;
-            let plain = buf.payload_mut(RELAY_PLAIN_CAP);
+            let plain = buf.payload_mut(read_cap);
             let n = match client_read.read(plain).now_or_never() {
                 Some(read) => read?,
                 None => {
@@ -50,7 +55,8 @@ pub(super) async fn run(
                     if let Some(fence) = fence {
                         fence.advance(relayed);
                     }
-                    client_read.read(buf.payload_mut(RELAY_PLAIN_CAP)).await?
+                    // Wake with CHUNK_MAX_LEN so spans queued after parking are never batched across a gate.
+                    client_read.read(buf.payload_mut(CHUNK_MAX_LEN)).await?
                 }
             };
             if n == 0 {

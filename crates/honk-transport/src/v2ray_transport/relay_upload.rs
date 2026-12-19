@@ -33,6 +33,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    #[inline]
+    pub fn has_pending_request(&self) -> bool {
+        self.request.has_pending()
+    }
+
     fn terminator(&self, through: u64) -> Option<oneshot::Sender<()>> {
         let mut marker = self.marker.as_ref()?.get()?.lock();
         if marker.as_ref()?.0 > through {

@@ -565,6 +565,11 @@ mod inert {
         }
 
         #[inline]
+        pub fn has_pending(&self) -> bool {
+            false
+        }
+
+        #[inline]
         pub fn take(&self, _relayed: u64) -> Option<RelayedRequest> {
             None
         }

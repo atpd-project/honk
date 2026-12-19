@@ -1068,6 +1068,12 @@ fn wan_egress_prelude_body(ctx: &TcContext, link_h_len: u32) -> Verdict {
     {
         return Err(TC_ACT_OK);
     }
+    // Qualcomm's `qcom_qos_reset_POSTROUTING` clears `skb->mark` on `rmnet_data+`
+    // before TC egress; fall back to `sk->sk_mark` (untouched by iptables MARK).
+    let sk = unsafe { (*raw_skb(ctx)).__bindgen_anon_2.sk };
+    if crate::routing::bpf_sock_is_honk_bypass(sk) {
+        return Err(TC_ACT_UNSPEC);
+    }
     if crate::maps::ANDROID_SOCKET_OWNERSHIP.load() != 0
         && socket_identity::lookup(ctx).is_some_and(|identity| {
             param.control_plane_pid != 0 && identity.pid == param.control_plane_pid

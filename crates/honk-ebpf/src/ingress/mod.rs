@@ -285,6 +285,13 @@ fn do_tproxy_wan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
             return Err(TC_ACT_UNSPEC);
         }
 
+        // Do not reverse-learn honk's own outbound UDP sockets into
+        // CONN_STATE_MAP on wan_ingress: they bypass wan_egress, so recording
+        // them pollutes CONN_STATE_MAP and triggers TC_ACT_SHOT after 120s.
+        if wan_ingress_udp_is_honk_socket(ctx, pkt) {
+            return Err(TC_ACT_UNSPEC);
+        }
+
         let mut reversed_slot = mem::MaybeUninit::<TuplesKey>::uninit();
         unsafe {
             crate::contrack::init_reversed_tuples(&pkt.tuples.five, reversed_slot.as_mut_ptr())
@@ -296,6 +303,63 @@ fn do_tproxy_wan_ingress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     }
 
     Ok(TC_ACT_UNSPEC)
+}
+
+/// Probe whether a WAN-ingress UDP packet belongs to one of honk's own
+/// outbound sockets (carrying `dae_socket_mark` or `CLASSIFIED_MARK`).
+/// Kept out-of-line so the 40-byte `bpf_sock_tuple` does not inflate
+/// `do_tproxy_wan_ingress`'s stack frame.
+#[inline(never)]
+fn wan_ingress_udp_is_honk_socket(ctx: &TcContext, pkt: &crate::transport::ParsedPacket) -> bool {
+    use aya_ebpf_bindings::bindings::{
+        bpf_sock_tuple, bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1,
+        bpf_sock_tuple__bindgen_ty_1__bindgen_ty_2,
+    };
+    let mut tuple_buf = core::mem::MaybeUninit::<bpf_sock_tuple>::uninit();
+    let tuple = tuple_buf.as_mut_ptr();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(tuple) };
+    let tuple_size = if ctx.skb.protocol() as u16 == ETH_P_IP.to_be() {
+        unsafe {
+            (*tuple).__bindgen_anon_1.ipv4.daddr = pkt.tuples.five.dst_ip.u6_addr32[3];
+            (*tuple).__bindgen_anon_1.ipv4.saddr = pkt.tuples.five.src_ip.u6_addr32[3];
+            (*tuple).__bindgen_anon_1.ipv4.dport = pkt.tuples.five.dst_port.to_be();
+            (*tuple).__bindgen_anon_1.ipv4.sport = pkt.tuples.five.src_port.to_be();
+        }
+        mem::size_of::<bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1>() as u32
+    } else if crate::sk::IPV6_SOCKETS_AVAILABLE.load() != 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                pkt.tuples.five.dst_ip.u6_addr32.as_ptr(),
+                (*tuple).__bindgen_anon_1.ipv6.daddr.as_mut_ptr(),
+                4,
+            );
+            core::ptr::copy_nonoverlapping(
+                pkt.tuples.five.src_ip.u6_addr32.as_ptr(),
+                (*tuple).__bindgen_anon_1.ipv6.saddr.as_mut_ptr(),
+                4,
+            );
+            (*tuple).__bindgen_anon_1.ipv6.dport = pkt.tuples.five.dst_port.to_be();
+            (*tuple).__bindgen_anon_1.ipv6.sport = pkt.tuples.five.src_port.to_be();
+        }
+        mem::size_of::<bpf_sock_tuple__bindgen_ty_1__bindgen_ty_2>() as u32
+    } else {
+        return false;
+    };
+    let sk = unsafe {
+        aya_ebpf_bindings::helpers::bpf_sk_lookup_udp(
+            raw_skb(ctx) as *mut _,
+            tuple,
+            tuple_size,
+            u64::MAX, // BPF_F_CURRENT_NETNS
+            0,
+        )
+    };
+    if sk.is_null() {
+        return false;
+    }
+    let is_honk = crate::routing::bpf_sock_is_honk_bypass(sk as *const _);
+    unsafe { aya_ebpf_bindings::helpers::bpf_sk_release(sk as *mut core::ffi::c_void) };
+    is_honk
 }
 
 // TC entry points use raw __sk_buff pointer to avoid verifier

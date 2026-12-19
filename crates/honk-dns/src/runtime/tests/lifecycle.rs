@@ -264,7 +264,7 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
         return;
     }
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    honk_outbound::bootstrap::set_global(BootstrapResolver::parse(&format!(
+    honk_transport::bootstrap::set_global(BootstrapResolver::parse(&format!(
         "udp://{}",
         server.local_addr().unwrap()
     )));
@@ -274,7 +274,7 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
         #[cfg(feature = "native-api")]
         provider.enable_lifecycle();
         let service = DnsService::with_provider(Arc::clone(&provider));
-        honk_outbound::bootstrap::set_node_host_resolver(Some(crate::node_host::resolver(
+        honk_transport::bootstrap::set_node_host_resolver(Some(crate::node_host::resolver(
             &service,
         )));
         if stopped {
@@ -289,7 +289,7 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
                 Some(honk_outbound::proxy::PacketRejection::Cancelled),
                 "host={host}, stopped={stopped}: {error:#}"
             );
-            let error = honk_outbound::bootstrap::resolve(host).await.unwrap_err();
+            let error = honk_transport::bootstrap::resolve(host).await.unwrap_err();
             assert_eq!(
                 honk_outbound::proxy::packet_rejection(&anyhow::Error::new(error)),
                 Some(honk_outbound::proxy::PacketRejection::Cancelled)
@@ -317,8 +317,8 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
             .is_err(),
         "refused aliases must not start bootstrap or fall back to their original names"
     );
-    honk_outbound::bootstrap::set_node_host_resolver(None);
-    honk_outbound::bootstrap::set_global(None);
+    honk_transport::bootstrap::set_node_host_resolver(None);
+    honk_transport::bootstrap::set_global(None);
 }
 
 #[cfg(feature = "native-api")]
@@ -381,7 +381,7 @@ async fn hosts_alias_bootstrap_uses_target_and_pause_cancels_admitted_query() {
         return;
     }
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    honk_outbound::bootstrap::set_global(BootstrapResolver::parse(&format!(
+    honk_transport::bootstrap::set_global(BootstrapResolver::parse(&format!(
         "udp://{}",
         server.local_addr().unwrap()
     )));
@@ -424,18 +424,20 @@ async fn hosts_alias_bootstrap_uses_target_and_pause_cancels_admitted_query() {
     #[cfg(feature = "native-api")]
     provider.enable_lifecycle();
     let service = DnsService::with_provider(Arc::clone(&provider));
-    honk_outbound::bootstrap::set_node_host_resolver(Some(crate::node_host::resolver(&service)));
+    honk_transport::bootstrap::set_node_host_resolver(Some(crate::node_host::resolver(&service)));
     assert_eq!(
         tokio::time::timeout(
             Duration::from_secs(2),
-            honk_outbound::bootstrap::resolve("bootstrap-alias.example"),
+            honk_transport::bootstrap::resolve("bootstrap-alias.example"),
         )
         .await
         .unwrap()
         .unwrap(),
         [std::net::IpAddr::from([192, 0, 2, 91])]
     );
-    let query = tokio::spawn(honk_outbound::bootstrap::resolve("bootstrap-alias.example"));
+    let query = tokio::spawn(honk_transport::bootstrap::resolve(
+        "bootstrap-alias.example",
+    ));
     let mut queries = tokio::time::timeout(Duration::from_secs(2), arrived)
         .await
         .unwrap()
@@ -459,8 +461,8 @@ async fn hosts_alias_bootstrap_uses_target_and_pause_cancels_admitted_query() {
     provider.finish_pause().await.unwrap();
     assert_eq!(current.lease_count(), 0);
     peer.await.unwrap();
-    honk_outbound::bootstrap::set_node_host_resolver(None);
-    honk_outbound::bootstrap::set_global(None);
+    honk_transport::bootstrap::set_node_host_resolver(None);
+    honk_transport::bootstrap::set_global(None);
 }
 
 #[tokio::test]

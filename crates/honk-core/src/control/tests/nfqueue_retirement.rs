@@ -1,12 +1,14 @@
 use super::support::netns::{build_lab, pinned_map};
 use crate::control::nfqueue::{HeldVerdict, NfqueueIngest, PendingUdpVerdicts, TestVerdict};
 use crate::control::udp_endpoint::UdpEndpointPool;
-use crate::ebpf::{EbpfBackend, RetireKind, RetireOutcome, RetireRequest, real::RealEbpfBackend};
 use crate::stats::StatsManager;
 use aya::maps::HashMap;
 use honk_ebpf_common::{
     ConnState, ROUTING_META_FLAG_OFFLOAD, ROUTING_META_FLAG_PUBLISHED, RoutingMeta, TuplesKey,
     conn::RetirementFence, dae_ip::In6Addr,
+};
+use honk_ebpf_runtime::ebpf::{
+    EbpfBackend, RetireKind, RetireOutcome, RetireRequest, real::RealEbpfBackend,
 };
 use parking_lot::Mutex;
 use std::path::Path;
@@ -19,19 +21,19 @@ use tokio::sync::RwLock;
 fn netns_nfqueue_reconstruction_refuses_unresolved_retirement() -> anyhow::Result<()> {
     std::thread::spawn(|| -> anyhow::Result<()> {
         let (_client, _server) = build_lab("192.0.2.1".parse()?, "198.51.100.1".parse()?)?;
-        let (_dae0, dae0_setup) = crate::daens::create_dae0_link()?;
+        let (_dae0, dae0_setup) = honk_ebpf_runtime::daens::create_dae0_link()?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
                 let root = Path::new("/sys/fs/bpf/nfqueue-reconstruction");
                 let mut backend = RealEbpfBackend::load(
-                    crate::DEFAULT_BPF_OBJECT,
+                    honk_ebpf_runtime::DEFAULT_BPF_OBJECT,
                     root,
                     12345,
                     &dae0_setup,
                     0,
-                    &crate::ebpf::interface::TcProgram::ALL,
+                    &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
                 )
                 .await?;
                 let key = TuplesKey {

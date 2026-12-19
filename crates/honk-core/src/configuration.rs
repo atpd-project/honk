@@ -12,8 +12,9 @@ pub use operator::{admit_operator_config, load_operator_config_captured};
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::control::{ControlCommand, ReloadOutcome, ReloadReply};
-use crate::subscription::SubscriptionSupervisorHandle;
+use crate::control::{ControlCommand, ReloadReply};
+use honk_adapter::ReloadOutcome;
+use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 pub struct ActivationRequest {
     pub candidate: Config,

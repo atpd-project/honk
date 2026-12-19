@@ -343,7 +343,7 @@ impl AsyncWrite for HopCarrier {
 fn reality_mask_certificate(error: &anyhow::Error) -> bool {
     error
         .chain()
-        .any(|cause| cause.is::<crate::reality::RealityMaskCertificate>())
+        .any(|cause| cause.is::<honk_transport::reality::RealityMaskCertificate>())
 }
 
 #[async_trait]

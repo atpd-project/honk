@@ -3,12 +3,12 @@
 use super::{
     AuxScanResult, BpfJanitor, JANITOR_DELETE_CHUNK, JANITOR_SCAN_CHUNK, OccupancyGauge, ScanTuning,
 };
-use crate::ebpf::{
+use honk_ebpf_common::TuplesKey;
+use honk_ebpf_common::conn::{REDIRECT_TRACK_TIMEOUT_NS, ROUTING_HANDOFF_TIMEOUT_NS};
+use honk_ebpf_runtime::ebpf::{
     EbpfBackend, RetireCounts, RetireError, RetireKind, RetireOutcome, RetireRequest, conn_expired,
     conn_state_timeout_ns,
 };
-use honk_ebpf_common::TuplesKey;
-use honk_ebpf_common::conn::{REDIRECT_TRACK_TIMEOUT_NS, ROUTING_HANDOFF_TIMEOUT_NS};
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::{debug, error};
@@ -140,7 +140,7 @@ impl BpfJanitor {
         tuning: ScanTuning,
         for_each: impl FnOnce(
             &dyn EbpfBackend,
-            &mut crate::ebpf::FlowScanCursor,
+            &mut honk_ebpf_runtime::ebpf::FlowScanCursor,
             &mut dyn FnMut(&[(K, V)]) -> bool,
         ) -> anyhow::Result<()>
         + Send

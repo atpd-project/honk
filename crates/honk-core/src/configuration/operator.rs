@@ -9,7 +9,7 @@ use honk_config::error::{DetailedConfigError, ErrorCategory};
 
 #[cfg(feature = "native-api")]
 use super::SourceUpdate;
-use crate::subscription;
+use honk_provider::subscription;
 
 pub fn load_operator_config(
     path: &str,

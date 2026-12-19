@@ -1,6 +1,6 @@
 use super::*;
-use crate::ebpf::{RetireCounts, RetireKind, UdpDecisionCommitResult, retire_fixture};
 use honk_ebpf_common::DATAPATH_FLAG_TRACE_ENABLED;
+use honk_ebpf_runtime::ebpf::{RetireCounts, RetireKind, UdpDecisionCommitResult, retire_fixture};
 
 fn witness(backend: &RealEbpfBackend, id: u32) -> KernelRouteWitness {
     let map = backend.maps().unwrap().get("ROUTE_TRACE_MAP").unwrap();

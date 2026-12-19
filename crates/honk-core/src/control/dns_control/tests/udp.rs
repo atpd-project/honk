@@ -55,7 +55,7 @@ async fn native_log_captures_transparent_udp_completion_with_full_source() {
 #[cfg(feature = "dns-syslog")]
 #[tokio::test]
 async fn transparent_udp_completion_is_exported_to_dns_syslog() {
-    let (audit, mut worker, mut receiver) = crate::audit::tests::receiver().await;
+    let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;
     let query = query_with_txid("example.com", 0x2222);
     let (controller, _) = test_controller(a_response(&query, [192, 0, 2, 6]), Duration::ZERO);
     let source: SocketAddr = "192.0.2.9:53001".parse().unwrap();
@@ -72,7 +72,7 @@ async fn transparent_udp_completion_is_exported_to_dns_syslog() {
             pending,
         )
         .await;
-    let event = crate::audit::tests::receive(&mut receiver).await;
+    let event = honk_dns::audit::tests::receive(&mut receiver).await;
     assert_eq!(event["result"], "response");
     assert_eq!(event["client_ip"], "192.0.2.9");
     assert_eq!(event["client_port"], 53001);
@@ -174,7 +174,7 @@ async fn truncated_upstream_response_is_not_cached_or_projected() {
     let learned_ip = "192.0.2.10".parse().expect("learned IP");
     controller.routing_projection.submit(
         Arc::clone(&snapshot),
-        crate::dns::projection::ProjectionObservation::Positive {
+        honk_ebpf_runtime::projection::ProjectionObservation::Positive {
             domain: "example.com",
             family: honk_group::alive::IpVersion::V4,
             ips: &[learned_ip],
@@ -269,7 +269,7 @@ async fn alias_failures_preserve_routing_projection() {
         ] {
             controller.routing_projection.submit(
                 Arc::clone(&snapshot),
-                crate::dns::projection::ProjectionObservation::Positive {
+                honk_ebpf_runtime::projection::ProjectionObservation::Positive {
                     domain: "example.com",
                     family,
                     ips: &[ip],
@@ -344,7 +344,7 @@ async fn projection_follows_query_family_until_nxdomain() {
     let v6 = std::net::IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10]);
     controller.routing_projection.submit(
         Arc::clone(&snapshot),
-        crate::dns::projection::ProjectionObservation::Positive {
+        honk_ebpf_runtime::projection::ProjectionObservation::Positive {
             domain: "example.com",
             family: honk_group::alive::IpVersion::V6,
             ips: &[v6],
@@ -422,7 +422,9 @@ async fn assert_uncacheable_positive_projection(
     );
     assert_eq!(
         entries[0].0,
-        crate::ebpf::maps::lpm_key_bytes(&crate::ebpf::maps::ip_addr_to_lpm_key(ip.into()))
+        honk_ebpf_runtime::ebpf::maps::lpm_key_bytes(
+            &honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(ip.into())
+        )
     );
     assert_eq!(entries[0].1.bitmap, [1, 0, 0, 0, 0, 0, 0, 0]);
 

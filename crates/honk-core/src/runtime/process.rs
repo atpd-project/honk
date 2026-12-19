@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use crate::control;
 #[cfg(feature = "ebpf")]
-use crate::ebpf;
-use crate::platform;
+use honk_ebpf_runtime::ebpf;
+use honk_platform as platform;
 use tracing::{info, warn};
 
 /// Raise the soft descriptor limit toward the hard maximum, then return the

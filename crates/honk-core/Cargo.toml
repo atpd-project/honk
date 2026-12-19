@@ -20,6 +20,7 @@ honk-platform.workspace = true
 honk-provider.workspace = true
 honk-router.workspace = true
 honk-service = { workspace = true, default-features = false }
+honk-transport.workspace = true
 honk-inbound = { workspace = true, default-features = false, optional = true }
 honk-endpoint = { workspace = true, optional = true }
 honk-mcp = { workspace = true, optional = true }

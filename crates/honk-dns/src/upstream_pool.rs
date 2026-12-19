@@ -323,7 +323,7 @@ mod entries {
 
     pub(super) fn build_entries(
         upstreams: &[DnsUpstream],
-        bootstrap_resolver: Option<honk_outbound::bootstrap::BootstrapResolver>,
+        bootstrap_resolver: Option<honk_transport::bootstrap::BootstrapResolver>,
         strategy: DnsStrategy,
     ) -> anyhow::Result<HashMap<String, UpstreamEntry>> {
         let mut entries = HashMap::new();
@@ -502,7 +502,7 @@ impl UpstreamPool {
             proxy_registry,
             nodes,
             groups,
-            honk_outbound::bootstrap::global(),
+            honk_transport::bootstrap::global(),
             DnsStrategy::default(),
         )
     }
@@ -513,7 +513,7 @@ impl UpstreamPool {
         proxy_registry: Option<Arc<ProxyRegistry>>,
         nodes: Vec<Node>,
         groups: Vec<Group>,
-        bootstrap_resolver: Option<honk_outbound::bootstrap::BootstrapResolver>,
+        bootstrap_resolver: Option<honk_transport::bootstrap::BootstrapResolver>,
         strategy: DnsStrategy,
     ) -> anyhow::Result<Self> {
         let entries = Arc::new(build_entries(upstreams, bootstrap_resolver, strategy)?);

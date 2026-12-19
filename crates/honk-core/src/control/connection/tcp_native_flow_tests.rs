@@ -89,7 +89,7 @@ impl Fixture {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let mut plane = ControlPlane::new(
             config,
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router,
             Arc::new(ProxyRegistry::default_resolver()?),
             DnsResolver::new(&honk_config::dns::DnsConfig::default())?,

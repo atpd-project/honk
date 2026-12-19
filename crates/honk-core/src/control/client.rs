@@ -108,7 +108,7 @@ impl super::ControlPlane {
             .command_rx
             .take()
             .ok_or_else(|| anyhow::anyhow!("control command receiver is already owned"))?;
-        let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(
+        let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
             &self.config.read().await.subscriptions,
         )?;
         let drain = Arc::clone(&self.drain_tracker);

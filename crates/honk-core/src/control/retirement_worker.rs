@@ -1,7 +1,7 @@
 use super::connection::handoff::{TcpFlowGuard, TcpFlowPins};
 use super::udp_endpoint::{EndpointRemoval, RemovalReason};
 use super::*;
-use crate::ebpf::{
+use honk_ebpf_runtime::ebpf::{
     FlowExpiryHint, RETIRE_BATCH_CAPACITY, RetireKind, RetireOutcome, RetireRequest,
 };
 
@@ -12,7 +12,7 @@ pub(in crate::control) type RetirementWorker =
 pub(in crate::control) struct RetirementPort {
     pub(in crate::control) sink: parking_lot::Mutex<Option<mpsc::Sender<TcpRetirement>>>,
     pub(in crate::control) hints: parking_lot::Mutex<Option<mpsc::Receiver<FlowExpiryHint>>>,
-    pub(in crate::control) pin_errors: crate::ebpf::TcpPinErrorSink,
+    pub(in crate::control) pin_errors: honk_ebpf_runtime::ebpf::TcpPinErrorSink,
 }
 
 pub(in crate::control) struct TcpRetirement {
@@ -345,8 +345,8 @@ mod tests {
         CloseCompletion, CloseOutcome, CloseRequest, CloseSignal, ConnectionEntry,
     };
     use crate::control::connection::handoff::RetireAck;
-    use crate::ebpf::{TcpPin, mock::MockEbpfBackend};
     use honk_ebpf_common::conn::{ConnState, TcpState};
+    use honk_ebpf_runtime::ebpf::{TcpPin, mock::MockEbpfBackend};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]

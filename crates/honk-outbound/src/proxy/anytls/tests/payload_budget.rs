@@ -41,7 +41,7 @@ async fn inbound_payload_budget_is_held_until_consumed_or_dropped() {
     })
     .await
     .expect("two queued payloads fill the shared budget");
-    crate::session::ManagedSession::begin_drain(draining.as_ref());
+    honk_transport::session::ManagedSession::begin_drain(draining.as_ref());
 
     write_frame(&mut sibling_server, CMD_PSH, 202, b"ijkl")
         .await

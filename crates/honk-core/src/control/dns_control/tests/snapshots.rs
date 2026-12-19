@@ -349,7 +349,7 @@ async fn projection_rollback_preserves_cached_deadline() {
             .await;
             controller.routing_projection.submit(
                 Arc::clone(&snapshot),
-                crate::dns::projection::ProjectionObservation::Retain,
+                honk_ebpf_runtime::projection::ProjectionObservation::Retain,
             );
             assert!(
                 controller.project_routes(&snapshot).is_empty(),

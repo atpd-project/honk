@@ -18,14 +18,14 @@ use crate::gateway::{NativeServer, NativeState};
 use honk_config::{Config, sources::SourceLimits};
 use honk_core::configuration::SourceUpdate;
 use honk_core::control::{ControlCommand, ControlPlane, ReloadBehavior, StartupDowngrades};
-use honk_core::ebpf::mock::MockEbpfBackend;
-use honk_core::routing::Router;
-use honk_core::subscription::SubscriptionSupervisor;
 use honk_dns::DnsResolver;
 use honk_dns::cache::DnsCache;
 use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use honk_dns::routing::DnsRouter;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
 use honk_outbound::proxy::ProxyRegistry;
+use honk_provider::subscription::SubscriptionSupervisor;
+use honk_router::Router;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -230,7 +230,7 @@ impl Fixture {
             Arc::new(NoDns),
             Arc::new(tokio::sync::Mutex::new(DnsCache::new(16))),
             Arc::new(
-                DnsRouter::new_with_modes(&config.dns, &honk_core::routing::builtin_clash_modes())
+                DnsRouter::new_with_modes(&config.dns, &honk_router::builtin_clash_modes())
                     .unwrap(),
             ),
         ));
@@ -262,7 +262,7 @@ impl Fixture {
         );
         let service = Arc::clone(&state.observation.configuration);
         let commands = control_plane.command_sender();
-        subscriptions.route_through(honk_core::download_route::SharedOutbounds {
+        subscriptions.route_through(honk_provider::download_route::SharedOutbounds {
             router: control_plane.traffic_router(),
             config: control_plane.config_handle(),
             group_manager: control_plane.group_manager(),

@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use quinn::{ClientConfig, Connection, Endpoint};
 use tokio::sync::Mutex;
 
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
 pub use honk_transport::quic::*;
 

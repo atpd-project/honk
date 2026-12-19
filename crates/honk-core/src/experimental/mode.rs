@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[cfg(unix)]
 use anyhow::Context;
 #[cfg(unix)]
-type SharedEbpfBackend = Arc<tokio::sync::RwLock<Box<dyn crate::ebpf::EbpfBackend>>>;
+type SharedEbpfBackend = Arc<tokio::sync::RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>;
 
 /// Shared outbound mode; native targets retain identity rather than display names.
 #[derive(Debug, Clone)]
@@ -127,7 +127,7 @@ impl ModeState {
     /// Create a state over the built-in modes; an unrecognized `mode` falls back to `Rule`.
     pub fn new(mode: &str, global_selection: impl Into<String>) -> Self {
         Self::with_modes(
-            crate::routing::builtin_clash_modes().into(),
+            honk_router::builtin_clash_modes().into(),
             mode,
             global_selection,
         )
@@ -704,7 +704,7 @@ impl DatapathFlagsPublication<'_> {
     /// caller must commit degraded and keep admission closed, not report rejection.
     pub fn reset_for_activation(
         &mut self,
-        backend: &mut dyn crate::ebpf::EbpfBackend,
+        backend: &mut dyn honk_ebpf_runtime::ebpf::EbpfBackend,
     ) -> anyhow::Result<()> {
         let modes = {
             let current = self.inner.mode_state.read();
@@ -935,7 +935,7 @@ mod tests {
     );
 
     fn flags_fixture() -> FlagsFixture {
-        let backend = crate::ebpf::mock::MockEbpfBackend::new();
+        let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
         let writes = backend.datapath_flags_writes.clone();
         let backend: SharedEbpfBackend = Arc::new(tokio::sync::RwLock::new(Box::new(backend)));
         let state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "Proxy")));
@@ -979,7 +979,7 @@ mod tests {
         use honk_ebpf_common::conn::{ConnState, UdpDecisionState};
 
         let key = honk_ebpf_common::redirect_need::TuplesKey::default();
-        let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+        let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
         mock.seed_staged_udp_flow(
             &key,
             ConnState {

@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn cancel_token_mismatch_drops_local_guards_and_marks_cell_dead() {
     let identity = identity(11, 3);
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     backend
         .udp_conn_state_store(
             &identity.tuples(),
@@ -65,7 +65,7 @@ async fn cancel_drops_original_and_removes_exact_pending_state() {
 async fn staged_admission_keeps_captured_incarnation_through_cancel() {
     let token = 47;
     let key = identity(token, 0).key;
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.seed_staged_udp_flow(
         &key.tuples(),
         ConnState {

@@ -14,7 +14,7 @@ impl CapturedConfig {
         let hosts = hosts
             .parse()
             .map_err(|cause| dependency_error(source, "dns", cause))?;
-        let mut shared = honk_core::routing::SharedMatchers::default();
+        let mut shared = honk_router::SharedMatchers::default();
         let router = Router::from_config_sharing(
             &config.routing,
             &config.experimental.clash_api.effective_modes(),
@@ -98,7 +98,7 @@ impl ValidatedConfig {
                 .filter(|(_, subscription)| subscription.enabled)
             {
                 if deferred.iter().any(|owner| {
-                    honk_core::subscription::same_subscription_source_spec(owner, subscription)
+                    honk_provider::subscription::same_subscription_source_spec(owner, subscription)
                 }) {
                     continue;
                 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::SpeculativeCheckout;
+use honk_transport::session::SpeculativeCheckout;
 
 async fn serve_idle_h2mux(wire: tokio::io::DuplexStream) -> usize {
     let io = server_carrier(wire, false).await;

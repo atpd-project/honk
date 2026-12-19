@@ -1,10 +1,10 @@
 use super::{assert_route, decision, input, object, outbound_ids};
-use crate::control::routing_matcher::RoutingPushPlan;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::routing::golden::parsed;
 use honk_config::types::DialMode;
 use honk_ebpf_common::DaeParam;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
+use honk_router::golden::parsed;
 use std::collections::HashSet;
 
 #[test]
@@ -27,7 +27,7 @@ fn parsed_predicates_match_independent_cases() {
             let plan = RoutingPushPlan::compile(&router, &outbound_ids(), mode).unwrap();
             backend.publish_routing_plan(&plan, &[]).unwrap();
             for (index, (connection, hit)) in case.samples.iter().enumerate() {
-                let key = crate::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
+                let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
                 if let Some(domain) = connection.domain.as_deref().filter(|_| has_domain) {
                     backend
                         .set_domain_ip_bitmap(&key, &router.domain_bitmap(domain).unwrap())

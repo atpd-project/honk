@@ -142,7 +142,7 @@ impl ShadowsocksHandler {
             None => {
                 let addr = format!("{}:{}", node.host(), node.port);
                 debug!("Shadowsocks: connecting to {} for target {}", addr, target);
-                crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+                honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout)
                     .connect_proxy_tcp(&addr)
                     .await?
             }

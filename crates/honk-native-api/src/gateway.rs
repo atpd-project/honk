@@ -68,20 +68,20 @@ pub struct NativeState {
     started_at: SystemTime,
     started: Instant,
     config: Arc<RwLock<Arc<Config>>>,
-    diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     stats: Arc<StatsManager>,
     tracker: Arc<ConnectionTracker>,
     pub(crate) observation: Arc<observation::NativeObservation>,
     alive_set: Arc<honk_group::alive::AliveDialerSet>,
     group_manager: honk_group::group::SharedGroupManager,
     dns: honk_dns::DnsService,
-    traffic_router: Arc<RwLock<honk_core::routing::Router>>,
-    backend: Arc<RwLock<Box<dyn honk_core::ebpf::EbpfBackend>>>,
+    traffic_router: Arc<RwLock<honk_router::Router>>,
+    backend: Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>,
     janitor_telemetry: Arc<honk_core::control::janitor::JanitorTelemetry>,
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
     control_tx: tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
-    proxy_registry: Arc<honk_core::proxy::ProxyRegistry>,
+    proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     #[cfg(feature = "tailscale")]
     tailscale_manager: Option<Arc<honk_core::tailscale::TailscaleManager>>,
     phase: watch::Receiver<EnginePhase>,
@@ -1000,9 +1000,9 @@ mod tests {
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             config,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
@@ -1068,7 +1068,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_lists_degradations_and_announces_changes() {
-        use honk_core::degradations::{Component, Issue};
+        use honk_ebpf_runtime::degradations::{Component, Issue};
         let state = state().await;
         state.observation.attach_for_test();
         assert_eq!(
@@ -1110,9 +1110,9 @@ mod tests {
     async fn runtime_projects_the_interface_binding_degradation() {
         let state = state().await;
         state.observation.attach_for_test();
-        honk_core::ebpf::interface::status::publish(
+        honk_ebpf_runtime::ebpf::interface::status::publish(
             &state.observation.degradations,
-            Some(honk_core::ebpf::interface::status::EntryState::Unsupported),
+            Some(honk_ebpf_runtime::ebpf::interface::status::EntryState::Unsupported),
         );
         let body = runtime_body(&state).await;
         let entry = &body["degradations"][0];
@@ -1406,9 +1406,9 @@ mod tests {
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
@@ -1520,14 +1520,14 @@ mod tests {
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )
         .unwrap();
-        let modes: Arc<[String]> = honk_core::routing::builtin_clash_modes().into();
+        let modes: Arc<[String]> = honk_router::builtin_clash_modes().into();
         let mode_state = Arc::new(parking_lot::RwLock::new(
             honk_core::mode::ModeState::native(modes),
         ));
@@ -1679,9 +1679,9 @@ mod tests {
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
             cfg,
-            Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-            honk_core::routing::Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )

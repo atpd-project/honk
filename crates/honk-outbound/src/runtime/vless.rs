@@ -28,7 +28,7 @@ impl VlessRuntime {
         let (h2, shared_cool, separate_cool) = match &config.multiplex {
             VlessMultiplex::Off => (None, None, None),
             VlessMultiplex::H2 { .. } => (
-                Some(Arc::new(crate::session::SessionPool::new(
+                Some(Arc::new(honk_transport::session::SessionPool::new(
                     crate::proxy::vless::mux::session_pool_config(),
                 ))),
                 None,
@@ -37,13 +37,13 @@ impl VlessRuntime {
             VlessMultiplex::Xray { tcp, udp, .. } => (
                 None,
                 tcp.map(|limit| {
-                    Arc::new(crate::session::SessionPool::new(
+                    Arc::new(honk_transport::session::SessionPool::new(
                         crate::proxy::vless::cool::session_pool_config(limit.get() as usize),
                     ))
                 }),
                 match udp {
                     VlessUdpMux::Separate(limit) => {
-                        Some(Arc::new(crate::session::SessionPool::new(
+                        Some(Arc::new(honk_transport::session::SessionPool::new(
                             crate::proxy::vless::cool::session_pool_config(limit.get() as usize),
                         )))
                     }

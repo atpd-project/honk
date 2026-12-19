@@ -34,7 +34,7 @@ use honk_provider::state::StateDb;
 use honk_provider::state::cache::CacheDb;
 
 /// Update the global WAN egress interface used by bypass-marked outbound sockets.
-pub use honk_outbound::util::set_wan_device;
+pub use honk_transport::util::set_wan_device;
 
 /// Optional platform hook resolving a client socket's owning process name.
 pub type ProcessLookupFn = Arc<dyn Fn(SocketAddr, bool) -> Option<String> + Send + Sync>;
@@ -614,13 +614,17 @@ impl InboundRouter for UserspaceRouter {
                 #[cfg(target_os = "windows")]
                 let stream = match effective_target {
                     TargetAddr::Ip(addr) => {
-                        honk_outbound::util::connect_marked_addr(*addr, None, state.connect_timeout)
-                            .await?
+                        honk_transport::util::connect_marked_addr(
+                            *addr,
+                            None,
+                            state.connect_timeout,
+                        )
+                        .await?
                     }
                     TargetAddr::Domain(host, port) => {
                         let addrs =
                             Self::resolve_domain_addrs(&state, host, *port, meta.src_addr).await?;
-                        honk_outbound::util::connect_marked_resolved(
+                        honk_transport::util::connect_marked_resolved(
                             &addrs,
                             None,
                             state.connect_timeout,

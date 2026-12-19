@@ -3,8 +3,8 @@
 
 use honk_clash_api::gateway::{self as clash_api, ClashState};
 use honk_core::control::ControlPlane;
-use honk_core::ebpf::RoutingPushPhase;
 use honk_core::mode::ModeState;
+use honk_ebpf_runtime::ebpf::RoutingPushPhase;
 
 fn canonical_socks5(
     name: &str,
@@ -53,9 +53,11 @@ fn test_dns_forwarder() -> Arc<honk_dns::forwarder::DnsForwarder> {
 fn control_plane(config: honk_config::Config) -> ControlPlane {
     ControlPlane::new(
         config,
-        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-        honk_core::routing::Router::new(&[], "direct").expect("test router"),
-        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().expect("test proxy registry")),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+        honk_router::Router::new(&[], "direct").expect("test router"),
+        Arc::new(
+            honk_outbound::proxy::ProxyRegistry::default_resolver().expect("test proxy registry"),
+        ),
         honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default())
             .expect("test DNS resolver"),
         test_dns_forwarder(),

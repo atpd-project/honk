@@ -12,7 +12,7 @@ fn identity(token: u32, generation: u64) -> PendingUdpIdentity {
             "192.0.2.10:40000".parse().unwrap(),
             "198.51.100.20:443".parse().unwrap(),
         ),
-        crate::ebpf::UdpFlowOwner::new(token, None).unwrap(),
+        honk_ebpf_runtime::ebpf::UdpFlowOwner::new(token, None).unwrap(),
         generation,
     )
 }
@@ -173,12 +173,12 @@ struct DecisionFixture {
 }
 
 fn pending_fixture(token: u32) -> DecisionFixture {
-    pending_fixture_with(token, crate::ebpf::mock::MockEbpfBackend::new())
+    pending_fixture_with(token, honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new())
 }
 
 fn pending_fixture_with(
     token: u32,
-    mut mock: crate::ebpf::mock::MockEbpfBackend,
+    mut mock: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend,
 ) -> DecisionFixture {
     let key = identity(token, 0).key;
     mock.seed_staged_udp_flow(
@@ -334,7 +334,7 @@ fn armed_direct_verdicts_are_bounded_per_flow() {
 async fn correlator_flow_slots_fail_closed_at_the_hard_cap() {
     let token = 40;
     let key = identity(token, 0).key;
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.seed_staged_udp_flow(
         &key.tuples(),
         ConnState {
@@ -467,7 +467,7 @@ async fn armed_direct_backend_wait_is_bounded_by_hold_deadline() {
 #[tokio::test]
 async fn wait_empty_includes_cleanup_blocked_on_backend() {
     let identity = identity(27, 0);
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.seed_staged_udp_flow(
         &identity.tuples(),
         retained(27, UdpDecisionState::Pending, 0),
@@ -681,7 +681,7 @@ async fn close_admission_waits_for_inflight_ingest_publication() {
 async fn backend_write_lock_cannot_extend_packet_hold_deadline() {
     let token = 25;
     let key = identity(token, 0).key;
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock.seed_staged_udp_flow(
         &key.tuples(),
         ConnState {
@@ -789,7 +789,7 @@ async fn rejected_dns_carrier_never_aborts_an_ordinary_token_incarnation() {
     let client = "192.0.2.10:40000".parse().unwrap();
     let dns = FlowKey::new(client, "198.51.100.20:53".parse().unwrap());
     let ordinary = FlowKey::new(client, "198.51.100.20:443".parse().unwrap());
-    let mut mock = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut mock = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     for key in [dns, ordinary] {
         mock.seed_staged_udp_flow(
             &key.tuples(),

@@ -1,7 +1,7 @@
 //! Closed flow vocabularies; shared by the recorder and its inert twin so
 //! engine call sites name the same types in every build.
 
-use honk_outbound::wire_enum;
+use honk_transport::wire_enum;
 
 wire_enum! {
     pub enum Network {

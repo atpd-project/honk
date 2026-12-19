@@ -136,11 +136,11 @@ pub fn try_unwrap_plain_tcp(
     }
     if (*stream)
         .as_any()
-        .is::<crate::transport_quality::tcp::ObservedTcp>()
+        .is::<honk_transport::transport_quality::tcp::ObservedTcp>()
     {
         let observed = *stream
             .into_any()
-            .downcast::<crate::transport_quality::tcp::ObservedTcp>()
+            .downcast::<honk_transport::transport_quality::tcp::ObservedTcp>()
             .expect("checked ObservedTcp");
         return match observed.try_into_tcp() {
             Ok(tcp) => Ok((tcp, None)),

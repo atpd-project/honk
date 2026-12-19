@@ -12,6 +12,7 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
+use honk_adapter::redact_sensitive_lines;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
@@ -1423,44 +1424,6 @@ fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("missing required string parameter '{key}'"))
-}
-
-fn redact_sensitive_lines(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for (idx, line) in input.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let lower = line.trim().to_ascii_lowercase();
-        let is_secret_kv = ["auth_key:", "secret:", "password:", "token:", "tskey-"]
-            .iter()
-            .any(|needle| lower.contains(needle));
-        if is_secret_kv {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted>'");
-            } else {
-                out.push_str("<redacted>");
-            }
-            continue;
-        }
-        if (lower.contains("http://") || lower.contains("https://"))
-            && (lower.contains("token=")
-                || lower.contains("key=")
-                || lower.contains("subscribe")
-                || lower.contains("substore"))
-        {
-            if let Some((lhs, _)) = line.split_once(':') {
-                out.push_str(lhs);
-                out.push_str(": '<redacted-url>'");
-            } else {
-                out.push_str("<redacted-url>");
-            }
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
 }
 
 #[cfg(test)]

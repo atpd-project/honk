@@ -105,7 +105,7 @@ impl Worker {
                 };
                 if active.subscriptions.iter().any(|other| {
                     other.id != subscription.id
-                        && honk_core::subscription::same_subscription_fetch_identity(
+                        && honk_provider::subscription::same_subscription_fetch_identity(
                             other,
                             subscription,
                         )

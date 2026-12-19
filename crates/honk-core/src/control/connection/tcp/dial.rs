@@ -11,9 +11,9 @@ pub(super) struct RouteTraffic {
 }
 
 pub(super) struct TcpDialWinner {
-    pub(super) stream: crate::proxy::ProxyStream,
+    pub(super) stream: honk_outbound::proxy::ProxyStream,
     pub(super) target: OwnedTarget,
-    pub(super) reporter: Option<crate::group::ScoreReporter>,
+    pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) route_traffic: Option<RouteTraffic>,
     #[cfg(feature = "native-api")]
     pub(super) attempt_id: Option<uuid::Uuid>,
@@ -44,7 +44,7 @@ impl ControlPlaneHandle {
         group_manager: &honk_group::group::GroupManager,
         ipver: IpVersion,
         route_revision: RouteHealthRevision,
-        feedback: &HashMap<DialKey, crate::group::ScoreAttempt>,
+        feedback: &HashMap<DialKey, honk_group::group::ScoreAttempt>,
         cold_urltest: bool,
         #[cfg(feature = "native-api")] selection_chains: &HashMap<DialKey, Vec<String>>,
         #[cfg(feature = "native-api")] native: &ConnectionObservation,
@@ -95,7 +95,7 @@ impl ControlPlaneHandle {
                         .and_then(|attempt| attempt.observer());
                     let business = match feedback
                         .as_ref()
-                        .map(crate::group::ScoreAttempt::begin)
+                        .map(honk_group::group::ScoreAttempt::begin)
                         .transpose()
                     {
                         Ok(business) => business,
@@ -129,8 +129,10 @@ impl ControlPlaneHandle {
                         let routed = candidate.uses_route_evidence();
                         move || {
                             let mut score = score.lock();
-                            let started =
-                                score.0.take().map(crate::group::ScoreBusinessGuard::start);
+                            let started = score
+                                .0
+                                .take()
+                                .map(honk_group::group::ScoreBusinessGuard::start);
                             if let Some(reporter) = &started {
                                 started_reporters.lock().push((reporter.clone(), routed));
                             }
@@ -302,7 +304,7 @@ impl ControlPlaneHandle {
                     native.tcp_deadline();
                     if runtime_generation.is_shutdown() {
                         for (reporter, _) in started_reporters.lock().iter() {
-                            reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                            reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                         }
                     } else {
                         timeout_started_score_reporters(&started_reporters);
@@ -398,7 +400,7 @@ impl ControlPlaneHandle {
                             Ok(stream) => {
                                 if generation.is_shutdown() {
                                     if let Some(reporter) = &pool_reporter {
-                                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                                     }
                                     return;
                                 }
@@ -427,14 +429,14 @@ impl ControlPlaneHandle {
                         return;
                     }
                     let pool_reporter = pool_feedback.map(|attempt| {
-                        attempt.start_warmup(crate::group::ScoreSelectionContext::aggregate(
+                        attempt.start_warmup(honk_group::group::ScoreSelectionContext::aggregate(
                             SelectionNetwork::Tcp,
                             ProbeDomain::Tcp,
                             pool_health_family,
                         ))
                     });
                     match generation
-                        .scope_dials(honk_outbound::util::connect_outbound(
+                        .scope_dials(honk_transport::util::connect_outbound(
                             &node_addr,
                             connect_timeout,
                         ))
@@ -443,7 +445,7 @@ impl ControlPlaneHandle {
                         Ok(stream) => {
                             if generation.is_shutdown() {
                                 if let Some(reporter) = &pool_reporter {
-                                    reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                    reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                                 }
                                 return;
                             }
@@ -454,7 +456,7 @@ impl ControlPlaneHandle {
                                 }
                             } else {
                                 if let Some(reporter) = &pool_reporter {
-                                    reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                                    reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                                         std::io::ErrorKind::ConnectionReset,
                                     ));
                                 }
@@ -464,9 +466,9 @@ impl ControlPlaneHandle {
                         Err(e) => {
                             if let Some(reporter) = &pool_reporter {
                                 reporter.setup_failed(if generation.is_shutdown() {
-                                    crate::group::ScoreOutcome::Shutdown
+                                    honk_group::group::ScoreOutcome::Shutdown
                                 } else {
-                                    crate::group::ScoreOutcome::from_io_error(&e)
+                                    honk_group::group::ScoreOutcome::from_io_error(&e)
                                 });
                             }
                             debug!(
@@ -546,7 +548,7 @@ impl ControlPlaneHandle {
         target: (SocketAddr, Option<String>),
         runtime_generation: &Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
         connect_timeout: Duration,
-        score_reporter: Option<crate::group::ScoreReporter>,
+        score_reporter: Option<honk_group::group::ScoreReporter>,
         health_ipver: IpVersion,
     ) {
         let (original_dst, target_domain) = target;
@@ -599,7 +601,7 @@ impl ControlPlaneHandle {
                     Ok(stream) => {
                         if generation.is_shutdown() {
                             if let Some(reporter) = &pool_reporter {
-                                reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                             }
                             return;
                         }
@@ -642,14 +644,14 @@ impl ControlPlaneHandle {
         let pool_health_family = health_ipver;
         let _ = runtime_generation.spawn_background(async move {
             let pool_reporter = pool_feedback.map(|reporter| {
-                reporter.start_warmup(crate::group::ScoreSelectionContext::aggregate(
+                reporter.start_warmup(honk_group::group::ScoreSelectionContext::aggregate(
                     SelectionNetwork::Tcp,
                     ProbeDomain::Tcp,
                     pool_health_family,
                 ))
             });
             match generation
-                .scope_dials(honk_outbound::util::connect_outbound(
+                .scope_dials(honk_transport::util::connect_outbound(
                     &node_addr,
                     connect_timeout,
                 ))
@@ -658,7 +660,7 @@ impl ControlPlaneHandle {
                 Ok(stream) => {
                     if generation.is_shutdown() {
                         if let Some(reporter) = &pool_reporter {
-                            reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                            reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                         }
                         return;
                     }
@@ -669,7 +671,7 @@ impl ControlPlaneHandle {
                         }
                     } else {
                         if let Some(reporter) = &pool_reporter {
-                            reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                            reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                                 std::io::ErrorKind::ConnectionReset,
                             ));
                         }
@@ -679,9 +681,9 @@ impl ControlPlaneHandle {
                 Err(e) => {
                     if let Some(reporter) = &pool_reporter {
                         reporter.setup_failed(if generation.is_shutdown() {
-                            crate::group::ScoreOutcome::Shutdown
+                            honk_group::group::ScoreOutcome::Shutdown
                         } else {
-                            crate::group::ScoreOutcome::from_io_error(&e)
+                            honk_group::group::ScoreOutcome::from_io_error(&e)
                         });
                     }
                     debug!("Pool deposit: connect to {} failed: {}", node_addr, e);
@@ -703,7 +705,7 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         direct_mark: Option<honk_outbound::proxy::DirectMark>,
         scope: &Arc<honk_outbound::runtime::DialScope>,
-    ) -> anyhow::Result<(crate::proxy::ProxyStream, bool)> {
+    ) -> anyhow::Result<(honk_outbound::proxy::ProxyStream, bool)> {
         let Some(route) = target.route() else {
             return Self::dial_pooled(
                 registry,
@@ -757,7 +759,7 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         direct_mark: Option<honk_outbound::proxy::DirectMark>,
         scope: &Arc<honk_outbound::runtime::DialScope>,
-    ) -> anyhow::Result<(crate::proxy::ProxyStream, bool)> {
+    ) -> anyhow::Result<(honk_outbound::proxy::ProxyStream, bool)> {
         anyhow::ensure!(
             !generation.is_shutdown(),
             "outbound runtime generation is shut down"

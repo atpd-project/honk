@@ -332,7 +332,7 @@ async fn c28_udp_reload_preserves_the_configured_probe_target() {
     ] {
         let resolver_calls = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&resolver_calls);
-        let resolver: crate::outbound::ResolveHook = Arc::new(move |_host, port| {
+        let resolver: honk_group::alive::ResolveHook = Arc::new(move |_host, port| {
             calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]) })
         });
@@ -425,7 +425,7 @@ async fn udp_dns_target_recovers_after_capacity_refusal_and_pins_success() {
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
     let held = capacity.clone().acquire_owned().await.unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
-    let resolver: crate::outbound::ResolveHook = {
+    let resolver: honk_group::alive::ResolveHook = {
         let capacity = capacity.clone();
         let calls = calls.clone();
         Arc::new(move |host, port| {
@@ -496,7 +496,7 @@ async fn udp_dns_initialization_timeout_is_neutral_and_retryable() {
     config.set_nodes(vec![node.clone()]);
     let calls = Arc::new(AtomicUsize::new(0));
     let capacity = Arc::new(tokio::sync::Semaphore::new(1));
-    let resolver: crate::outbound::ResolveHook = {
+    let resolver: honk_group::alive::ResolveHook = {
         let calls = calls.clone();
         let capacity = capacity.clone();
         Arc::new(move |_, port| {
@@ -556,7 +556,7 @@ async fn udp_dns_resolution_and_transport_share_one_deadline() {
     let mut config = Config::default();
     config.ebpf_inbound_mut().nfqueue_enable = false;
     config.set_nodes(vec![node.clone()]);
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_, port| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_, port| {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
@@ -766,10 +766,10 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
     })
     .into();
     let config = config.assemble(|_, _, _| {}).unwrap();
-    let router = crate::routing::Router::new(&config.routing.rules, "g").unwrap();
+    let router = honk_router::Router::new(&config.routing.rules, "g").unwrap();
     let mut plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(ProxyRegistry::default_resolver().unwrap()),
         honk_dns::DnsResolver::new(&Default::default()).unwrap(),
@@ -946,8 +946,8 @@ async fn fifty_ambiguous_udp_closures_preserve_sibling_route_and_bare_exit() {
     let generation = handle.runtime_registry.read().clone();
     let mut bound = Vec::new();
     for (port, family) in [(5201, IpVersion::V4), (5202, IpVersion::V6)] {
-        let context = crate::group::ScoreSelectionContext::aggregate(
-            crate::group::SelectionNetwork::Udp,
+        let context = honk_group::group::ScoreSelectionContext::aggregate(
+            honk_group::group::SelectionNetwork::Udp,
             ProbeDomain::DataUdp,
             family,
         );

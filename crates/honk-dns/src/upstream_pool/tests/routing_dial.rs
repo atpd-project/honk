@@ -315,7 +315,7 @@ async fn block_routes_fail_closed() {
                 None,
                 vec![],
                 vec![],
-                honk_outbound::bootstrap::BootstrapResolver::parse("127.0.0.1:9"),
+                honk_transport::bootstrap::BootstrapResolver::parse("127.0.0.1:9"),
                 DnsStrategy::Ipv4Only,
             )
             .unwrap()

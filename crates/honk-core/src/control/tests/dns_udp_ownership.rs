@@ -126,7 +126,7 @@ fn fixture(
         honk_outbound::proxy::ProtocolEntry::new(NodeProtocol::Socks5, handler.clone())
             .with_packet(handler),
     );
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let routing_generation = backend.routing_policy_generation() + 1;
     for (client, result) in handoffs {
         let tuples = build_tuples_key(
@@ -702,7 +702,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
     let client = super::addr("10.0.0.23:53000");
     let target = super::addr("203.0.113.53:53");
     let tuples = build_tuples_key(target.ip(), target.port(), client.ip(), client.port(), 17);
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let key: [u8; 40] = super::bytes_of(&tuples).try_into().unwrap();
     backend.routing_handoffs.lock().insert(
         key,

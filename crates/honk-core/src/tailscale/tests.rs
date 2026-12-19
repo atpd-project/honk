@@ -184,7 +184,7 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     );
     let cfg = Config::from_json_str(&cfg_str).unwrap();
     let router = Arc::new(tokio::sync::RwLock::new(
-        crate::routing::Router::from_config(&cfg.routing).unwrap(),
+        honk_router::Router::from_config(&cfg.routing).unwrap(),
     ));
     let config = Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone())));
     let cfg_nodes = cfg.nodes_vec();
@@ -198,7 +198,7 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
         .unwrap();
     let runtime_registry = runtime_registry.into_shared();
 
-    let outbounds = crate::download_route::SharedOutbounds {
+    let outbounds = honk_provider::download_route::SharedOutbounds {
         router,
         config,
         group_manager,
@@ -223,16 +223,16 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     server.await.unwrap();
 }
 
-fn outbounds_for(cfg: &honk_config::Config) -> crate::download_route::SharedOutbounds {
+fn outbounds_for(cfg: &honk_config::Config) -> honk_provider::download_route::SharedOutbounds {
     let cfg_nodes = cfg.nodes_vec();
     let (runtime_registry, _) =
         honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
             &cfg_nodes, 64, 64, 16, false, None,
         )
         .unwrap();
-    crate::download_route::SharedOutbounds {
+    honk_provider::download_route::SharedOutbounds {
         router: Arc::new(tokio::sync::RwLock::new(
-            crate::routing::Router::from_config(&cfg.routing).unwrap(),
+            honk_router::Router::from_config(&cfg.routing).unwrap(),
         )),
         config: Arc::new(tokio::sync::RwLock::new(Arc::new(cfg.clone()))),
         group_manager: honk_group::group::GroupManager::new(&cfg.groups_vec(), &cfg_nodes)
@@ -501,7 +501,7 @@ fn routing_rules_naming_a_tailscale_instance_compile() {
     .unwrap();
     cfg.ensure_builtin_nodes();
     cfg.validate().unwrap();
-    let router = crate::routing::Router::from_config(&cfg.routing).unwrap();
+    let router = honk_router::Router::from_config(&cfg.routing).unwrap();
     let plan = crate::control::ControlPlane::compile_routing_plan(&cfg, &router).unwrap();
     assert_eq!(
         plan.fallback.outbound,

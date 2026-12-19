@@ -1,12 +1,12 @@
 use super::super::connection::TcpFlowKey;
 use super::*;
-use crate::ebpf::mock::MockEbpfBackend;
-use crate::ebpf::{RetireCounts, RetireError};
 use honk_ebpf_common::conn::{
     ConnState, REDIRECT_TRACK_TIMEOUT_NS, TCP_CONN_STATE_ESTABLISHED_TIMEOUT_NS, TcpState,
     UDP_CONN_STATE_TIMEOUT_NS,
 };
 use honk_ebpf_common::{RedirectEntry, RedirectTuple, TuplesKey};
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_ebpf_runtime::ebpf::{RetireCounts, RetireError};
 
 mod admission;
 mod cadence;
@@ -515,7 +515,7 @@ async fn pinned_tcp_prefix_does_not_consume_candidate_budget() -> anyhow::Result
         match map {
             "conn" => model.conn_state_for_each_chunk(
                 JANITOR_SCAN_CHUNK,
-                &mut crate::ebpf::FlowScanCursor::default(),
+                &mut honk_ebpf_runtime::ebpf::FlowScanCursor::default(),
                 &mut |chunk| {
                     order.extend(chunk.iter().map(|(key, _)| *key));
                     true
@@ -523,7 +523,7 @@ async fn pinned_tcp_prefix_does_not_consume_candidate_budget() -> anyhow::Result
             )?,
             "redirect" => model.redirect_track_for_each_chunk(
                 JANITOR_SCAN_CHUNK,
-                &mut crate::ebpf::FlowScanCursor::default(),
+                &mut honk_ebpf_runtime::ebpf::FlowScanCursor::default(),
                 &mut |chunk| {
                     order.extend(
                         chunk
@@ -535,7 +535,7 @@ async fn pinned_tcp_prefix_does_not_consume_candidate_budget() -> anyhow::Result
             )?,
             "handoff" => model.routing_handoff_for_each_chunk(
                 JANITOR_SCAN_CHUNK,
-                &mut crate::ebpf::FlowScanCursor::default(),
+                &mut honk_ebpf_runtime::ebpf::FlowScanCursor::default(),
                 &mut |chunk| {
                     order.extend(chunk.iter().map(|(key, _)| *key));
                     true
@@ -731,7 +731,7 @@ async fn retirement_error_keeps_actual_partial_map_counts() -> anyhow::Result<()
     let mut remaining = 0;
     backend.read().await.conn_state_for_each_chunk(
         JANITOR_SCAN_CHUNK,
-        &mut crate::ebpf::FlowScanCursor::default(),
+        &mut honk_ebpf_runtime::ebpf::FlowScanCursor::default(),
         &mut |chunk| {
             remaining += chunk.len();
             true

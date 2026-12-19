@@ -2,13 +2,13 @@ use super::*;
 use crate::control::reload::ResolvedScorePlan;
 use crate::control::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use crate::control::udp_endpoint::{SourcePath, UdpTrafficEvidence};
-use crate::group::SelectionPlanMode;
 use honk_group::group::OwnedTarget;
+use honk_group::group::SelectionPlanMode;
 use honk_outbound::proxy::{DialRef, PacketRejection, dial_failure_scope};
 
 pub(super) struct PreparedEndpoint {
     pub(super) transport: PreparedEndpointTransport,
-    pub(super) reporter: Option<crate::group::ScoreReporter>,
+    pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) chain: Vec<String>,
     pub(super) evidence: Option<Arc<UdpTrafficEvidence>>,
     #[cfg(feature = "native-api")]
@@ -158,7 +158,7 @@ impl ControlPlaneHandle {
                     });
                     let reporter = feedback
                         .as_ref()
-                        .map(crate::group::ScoreAttempt::begin)
+                        .map(honk_group::group::ScoreAttempt::begin)
                         .transpose()
                         .map_err(|error| {
                             let error: anyhow::Error = error.into();
@@ -168,7 +168,7 @@ impl ControlPlaneHandle {
                             }
                             error
                         })?
-                        .map(crate::group::ScoreBusinessGuard::start);
+                        .map(honk_group::group::ScoreBusinessGuard::start);
                     let dial_started_at = std::time::Instant::now();
                     let flow_transport = async {
                         let generation = Arc::clone(&runtime_generation);

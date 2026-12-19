@@ -339,7 +339,10 @@ async fn runtime_retirement_drains_live_session_without_cutting_it() {
         "publication must not cut live streams"
     );
     generation.retire_reusable_state().await;
-    assert_eq!(session.state(), crate::session::SessionState::Draining);
+    assert_eq!(
+        session.state(),
+        honk_transport::session::SessionState::Draining
+    );
     assert!(
         !session.is_closed(),
         "pool drain must preserve live streams"
@@ -646,11 +649,11 @@ async fn speculative_udp_abort_cancels_injected_dial_without_pooling() {
         .unwrap();
     assert!(matches!(
         first,
-        crate::session::SpeculativeCheckout::Detached(_)
+        honk_transport::session::SpeculativeCheckout::Detached(_)
     ));
     assert!(matches!(
         second,
-        crate::session::SpeculativeCheckout::Detached(_)
+        honk_transport::session::SpeculativeCheckout::Detached(_)
     ));
 }
 

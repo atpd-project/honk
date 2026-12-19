@@ -48,7 +48,7 @@ async fn tcp_urltest_retries_the_same_leaf_through_the_remaining_exit() -> anyho
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
     let handle = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(ProxyRegistry::default_resolver()?),
         DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
@@ -109,8 +109,8 @@ async fn tcp_score_recovers_inside_previously_selected_nested_final() -> anyhow:
 
 #[tokio::test]
 async fn cold_urltest_refunds_unscheduled_score_work_before_relay_closes() -> anyhow::Result<()> {
-    use crate::group::SelectionNetwork;
     use honk_config::group::GroupPolicy;
+    use honk_group::group::SelectionNetwork;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -164,7 +164,7 @@ async fn cold_urltest_refunds_unscheduled_score_work_before_relay_closes() -> an
             let reporter = manager
                 .feedback_for_node(
                     leaf,
-                    crate::group::ScoreSelectionContext::aggregate(
+                    honk_group::group::ScoreSelectionContext::aggregate(
                         SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
@@ -175,7 +175,7 @@ async fn cold_urltest_refunds_unscheduled_score_work_before_relay_closes() -> an
             reporter.setup_succeeded();
             reporter.tx(1);
             reporter.rx(1);
-            reporter.finish(crate::group::ScoreOutcome::Success);
+            reporter.finish(honk_group::group::ScoreOutcome::Success);
         }
         let counts = |group| manager.score_budget_counters(group, SelectionNetwork::Tcp);
         let mut client = TcpStream::connect(target).await?;
@@ -386,7 +386,7 @@ async fn loopback_recovery(
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let handle = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -434,15 +434,15 @@ async fn loopback_recovery(
         .context("replacement did not reach its peer")?;
     if policy == honk_config::group::GroupPolicy::Score {
         assert_eq!(
-            gm.get_score_selection_for_network("proxy", crate::group::SelectionNetwork::Tcp),
+            gm.get_score_selection_for_network("proxy", honk_group::group::SelectionNetwork::Tcp),
             Some(node_a.name.clone()),
             "A must remain the ordinary winner after its failed setup"
         );
-        let context = crate::group::ScoreSelectionContext {
+        let context = honk_group::group::ScoreSelectionContext {
             target: Some(target.into()),
             target_family: Some(IpVersion::V4),
-            ..crate::group::ScoreSelectionContext::aggregate(
-                crate::group::SelectionNetwork::Tcp,
+            ..honk_group::group::ScoreSelectionContext::aggregate(
+                honk_group::group::SelectionNetwork::Tcp,
                 ProbeDomain::Tcp,
                 IpVersion::V4,
             )
@@ -501,7 +501,7 @@ fn train_score_setup(
     alternate: &Node,
     target: SocketAddr,
 ) {
-    use crate::group::{ScoreSelectionContext, ScoreSource, SelectionNetwork};
+    use honk_group::group::{ScoreSelectionContext, ScoreSource, SelectionNetwork};
     let context = ScoreSelectionContext {
         target: Some(target.into()),
         target_family: Some(IpVersion::V4),
@@ -516,7 +516,7 @@ fn train_score_setup(
             reporter.setup_succeeded();
             reporter.tx(1);
             reporter.rx(1);
-            reporter.finish(crate::group::ScoreOutcome::Success);
+            reporter.finish(honk_group::group::ScoreOutcome::Success);
         }
         for _ in 0..4 {
             let reporter = feedback
@@ -636,7 +636,7 @@ fn held_score_handle(
     ));
     let handle = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -749,7 +749,7 @@ async fn tcp_score_exhaustion_cannot_escape_selector_or_synthesize_final() -> an
 
 #[tokio::test(start_paused = true)]
 async fn tcp_urltest_retry_after_deadline_preserves_original_business() -> anyhow::Result<()> {
-    use crate::group::SelectionNetwork;
+    use honk_group::group::SelectionNetwork;
     let (handle, nodes, release, mut attempts) = held_score_handle(None, false, true);
     let retirement = support::TestRetirement::start(&handle);
     for (index, node) in nodes.iter().enumerate() {
@@ -783,7 +783,7 @@ async fn tcp_urltest_retry_after_deadline_preserves_original_business() -> anyho
 
 #[tokio::test]
 async fn tcp_urltest_retry_after_score_reload_requires_committed_pool() -> anyhow::Result<()> {
-    use crate::group::SelectionNetwork;
+    use honk_group::group::SelectionNetwork;
     let (handle, nodes, release, mut attempts) = held_score_handle(None, false, true);
     let retirement = support::TestRetirement::start(&handle);
     for (index, node) in nodes.iter().enumerate() {

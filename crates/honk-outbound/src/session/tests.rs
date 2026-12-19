@@ -2,8 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::*;
+use honk_transport::session::*;
 
+#[path = "tests/admission.rs"]
 mod admission;
 
 #[derive(Debug)]

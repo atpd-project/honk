@@ -1,6 +1,6 @@
 use super::*;
-use crate::routing::Router;
 use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_router::Router;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -15,12 +15,12 @@ fn socket_registration_failure_prevents_host_dns_bind() {
         return;
     }
     struct Refuse;
-    impl honk_outbound::util::SocketRegistrar for Refuse {
+    impl honk_transport::util::SocketRegistrar for Refuse {
         fn register(&self, _: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
             Err(io::Error::from_raw_os_error(libc::ENOSPC))
         }
     }
-    let _guard = honk_outbound::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
+    let _guard = honk_transport::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
     let error = bind_udp_listener("127.0.0.1:0".parse().unwrap()).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
 }
@@ -95,7 +95,7 @@ fn controller_with_config(
     let controller = Arc::new(DnsController::new(
         forwarder,
         Arc::new(tokio::sync::RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(tokio::sync::RwLock::new(
             Router::new(&[], "direct").expect("test traffic router"),

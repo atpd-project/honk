@@ -125,7 +125,7 @@ impl BoundDnsListener {
         stats: Arc<StatsManager>,
         drain: Arc<DrainTracker>,
         native: Option<Arc<crate::observe::Observation>>,
-        diagnostics: crate::config_diagnostics::SharedDiagnostics,
+        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     ) -> io::Result<DnsListener> {
         let Self { tcp, udp, .. } = self;
         let address = match (&tcp, &udp) {
@@ -306,7 +306,7 @@ fn bind_udp_listener(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
         socket2::Domain::IPV6
     };
     let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    honk_outbound::util::register_socket(&socket)?;
+    honk_transport::util::register_socket(&socket)?;
     if addr.is_ipv6() && addr.ip().is_unspecified() {
         socket.set_only_v6(false)?;
     }
@@ -367,7 +367,7 @@ async fn run_udp_supervisor(
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
     native: Option<Arc<crate::observe::Observation>>,
-    diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut batch = super::sockets::UdpRecvBatch::new()?;
     let mut children = JoinSet::new();
@@ -698,7 +698,8 @@ async fn run_tcp_supervisor(
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
     #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native-api")] diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    #[cfg(feature = "native-api")]
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut children = JoinSet::new();
     let mut failure = None;

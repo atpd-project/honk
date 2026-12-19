@@ -1,6 +1,6 @@
 use super::*;
-use crate::ebpf::{RetireKind, UdpDecisionCommitResult, retire_fixture};
-use crate::netlink::{FAM_V4, FAM_V6, PROTO_STATIC, ROUTE_UNICAST, SCOPE_UNIVERSE};
+use honk_ebpf_runtime::ebpf::{RetireKind, UdpDecisionCommitResult, retire_fixture};
+use honk_ebpf_runtime::netlink::{FAM_V4, FAM_V6, PROTO_STATIC, ROUTE_UNICAST, SCOPE_UNIVERSE};
 use honk_outbound::proxy::ProxyRegistry;
 use std::io::{Read, Write};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -46,7 +46,7 @@ fn policy_targets(fixture: &NetworkFixture) -> [IpAddr; 2] {
         IpAddr::V4(Ipv4Addr::new(203, 0, 113, 53)),
         "2001:db8:99::53".parse().unwrap(),
     ];
-    let mut netlink = crate::netlink::NlSock::new().unwrap();
+    let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
     let (wan, _) = netlink.get_link("hrwan0").unwrap();
     for destination in targets {
         let (family, bytes, gateway, prefix) = match destination {
@@ -68,7 +68,7 @@ fn policy_targets(fixture: &NetworkFixture) -> [IpAddr; 2] {
             ),
         };
         in_netns(&fixture.resolver_ns, || {
-            let mut resolver = crate::netlink::NlSock::new().unwrap();
+            let mut resolver = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
             let (lo, _) = resolver.get_link("lo").unwrap();
             resolver.addr_op(true, lo, family, &bytes, prefix).unwrap();
         });
@@ -298,7 +298,7 @@ fn direct_socket_marks_route_v4_v6_tcp_udp_without_socket_identity_or_recapture(
 #[ignore = "requires root, Linux 6.12+, HONK_ROUTING_TEST_OBJECT, and isolated netns support"]
 fn wan_global_bypass_is_exact_and_pending_tokens_never_bypass() {
     isolated(|| {
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         let (lo, _) = netlink.get_link("lo").unwrap();
         netlink.set_link_up(lo, true).unwrap();
         let mut backend = RealEbpfBackend::load_routing_test_fixture(
@@ -461,7 +461,7 @@ fn wan_direct_udp_retirement_reselects_marks_on_the_same_tuple() {
         }
         // The old mark cannot reach the native receiver. A post-retirement dial
         // must apply the new mark before its route lookup, not just update metadata.
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         for family in [FAM_V4, FAM_V6] {
             netlink
                 .add_rule_fwmark(family, RULE_MARK, !SKB_MARK_RESERVED_MASK, POLICY_TABLE)

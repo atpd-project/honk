@@ -456,7 +456,7 @@ async fn a_forced_group_with_a_strict_resolver_never_falls_back_to_system_dns() 
     ) {
         return;
     }
-    honk_outbound::bootstrap::set_global(None);
+    honk_transport::bootstrap::set_global(None);
     let (routing, _, _) = scored_routing();
     let family = |route| match route {
         crate::download_route::Route::Proxy { feedback, .. } => {

@@ -8,7 +8,7 @@ const WAIT: Duration = Duration::from_secs(20);
 impl ControlPlane {
     pub(crate) fn tc_health_fixture(
         config: Config,
-        mut backend: crate::ebpf::real::RealEbpfBackend,
+        mut backend: honk_ebpf_runtime::ebpf::real::RealEbpfBackend,
     ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let udp_recovery = config
@@ -101,7 +101,7 @@ impl Fixture {
         let router = Router::from_config(&config.routing)?;
         let dns_router = Arc::new(honk_dns::routing::DnsRouter::new_with_modes(
             &config.dns,
-            &crate::routing::builtin_clash_modes(),
+            &honk_router::builtin_clash_modes(),
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
@@ -111,7 +111,7 @@ impl Fixture {
                 Some(proxy.clone()),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_outbound::bootstrap::BootstrapResolver::parse(
+                honk_transport::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
@@ -147,7 +147,7 @@ impl Fixture {
         let obs = crate::observe::Observation::for_test(&config);
         let mut plane = ControlPlane::new_with_upstream_pool(
             config,
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router,
             proxy,
             forwarder,
@@ -161,7 +161,7 @@ impl Fixture {
             .await;
         plane.init_cache_db(state, None).await;
         plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-            crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
+            crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
         )));
         plane.start_datapath_flags_coordinator()?;
         let phase = plane.observe_phase();
@@ -339,8 +339,9 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
     let socket = unsafe { std::net::UdpSocket::from_raw_fd(read.into_raw_fd()) };
     socket.set_nonblocking(true).unwrap();
     let socket = tokio::net::UdpSocket::from_std(socket).unwrap();
-    let ebpf: RwLock<Box<dyn EbpfBackend>> =
-        RwLock::new(Box::new(crate::ebpf::mock::MockEbpfBackend::new()));
+    let ebpf: RwLock<Box<dyn EbpfBackend>> = RwLock::new(Box::new(
+        honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
+    ));
     let mut batch = sockets::UdpRecvBatch::new().unwrap();
     assert!(
         super::enable_receive_trace(&ebpf, &mut batch, &socket)
@@ -352,10 +353,10 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
 #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
 #[test]
 fn udp_trace_is_reported_until_a_listener_generation_traces() {
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let reason = || {
         degradations
-            .get(crate::degradations::Component::UdpTrace)
+            .get(honk_ebpf_runtime::degradations::Component::UdpTrace)
             .map(|issue| issue.reason)
     };
     for (unavailable, expected) in [
@@ -371,7 +372,7 @@ fn udp_trace_is_reported_until_a_listener_generation_traces() {
     assert_eq!(reason(), None);
 }
 
-async fn mock_plane(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlane {
+async fn mock_plane(backend: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend) -> ControlPlane {
     let plane = crate::control::tests::support::control_plane(Config::default());
     *plane.ebpf.write().await = Box::new(backend);
     plane
@@ -379,11 +380,11 @@ async fn mock_plane(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlane
 
 #[tokio::test]
 async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow::Result<()> {
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let observed = backend.quiesce_datapath_ready.clone();
     let mut plane = mock_plane(backend).await;
     plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-        crate::mode::ModeState::native(crate::routing::builtin_clash_modes().into()),
+        crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
     )));
     plane.start_datapath_flags_coordinator()?;
     plane.initialize_datapath_flags(true, true).await?;
@@ -403,7 +404,7 @@ async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow
 
 #[tokio::test]
 async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> {
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let detached = backend.detach_calls.clone();
     let mut plane = mock_plane(backend).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
@@ -430,7 +431,7 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
 #[cfg(feature = "clash-api")]
 #[tokio::test(start_paused = true)]
 async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
-    let mut plane = mock_plane(crate::ebpf::mock::MockEbpfBackend::new()).await;
+    let mut plane = mock_plane(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
     *plane.ui_download.lock().await = Some(
         crate::control::ui_download::UiDownloadTask::from_handle(tokio::spawn(async move {

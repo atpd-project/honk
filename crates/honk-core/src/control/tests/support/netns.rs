@@ -25,9 +25,9 @@ impl TcpOutbound for KernelTcpDial {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let stream = honk_outbound::util::connect_marked_addr(
+        let stream = honk_transport::util::connect_marked_addr(
             target,
-            Some(honk_outbound::util::bypass_mark()),
+            Some(honk_transport::util::bypass_mark()),
             connect_timeout,
         )
         .await?;
@@ -149,7 +149,7 @@ pub(in crate::control::tests) fn build_lab(
     enter_lab_namespaces()?;
     let client_netns = fresh_test_netns();
     let server_netns = fresh_test_netns();
-    let mut netlink = crate::netlink::NlSock::new()?;
+    let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
     let (lo, _) = netlink.get_link("lo")?;
     netlink.set_link_up(lo, true)?;
     for (host, edge, namespace, ip) in [
@@ -190,7 +190,7 @@ pub(in crate::control::tests) fn lab_config(node: &honk_config::node::Node) -> h
 }
 
 pub(in crate::control::tests) fn add_address(
-    netlink: &mut crate::netlink::NlSock,
+    netlink: &mut honk_ebpf_runtime::netlink::NlSock,
     index: u32,
     name: &str,
     ip: IpAddr,
@@ -243,7 +243,7 @@ pub(in crate::control::tests) fn pinned_hash_snapshot<K: aya::Pod, V: aya::Pod>(
         "unexpected pinned hash layout for {name}"
     );
     let mut snapshot = Vec::new();
-    crate::ebpf::real::syscall::scan_lookup_batch::<K, V>(
+    honk_ebpf_runtime::ebpf::real::syscall::scan_lookup_batch::<K, V>(
         data.fd().as_fd().as_raw_fd(),
         name,
         elem_flags,

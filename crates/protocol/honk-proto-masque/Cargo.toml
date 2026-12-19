@@ -9,7 +9,6 @@ authors.workspace = true
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-proto-tailscale = { workspace = true, features = ["tailscale"] }
 honk-tailscale.workspace = true
 honk-transport.workspace = true
 anyhow.workspace = true

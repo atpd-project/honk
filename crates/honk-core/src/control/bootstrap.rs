@@ -10,7 +10,7 @@ pub(crate) struct PreparedControlPlane {
     effective_log_file: Option<PathBuf>,
     tx: mpsc::Sender<ControlCommand>,
     rx: mpsc::Receiver<ControlCommand>,
-    alive_set: Arc<crate::outbound::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     outbound_id_map: Arc<parking_lot::RwLock<super::OutboundHealthIndex>>,
     group_manager: SharedGroupManager,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
@@ -38,7 +38,7 @@ impl PreparedControlPlane {
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
         #[cfg(not(feature = "dns-syslog"))]
-        crate::audit::validate_config(&config.log)?;
+        honk_dns::audit::validate_config(&config.log)?;
         config.validate_assembled()?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
         anyhow::ensure!(
@@ -49,12 +49,12 @@ impl PreparedControlPlane {
             dns_socket_budget.limit() <= resource_budget.dns_sockets,
             "DNS socket admission exceeds its descriptor partition"
         );
-        honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
+        honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
         let (tx, rx) = mpsc::channel(256);
         let effective_log_file = crate::logging::resolved_log_file_path(&config, None);
 
         let alive_set = Arc::new(
-            crate::outbound::AliveDialerSet::new()
+            honk_group::alive::AliveDialerSet::new()
                 .with_so_mark(config.ebpf_inbound().effective_so_mark()),
         );
         let direct_target = direct_check_addr(config.routing.default_domain_resolver_server());
@@ -188,7 +188,7 @@ impl ControlPlane {
                 Some(Arc::clone(&proxy_registry)),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_outbound::bootstrap::BootstrapResolver::parse(
+                honk_transport::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
@@ -236,7 +236,7 @@ impl ControlPlane {
         dns_forwarder: std::sync::Arc<honk_dns::forwarder::DnsForwarder>,
         dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
         resource_budget: ResourceBudget,
-        degradations: Arc<crate::degradations::Degradations>,
+        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> anyhow::Result<Self> {
         let prepared = PreparedControlPlane::prepare(
             config,
@@ -252,7 +252,7 @@ impl ControlPlane {
     pub(crate) fn finish_with_ebpf(
         prepared: PreparedControlPlane,
         mut ebpf: Box<dyn EbpfBackend>,
-        degradations: Arc<crate::degradations::Degradations>,
+        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> anyhow::Result<Self> {
         let PreparedControlPlane {
             config,
@@ -275,7 +275,7 @@ impl ControlPlane {
         } = prepared;
         ebpf.validate_runtime_config(&config)?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
-        let (dns_audit, dns_audit_worker) = crate::audit::DnsAuditWorker::start(&config)?;
+        let (dns_audit, dns_audit_worker) = honk_dns::audit::DnsAuditWorker::start(&config)?;
         ebpf.publish_routing_plan(&initial_routing_plan, &[])
             .map_err(|error| anyhow::anyhow!("publish initial routing policy: {error:#}"))?;
         pinned_groups.publish_route_health_with_udp(config.runtime().udp_check_dns.as_deref());
@@ -326,7 +326,7 @@ impl ControlPlane {
             let controller = dns_controller.clone();
             let make_hook =
                 move |controller: std::sync::Arc<crate::control::dns_control::DnsController>| {
-                    let hook: crate::outbound::ResolveHook =
+                    let hook: honk_group::alive::ResolveHook =
                         Arc::new(move |host: String, port: u16| {
                             let controller = controller.clone();
                             Box::pin(async move {
@@ -348,7 +348,7 @@ impl ControlPlane {
             dns_audit: dns_audit_worker,
             config: config_arc,
             diagnostics: std::sync::Arc::new(parking_lot::RwLock::new(
-                crate::config_diagnostics::ActiveDiagnostics::default(),
+                honk_provider::config_diagnostics::ActiveDiagnostics::default(),
             )),
             reload_lock: tokio::sync::Mutex::new(()),
             log_files: LogFiles {
@@ -557,7 +557,7 @@ impl ControlPlane {
 }
 
 fn install_url_member_resolver(
-    alive_set: &crate::outbound::AliveDialerSet,
+    alive_set: &honk_group::alive::AliveDialerSet,
     group_manager: SharedGroupManager,
     #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
 ) {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::ebpf::{UdpDecisionCommitResult, UdpDecisionTransition};
+use honk_ebpf_runtime::ebpf::{UdpDecisionCommitResult, UdpDecisionTransition};
 
 fn fixture() -> (RealEbpfBackend, TproxyListeners) {
     let (mut backend, _, listeners) = publish(&[rule(
@@ -144,12 +144,12 @@ fn a_batched_tuple_is_fenced_once_and_every_transition_rechecks_its_state() {
             47002,
         );
         let requests = [
-            crate::ebpf::UdpDecisionCommit {
+            honk_ebpf_runtime::ebpf::UdpDecisionCommit {
                 key,
                 token,
                 transition: UdpDecisionTransition::ArmDirect(0),
             },
-            crate::ebpf::UdpDecisionCommit {
+            honk_ebpf_runtime::ebpf::UdpDecisionCommit {
                 key,
                 token,
                 transition: UdpDecisionTransition::Block,
@@ -182,7 +182,7 @@ fn a_batched_tuple_is_fenced_once_and_every_transition_rechecks_its_state() {
         assert!(
             backend
                 .hash_lookup::<_, honk_ebpf_common::conn::RetirementFence>(
-                    crate::ebpf::RETIRE_FENCE_MAP,
+                    honk_ebpf_runtime::ebpf::RETIRE_FENCE_MAP,
                     &key
                 )
                 .unwrap()
@@ -204,7 +204,7 @@ fn a_batch_release_failure_reports_error_after_all_successful_mutations() {
                 "198.51.100.20".parse().unwrap(),
                 port,
             );
-            requests.push(crate::ebpf::UdpDecisionCommit {
+            requests.push(honk_ebpf_runtime::ebpf::UdpDecisionCommit {
                 key,
                 token,
                 transition: UdpDecisionTransition::ActivateProxy(2, 0),
@@ -235,7 +235,7 @@ fn a_batch_release_failure_reports_error_after_all_successful_mutations() {
         assert!(
             backend
                 .hash_lookup::<_, honk_ebpf_common::conn::RetirementFence>(
-                    crate::ebpf::RETIRE_FENCE_MAP,
+                    honk_ebpf_runtime::ebpf::RETIRE_FENCE_MAP,
                     &requests[0].key
                 )
                 .unwrap()
@@ -244,7 +244,7 @@ fn a_batch_release_failure_reports_error_after_all_successful_mutations() {
         assert!(
             backend
                 .hash_lookup::<_, honk_ebpf_common::conn::RetirementFence>(
-                    crate::ebpf::RETIRE_FENCE_MAP,
+                    honk_ebpf_runtime::ebpf::RETIRE_FENCE_MAP,
                     &requests[1].key
                 )
                 .unwrap()

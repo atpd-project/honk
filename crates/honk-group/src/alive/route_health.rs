@@ -5,7 +5,7 @@ use crate::group::{DialKey, GroupManager};
 use honk_config::node::MAX_CHAIN_HOPS;
 use honk_config::route::Route;
 use honk_outbound::SharedError;
-use honk_outbound::shared_error::next_episode;
+use honk_transport::shared_error::next_episode;
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Weak};

@@ -218,10 +218,13 @@ pub trait WarmableOutbound: Send + Sync {
 pub trait ProbeableOutbound: Send + Sync {
     async fn test_connectivity(&self, node: &Node) -> bool {
         let addr = format!("{}:{}", node.host(), node.port);
-        use crate::dialer::Dialer as _;
-        match crate::dialer::OutboundDialer::from_node(node, std::time::Duration::from_secs(3))
-            .dial_tcp(&addr)
-            .await
+        use honk_transport::dialer::Dialer as _;
+        match honk_transport::dialer::OutboundDialer::from_node(
+            node,
+            std::time::Duration::from_secs(3),
+        )
+        .dial_tcp(&addr)
+        .await
         {
             Ok(_stream) => true,
             Err(e) => {

@@ -1,8 +1,9 @@
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::client::{HonkApiClient, encode_path_segment, redact_sensitive_lines};
+use crate::client::{HonkApiClient, encode_path_segment};
 use crate::config::McpConfig;
+use honk_adapter::redact_sensitive_lines;
 
 #[derive(Clone, Copy)]
 pub struct ToolSpec {

@@ -1,6 +1,6 @@
 use super::*;
 use honk_dns::{DnsService, forwarder::parse_dns_question, runtime::DnsServiceProvider};
-use honk_outbound::bootstrap::{NodeHostLookup, NodeHostResolver};
+use honk_transport::bootstrap::{NodeHostLookup, NodeHostResolver};
 use sha2::{Digest, Sha256};
 use std::{io::ErrorKind, net::Ipv4Addr};
 use tokio::{
@@ -263,7 +263,7 @@ async fn captured_chain_probes_use_and_close_private_physical_entry_sessions() {
         &dns,
     )));
     state.dns = DnsService::with_provider(Arc::clone(&probe_dns));
-    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::new(LiveBootstrap)));
+    honk_transport::bootstrap::set_node_host_resolver(Some(Arc::new(LiveBootstrap)));
     let registry = state.runtime_registry.read().clone();
     let live_front = registry.get(&front_id).unwrap();
     let warm = state

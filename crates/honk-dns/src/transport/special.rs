@@ -176,7 +176,7 @@ async fn exchange_udp_once(
     } else {
         "0.0.0.0:0".parse().expect("v4 bind")
     };
-    let std_sock = honk_outbound::util::marked_udp_socket(bind_addr)?;
+    let std_sock = honk_transport::util::marked_udp_socket(bind_addr)?;
     let sock = UdpSocket::from_std(std_sock)?;
     sock.connect(target).await?;
     sock.send(raw_query).await?;

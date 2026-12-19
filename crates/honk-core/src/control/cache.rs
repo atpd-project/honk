@@ -80,8 +80,8 @@ impl ControlPlane {
             Err(error) => {
                 warn!(%error, "state cache unavailable; continuing without persistence");
                 self.degradations.set(
-                    crate::degradations::Component::StateCache,
-                    crate::degradations::Issue {
+                    honk_ebpf_runtime::degradations::Component::StateCache,
+                    honk_ebpf_runtime::degradations::Issue {
                         code: "state_cache_unavailable",
                         message: "The state cache could not be opened; Selector choices and delay history are not kept across restarts.",
                         reason: error.reason(),
@@ -414,7 +414,7 @@ mod tests {
         assert!(
             plane
                 .degradations
-                .get(crate::degradations::Component::StateCache)
+                .get(honk_ebpf_runtime::degradations::Component::StateCache)
                 .is_some()
         );
     }
@@ -437,7 +437,7 @@ mod tests {
             assert_eq!(
                 crate::runtime::startup_clash_mode(
                     plane.mode_db().as_deref(),
-                    &crate::routing::builtin_clash_modes(),
+                    &honk_router::builtin_clash_modes(),
                     "Direct"
                 ),
                 mode
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(
             crate::runtime::startup_clash_mode(
                 db.as_deref(),
-                &crate::routing::builtin_clash_modes(),
+                &honk_router::builtin_clash_modes(),
                 "Direct"
             ),
             "Direct"

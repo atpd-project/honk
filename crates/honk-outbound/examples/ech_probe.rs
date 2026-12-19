@@ -10,7 +10,7 @@
 //!   ech_probe www.baidu.com 223.5.5.5:53   # no ECH keys: GREASE only
 
 use honk_config::node::Node;
-use honk_outbound::{bootstrap, tls};
+use honk_transport::{bootstrap, tls};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::main]

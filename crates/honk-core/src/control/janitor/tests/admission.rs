@@ -24,7 +24,7 @@ async fn tick_publishes_conn_pressure_without_using_auxiliary_pressure() -> anyh
         (exit, true),
         (exit - 1, false),
     ] {
-        let deletes = crate::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed);
+        let deletes = honk_ebpf_runtime::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed);
         state.gauge.calibrate(occupancy, 0, 0, deletes);
         janitor.tick(&mut state, start, None).await?;
         assert_eq!(pressure.load(Ordering::Relaxed), expected);

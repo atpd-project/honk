@@ -251,7 +251,7 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             let router = Router::from_config(&config.routing).unwrap();
             ControlPlane::new(
                 config.clone(),
-                Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(ProxyRegistry::default_resolver().unwrap()),
                 DnsResolver::new(&Default::default()).unwrap(),

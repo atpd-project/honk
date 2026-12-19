@@ -338,9 +338,9 @@ impl DnsForwarder {
             let sock2 = new_asis_socket_with_mark(destination, |socket| {
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 {
-                    honk_outbound::util::set_mark_best_effort(
+                    honk_transport::util::set_mark_best_effort(
                         socket,
-                        honk_outbound::util::bypass_mark(),
+                        honk_transport::util::bypass_mark(),
                         Some(destination.ip()),
                     )
                 }
@@ -394,9 +394,9 @@ impl DnsForwarder {
         crate::observe::flows::dns::transport("tcp", "tcp");
         let deadline = tokio::time::Instant::now() + self.dial_timeout;
         let _permit = self.socket_budget.acquire_until(deadline).await?;
-        let mut stream = honk_outbound::util::connect_marked_addr(
+        let mut stream = honk_transport::util::connect_marked_addr(
             destination,
-            Some(honk_outbound::util::bypass_mark()),
+            Some(honk_transport::util::bypass_mark()),
             deadline.saturating_duration_since(tokio::time::Instant::now()),
         )
         .await

@@ -8,12 +8,12 @@ use honk_config::Config;
 #[cfg(all(feature = "ebpf", target_os = "android"))]
 use super::process::raise_memlock_rlimit;
 use super::process::request_reload_file;
-#[cfg(feature = "ebpf")]
-use crate::DEFAULT_BPF_OBJECT;
 use crate::VERSION;
 #[cfg(feature = "ebpf")]
-use crate::ebpf;
-use crate::platform;
+use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
+#[cfg(feature = "ebpf")]
+use honk_ebpf_runtime::ebpf;
+use honk_platform as platform;
 use honk_provider::state;
 
 #[derive(clap::Subcommand, Debug)]
@@ -263,9 +263,9 @@ pub async fn handle_clash_command_with_native(
         ClashCommand::Delay { node, url } => {
             let config = read_config()?;
             config.validate()?;
-            honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
-            honk_outbound::bootstrap::set_global(
-                honk_outbound::bootstrap::BootstrapResolver::parse(
+            honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
+            honk_transport::bootstrap::set_global(
+                honk_transport::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),
                 ),
             );
@@ -287,7 +287,7 @@ pub async fn handle_clash_command_with_native(
 
             let start = std::time::Instant::now();
             let timeout = Duration::from_secs(5);
-            match honk_outbound::util::connect_outbound(&addr, timeout).await {
+            match honk_transport::util::connect_outbound(&addr, timeout).await {
                 Ok(stream) => {
                     let elapsed = start.elapsed();
                     drop(stream);

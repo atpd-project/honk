@@ -82,7 +82,7 @@ pub(super) async fn get_outbound_stats(
     let pool = s.connection_pool.ready_metrics();
     let tcp = s.stats.tcp_snapshot();
     let udp = s.stats.udp_snapshot();
-    let dns = honk_core::stats::dns::dns_snapshot();
+    let dns = honk_dns::stats::dns_snapshot();
     let warm = s
         .stats
         .warm_snapshot(&s.runtime_registry.read().clone(), &s.connection_pool);

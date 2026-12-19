@@ -39,7 +39,7 @@ pub struct DnsEndpoint {
     /// Custom HTTP request headers for DoH / DoH3 upstreams.
     pub headers: BTreeMap<String, String>,
     literal_ip: Option<IpAddr>,
-    bootstrap_resolver: Option<honk_outbound::bootstrap::BootstrapResolver>,
+    bootstrap_resolver: Option<honk_transport::bootstrap::BootstrapResolver>,
     resolved_addr: Option<SocketAddr>,
     strategy: DnsStrategy,
 }
@@ -65,7 +65,7 @@ impl DnsEndpoint {
         address: &str,
         protocol: DnsProtocol,
         tls_server_name: Option<&str>,
-        bootstrap_resolver: Option<honk_outbound::bootstrap::BootstrapResolver>,
+        bootstrap_resolver: Option<honk_transport::bootstrap::BootstrapResolver>,
         strategy: DnsStrategy,
     ) -> anyhow::Result<Self> {
         let address = address.trim();
@@ -177,18 +177,18 @@ impl DnsEndpoint {
             });
         }
         let (families, credits) = match self.strategy {
-            DnsStrategy::Ipv4Only => (honk_outbound::bootstrap::QueryFamilies::Ipv4Only, 1),
-            DnsStrategy::Ipv6Only => (honk_outbound::bootstrap::QueryFamilies::Ipv6Only, 1),
+            DnsStrategy::Ipv4Only => (honk_transport::bootstrap::QueryFamilies::Ipv4Only, 1),
+            DnsStrategy::Ipv6Only => (honk_transport::bootstrap::QueryFamilies::Ipv6Only, 1),
             DnsStrategy::PreferIpv6 => (
-                honk_outbound::bootstrap::QueryFamilies::Both { prefer_v6: true },
+                honk_transport::bootstrap::QueryFamilies::Both { prefer_v6: true },
                 2,
             ),
             DnsStrategy::PreferIpv4 | DnsStrategy::Both => (
-                honk_outbound::bootstrap::QueryFamilies::Both { prefer_v6: false },
+                honk_transport::bootstrap::QueryFamilies::Both { prefer_v6: false },
                 2,
             ),
         };
-        let resolved = honk_outbound::bootstrap::resolve_records_with_admission(
+        let resolved = honk_transport::bootstrap::resolve_records_with_admission(
             self.bootstrap_resolver,
             &self.host,
             families,
@@ -406,9 +406,9 @@ mod tests {
             .unwrap()
         };
         let old_resolver =
-            honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{old}")).unwrap();
+            honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{old}")).unwrap();
         let replacement_resolver =
-            honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{replacement}"))
+            honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{replacement}"))
                 .unwrap();
 
         // When
@@ -434,7 +434,8 @@ mod tests {
         ];
         let server = spawn_bootstrap_server(ipv4, Some(ipv6), 6).await;
         let resolver =
-            honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{server}")).unwrap();
+            honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{server}"))
+                .unwrap();
 
         let prefer_v4 = DnsEndpoint::parse_with_resolver(
             "dual.test:853",
@@ -495,7 +496,7 @@ mod tests {
         use tokio::net::UdpSocket;
 
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&format!(
+        let resolver = honk_transport::bootstrap::BootstrapResolver::parse(&format!(
             "udp://{}",
             silent.local_addr().unwrap()
         ))
@@ -597,7 +598,7 @@ mod tests {
         use tokio::net::UdpSocket;
 
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&format!(
+        let resolver = honk_transport::bootstrap::BootstrapResolver::parse(&format!(
             "udp://{}",
             silent.local_addr().unwrap()
         ))
@@ -664,7 +665,8 @@ mod tests {
         ];
         let server = spawn_bootstrap_server(ipv4, Some(ipv6), 2).await;
         let resolver =
-            honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{server}")).unwrap();
+            honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{server}"))
+                .unwrap();
         let budget = DnsSocketBudget::new(1);
         for (strategy, expected) in [
             (DnsStrategy::Ipv4Only, SocketAddr::from((ipv4, 853))),

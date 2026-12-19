@@ -138,7 +138,9 @@ impl Wire {
         let mut address: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         address.sll_family = libc::AF_PACKET as _;
         address.sll_protocol = (libc::ETH_P_ALL as u16).to_be();
-        address.sll_ifindex = crate::netlink::NlSock::new()?.get_link(interface)?.0 as _;
+        address.sll_ifindex = honk_ebpf_runtime::netlink::NlSock::new()?
+            .get_link(interface)?
+            .0 as _;
         ensure!(
             unsafe {
                 libc::bind(

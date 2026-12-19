@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use honk_core::control::janitor::JanitorTelemetrySnapshot;
-use honk_core::degradations::{Component, Degradation as RuntimeDegradation};
-use honk_core::ebpf::{
+use honk_ebpf_runtime::degradations::{Component, Degradation as RuntimeDegradation};
+use honk_ebpf_runtime::ebpf::{
     DatapathAttachment, DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation,
     DatapathFlagsSnapshot, DatapathKind, DatapathMapEntry, DatapathMapPressure,
     DatapathObservation, DatapathObservationError, DatapathProgramDetail,
@@ -1028,7 +1028,7 @@ pub(super) fn x_honk_capability() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honk_core::ebpf::{DatapathAttachment, EbpfBackend, mock::MockEbpfBackend};
+    use honk_ebpf_runtime::ebpf::{DatapathAttachment, EbpfBackend, mock::MockEbpfBackend};
 
     #[test]
     fn mock_admission_never_claims_kernel_activity() {
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn conn_state_entries_saturate_and_stay_within_capacity() {
-        use honk_core::ebpf::conn_state_entries;
+        use honk_ebpf_runtime::ebpf::conn_state_entries;
         assert_eq!(conn_state_entries(10, 3, 2, Some(100)), 5);
         assert_eq!(conn_state_entries(3, 5, 4, Some(100)), 0);
         assert_eq!(conn_state_entries(u64::MAX, 0, 0, Some(100)), 100);
@@ -1220,7 +1220,7 @@ mod tests {
 
     #[test]
     fn auxiliary_maps_have_no_warning_band() {
-        use honk_core::ebpf::{DatapathMapPressure, gauge_map_pressure};
+        use honk_ebpf_runtime::ebpf::{DatapathMapPressure, gauge_map_pressure};
         assert_eq!(
             gauge_map_pressure("CONN_STATE_MAP", 75, 100),
             DatapathMapPressure::Warning
@@ -1243,7 +1243,7 @@ mod tests {
             serde_json::to_value(detail(observation.clone(), "instance", true, false)).unwrap();
         assert!(body.get("vpn_server_bypass").is_none());
 
-        observation.vpn_server_bypass = Some(honk_core::ebpf::VpnServerBypassObservation {
+        observation.vpn_server_bypass = Some(honk_ebpf_runtime::ebpf::VpnServerBypassObservation {
             enabled: true,
             ready: false,
             interface: None,
@@ -1255,7 +1255,7 @@ mod tests {
         assert_eq!(bypass["ready"], false);
         assert!(bypass["interface"].is_null());
 
-        observation.vpn_server_bypass = Some(honk_core::ebpf::VpnServerBypassObservation {
+        observation.vpn_server_bypass = Some(honk_ebpf_runtime::ebpf::VpnServerBypassObservation {
             enabled: true,
             ready: true,
             interface: Some("tun0".to_owned()),

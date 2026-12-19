@@ -3,8 +3,8 @@ use crate::connection_tracker::ConnectionTracker;
 use crate::control::connection::TcpFlowPins;
 use crate::control::janitor::BpfJanitor;
 use crate::control::retirement_worker::{RetirementPort, spawn_retirement_worker};
-use crate::ebpf::{FlowExpiryHint, UdpFlowOwner, mock::MockEbpfBackend};
 use honk_ebpf_common::conn::UDP_CONN_STATE_TIMEOUT_NS;
+use honk_ebpf_runtime::ebpf::{FlowExpiryHint, UdpFlowOwner, mock::MockEbpfBackend};
 
 const OLD_TOKEN: u32 = 22;
 const OLD_INCARNATION: u64 = 7;

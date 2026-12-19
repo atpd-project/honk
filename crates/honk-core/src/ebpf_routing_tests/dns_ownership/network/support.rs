@@ -44,7 +44,7 @@ impl NetworkFixture {
         let client_ns = fresh_netns();
         let resolver_ns = fresh_netns();
         let daens_ns = fresh_netns();
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         netlink.add_veth_pair("hrlan0", "hrclient0").unwrap();
         netlink.add_veth_pair("hrwan0", "hrresolver0").unwrap();
         let daemon_link = netlink.add_link_pair("hrdae0", "hrpeer0").unwrap();
@@ -105,21 +105,29 @@ impl NetworkFixture {
                 std::fs::write(format!("/proc/sys/net/ipv4/conf/{scope}/accept_local"), "1")
                     .unwrap();
             }
-            let mut routes = crate::netlink::NlSock::new().unwrap();
+            let mut routes = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
             let (lo, _) = routes.get_link("lo").unwrap();
             let (peer, _) = routes.get_link("hrpeer0").unwrap();
             routes
-                .neigh_replace(peer, crate::netlink::FAM_V4, &[169, 254, 81, 1], &dae0_mac)
+                .neigh_replace(
+                    peer,
+                    honk_ebpf_runtime::netlink::FAM_V4,
+                    &[169, 254, 81, 1],
+                    &dae0_mac,
+                )
                 .unwrap();
             routes
                 .neigh_replace(
                     peer,
-                    crate::netlink::FAM_V6,
+                    honk_ebpf_runtime::netlink::FAM_V6,
                     &"fd82::1".parse::<Ipv6Addr>().unwrap().octets(),
                     &dae0_mac,
                 )
                 .unwrap();
-            for family in [crate::netlink::FAM_V4, crate::netlink::FAM_V6] {
+            for family in [
+                honk_ebpf_runtime::netlink::FAM_V4,
+                honk_ebpf_runtime::netlink::FAM_V6,
+            ] {
                 routes
                     .add_rule_fwmark(family, TPROXY_MARK, !DNS_ROUTE_MARK_MASK, 100)
                     .unwrap();
@@ -127,9 +135,9 @@ impl NetworkFixture {
                     .add_route(
                         family,
                         100,
-                        crate::netlink::ROUTE_LOCAL,
-                        crate::netlink::SCOPE_HOST,
-                        crate::netlink::PROTO_STATIC,
+                        honk_ebpf_runtime::netlink::ROUTE_LOCAL,
+                        honk_ebpf_runtime::netlink::SCOPE_HOST,
+                        honk_ebpf_runtime::netlink::PROTO_STATIC,
                         None,
                         None,
                         Some(lo),
@@ -293,7 +301,7 @@ impl NetworkFixture {
 
 fn configure_link(netns: &OwnedFd, name: &str, v4: [u8; 4], v6: [u8; 16]) {
     in_netns(netns, || {
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         let (loopback, _) = netlink.get_link("lo").unwrap();
         let (ifindex, _) = netlink.get_link(name).unwrap();
         netlink.set_link_up(loopback, true).unwrap();
@@ -484,7 +492,7 @@ pub(super) fn recv_marked(socket: &UdpSocket) -> (Vec<u8>, SocketAddr, u32) {
 
 fn add_default_routes(netns: &OwnedFd, name: &str, v4_gateway: [u8; 4], v6_gateway: [u8; 16]) {
     in_netns(netns, || {
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         let (ifindex, _) = netlink.get_link(name).unwrap();
         netlink
             .add_route(
@@ -548,7 +556,7 @@ fn tun(name: &str, flags: libc::c_int, link_type: Option<u16>) -> std::fs::File 
             std::io::Error::last_os_error()
         );
     }
-    let mut netlink = crate::netlink::NlSock::new().unwrap();
+    let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
     let ifindex = nix::net::if_::if_nametoindex(name).unwrap();
     netlink.set_link_up(ifindex, true).unwrap();
     file

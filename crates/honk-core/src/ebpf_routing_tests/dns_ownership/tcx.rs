@@ -3,7 +3,7 @@ use super::*;
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
 fn deferred_ingress_executes_generation_current_at_commit() {
-    use crate::ebpf::interface::TcProgram;
+    use honk_ebpf_runtime::ebpf::interface::TcProgram;
 
     isolated(|| {
         let mut backend = RealEbpfBackend::load_routing_test_fixture_with_programs(

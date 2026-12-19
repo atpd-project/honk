@@ -2,10 +2,8 @@ use std::sync::Arc;
 
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 
-use crate::routing::{
-    CompiledPredicate, ConnectionInfo, Router, SharedMatchers, builtin_clash_modes,
-};
 use honk_dns::routing::DnsRouter;
+use honk_router::{CompiledPredicate, ConnectionInfo, Router, SharedMatchers, builtin_clash_modes};
 
 fn make_conn(process_name: Option<&str>, mac: Option<&str>) -> ConnectionInfo {
     ConnectionInfo {
@@ -137,7 +135,7 @@ fn terminal_direct_mark_capacity_counts_distinct_terminal_marks_only() {
     }
     let router = Router::new(&rules, "direct").unwrap();
     let ids = std::collections::HashMap::from([("direct".into(), 0), ("proxy".into(), 2)]);
-    let plan = crate::control::routing_matcher::RoutingPushPlan::compile(
+    let plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
         &router,
         &ids,
         honk_config::types::DialMode::Ip,

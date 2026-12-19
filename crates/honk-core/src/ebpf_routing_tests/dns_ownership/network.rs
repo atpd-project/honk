@@ -377,7 +377,7 @@ fn dns_l3_tun_v4_v6_udp_local_and_forwarded_policy_carriers() {
 fn marked_loopback_backend_survives_lan_hook_without_exempting_other_marks() {
     for bypass_mark in [DAE_BYPASS_MARK, 0x200, 0] {
         isolated(move || {
-            let mut netlink = crate::netlink::NlSock::new().unwrap();
+            let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
             let (lo, _) = netlink.get_link("lo").unwrap();
             netlink.set_link_up(lo, true).unwrap();
             let param = DaeParam {

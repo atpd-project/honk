@@ -631,14 +631,15 @@ fn netns_udp_receive_trace_preserves_batch_slots_and_lifetime() -> anyhow::Resul
     use socket2::Protocol;
     std::thread::spawn(|| -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
-                let (bpf, trace) = crate::ebpf::real::receive_trace::ReceiveTrace::load_for_test()?;
+                let (bpf, trace) =
+                    honk_ebpf_runtime::ebpf::real::receive_trace::ReceiveTrace::load_for_test()?;
                 for address in [addr("127.0.0.1:0"), addr("[::1]:0")] {
                     for native in [false, true] {
                         let receiver = build_tproxy_udp(address, false, true)?;
@@ -742,7 +743,7 @@ fn netns_udp_receive_trace_preserves_batch_slots_and_lifetime() -> anyhow::Resul
 fn netns_transparent_udp_batches_preserve_queued_packet_marks() -> anyhow::Result<()> {
     std::thread::spawn(|| -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()

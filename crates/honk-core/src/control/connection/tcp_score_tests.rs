@@ -32,7 +32,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 let router = Router::from_config(&config.routing)?;
                 let plane = ControlPlane::new(
                     config,
-                    Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                    Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                     router,
                     Arc::new(ProxyRegistry::default_resolver()?),
                     DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
@@ -52,7 +52,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 let seed = manager
                     .feedback_for_node(
                         nodes[0].id,
-                        crate::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::ScoreSelectionContext::aggregate(
                             SelectionNetwork::Tcp,
                             ProbeDomain::Tcp,
                             IpVersion::V4,
@@ -63,7 +63,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 seed.setup_succeeded();
                 seed.tx(1);
                 seed.rx(1);
-                seed.finish(crate::group::ScoreOutcome::Success);
+                seed.finish(honk_group::group::ScoreOutcome::Success);
                 let mut client = TcpStream::connect(destination).await?;
                 let (accepted, source) = listener.accept().await?;
                 crate::control::tests::store_active_tcp_flow(&handle, destination, source).await?;
@@ -151,12 +151,12 @@ fn pending_warm_refill_refunds_trial_without_starting_business() {
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     };
-    let manager = crate::group::GroupManager::new(&[group], &nodes);
+    let manager = honk_group::group::GroupManager::new(&[group], &nodes);
     // Trials only serve challengers trailing the selection's completions.
     let seed = manager
         .feedback_for_node(
             nodes[0].id,
-            crate::group::ScoreSelectionContext::aggregate(
+            honk_group::group::ScoreSelectionContext::aggregate(
                 SelectionNetwork::Tcp,
                 ProbeDomain::Tcp,
                 IpVersion::V4,
@@ -167,7 +167,7 @@ fn pending_warm_refill_refunds_trial_without_starting_business() {
     seed.setup_succeeded();
     seed.tx(1);
     seed.rx(1);
-    seed.finish(crate::group::ScoreOutcome::Success);
+    seed.finish(honk_group::group::ScoreOutcome::Success);
     let context = tcp_score_context("192.0.2.1:443".parse().unwrap(), None, IpVersion::V4);
     let mut plan = manager.selection_plan_for_target("score", &context);
     let attempt = plan.entries[0].feedback.take().unwrap();
@@ -183,7 +183,7 @@ fn pending_warm_refill_refunds_trial_without_starting_business() {
     warm.setup_succeeded();
     warm.tx(1);
     warm.rx(1);
-    warm.finish(crate::group::ScoreOutcome::Success);
+    warm.finish(honk_group::group::ScoreOutcome::Success);
     let refill = warm.start_warmup(context);
     refill.setup_succeeded();
     refill.finish_setup_only();
@@ -203,7 +203,7 @@ fn pending_warm_refill_refunds_trial_without_starting_business() {
 
 #[tokio::test]
 async fn client_reset_preserves_score_availability_but_upstream_reset_revokes_target() {
-    use crate::group::{ScoreOutcome, ScoreVerificationState};
+    use honk_group::group::{ScoreOutcome, ScoreVerificationState};
     use std::sync::atomic::AtomicU64;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -225,7 +225,8 @@ async fn client_reset_preserves_score_availability_but_upstream_reset_revokes_ta
                 nodes: vec![node.id],
                 ..Default::default()
             };
-            let manager = crate::group::GroupManager::new(&[group], std::slice::from_ref(&node));
+            let manager =
+                honk_group::group::GroupManager::new(&[group], std::slice::from_ref(&node));
             let address = "127.0.0.1:443".parse().unwrap();
             let context = tcp_score_context(address, None, IpVersion::V4);
             let feedback = manager.feedback_for_node(node.id, context.clone()).unwrap();
@@ -355,7 +356,7 @@ fn tcp_score_context_uses_target_family_not_health_family() {
     assert_eq!(context.health_family, IpVersion::V6);
     assert_eq!(
         context.target,
-        Some(crate::group::ScoreTarget::domain("example.com", 443))
+        Some(honk_group::group::ScoreTarget::domain("example.com", 443))
     );
 }
 
@@ -460,7 +461,7 @@ fn timeout_helper_finishes_started_reporter_before_abort_drop() {
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     };
-    let manager = crate::group::GroupManager::new(&[group], &nodes);
+    let manager = honk_group::group::GroupManager::new(&[group], &nodes);
     let context = tcp_score_context("192.0.2.1:443".parse().unwrap(), None, IpVersion::V4);
     let feedback = manager
         .feedback_for_node(nodes[0].id, context.clone())

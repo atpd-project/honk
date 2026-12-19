@@ -2,7 +2,7 @@ use super::overflow::{OverflowAction, SESSION_OVERFLOW_HARD_CAP};
 use super::padding::{PaddingInstruction, write_padded};
 use super::writer::{WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES, write_batch};
 use super::*;
-use crate::session::ManagedSession as _;
+use honk_transport::session::ManagedSession as _;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt;
 mod overflow_runtime;

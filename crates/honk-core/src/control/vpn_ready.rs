@@ -1,13 +1,13 @@
 //! VPN server bypass readiness detection and UDP flow re-decision.
 
-use crate::ebpf::{
-    EbpfBackend, FlowScanCursor, RETIRE_BATCH_CAPACITY, RetireKind, RetireOutcome, RetireRequest,
-};
 use honk_ebpf_common::conn::ConnState;
 use honk_ebpf_common::dae_ip::In6Addr;
 use honk_ebpf_common::{
     ROUTING_META_FLAG_PUBLISHED, ROUTING_META_FLAG_VPN_BYPASS, ROUTING_META_FLAG_WAN_USERSPACE,
     TuplesKey,
+};
+use honk_ebpf_runtime::ebpf::{
+    EbpfBackend, FlowScanCursor, RETIRE_BATCH_CAPACITY, RetireKind, RetireOutcome, RetireRequest,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -211,7 +211,7 @@ fn read_interface_candidates() -> Vec<InterfaceCandidateInfo> {
 /// Read default route output interface indexes across non-local tables.
 #[cfg(feature = "ebpf")]
 fn read_default_route_ifindexes() -> HashSet<u32> {
-    crate::netlink::NlSock::new()
+    honk_ebpf_runtime::netlink::NlSock::new()
         .and_then(|mut nl| nl.default_route_ifindexes())
         .unwrap_or_else(|err| {
             warn!(%err, "failed to read default routes for VPN readiness");
@@ -533,11 +533,11 @@ impl VpnWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ebpf::mock::MockEbpfBackend;
     use honk_ebpf_common::conn::ConnState;
     use honk_ebpf_common::{
         OutboundIndex, RoutingMeta, RoutingMetaData, TuplesKey, UdpDecisionState,
     };
+    use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn key_bytes(key: &TuplesKey) -> [u8; 40] {

@@ -1091,7 +1091,7 @@ async fn doh_connector_rejects_http1_only_server() {
         acceptor.accept(tcp).await
     });
     let connector =
-        honk_outbound::tls::build_dns_connector(true, super::doh::DOH_ALPN_WIRE).unwrap();
+        honk_transport::tls::build_dns_connector(true, super::doh::DOH_ALPN_WIRE).unwrap();
     let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
 
     let result = connector.connect("localhost", tcp).await;

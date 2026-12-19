@@ -123,7 +123,7 @@ async fn first_public_hop(target: Ipv4Addr) -> io::Result<Option<Ipv4Addr>> {
 
 #[cfg(unix)]
 fn probe_socket(target: Ipv4Addr, port: u16) -> io::Result<std::net::UdpSocket> {
-    let socket = honk_outbound::util::marked_udp_socket(SocketAddr::V4(SocketAddrV4::new(
+    let socket = honk_transport::util::marked_udp_socket(SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::UNSPECIFIED,
         0,
     )))?;

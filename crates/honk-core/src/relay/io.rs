@@ -6,7 +6,7 @@ pub(crate) struct ClientIoError;
 
 #[derive(Debug)]
 pub(super) struct RelayError {
-    error: std::io::Error,
+    pub(super) error: std::io::Error,
     client: bool,
 }
 

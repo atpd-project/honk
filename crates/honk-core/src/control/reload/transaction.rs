@@ -1,5 +1,5 @@
 use super::*;
-use crate::config_diagnostics::DiagnosticUpdate;
+use honk_provider::config_diagnostics::DiagnosticUpdate;
 
 #[cfg(test)]
 pub(in crate::control) struct PreDnsPublicationHookGuard<'a> {
@@ -43,7 +43,7 @@ pub fn rebase_subscription_nodes(
     for subscription in candidate.subscriptions.iter_mut().filter(|sub| sub.enabled) {
         let candidate_id = subscription.id;
         if let Some(previous) = current.subscriptions.iter().find(|previous| {
-            crate::subscription::same_subscription_fetch_identity(previous, subscription)
+            honk_provider::subscription::same_subscription_fetch_identity(previous, subscription)
                 && !matched_previous.contains(&previous.id)
         }) {
             matched_previous.insert(previous.id);
@@ -91,7 +91,7 @@ impl ControlPlane {
     pub(in crate::control) async fn apply_runtime_config(
         &self,
         mut new_config: Config,
-        diagnostics: crate::config_diagnostics::DiagnosticBuckets,
+        diagnostics: honk_provider::config_diagnostics::DiagnosticBuckets,
         drain: &DrainTracker,
     ) -> ReloadOutcome {
         let _reload = self.reload_lock.lock().await;
@@ -122,7 +122,7 @@ impl ControlPlane {
         mut new_config: Config,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
-        authorizations: &mut crate::subscription::SubscriptionAuthorizations,
+        authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
         #[cfg(feature = "native-api")] sources: Option<&crate::configuration::SourceUpdate>,
         #[cfg(feature = "native-api")] expected_group_revision: Option<&str>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
@@ -180,7 +180,7 @@ impl ControlPlane {
     pub async fn reload_runtime_config(
         &self,
         new_config: Config,
-        diagnostics: crate::config_diagnostics::DiagnosticBuckets,
+        diagnostics: honk_provider::config_diagnostics::DiagnosticBuckets,
     ) -> bool {
         // A candidate equal to the admitted active configuration has already
         // passed exactly these checks; re-deriving 512 node identities on an
@@ -201,7 +201,7 @@ impl ControlPlane {
         mut new_config: Config,
         drain: &DrainTracker,
         diagnostic_update: DiagnosticUpdate,
-        authorizations: Option<&mut crate::subscription::SubscriptionAuthorizations>,
+        authorizations: Option<&mut honk_provider::subscription::SubscriptionAuthorizations>,
         #[cfg(feature = "native-api")] sources: Option<&crate::configuration::SourceUpdate>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
         if let Err(error) = self.ebpf.read().await.validate_runtime_config(&new_config) {
@@ -234,7 +234,7 @@ impl ControlPlane {
             }
         }
         if let Err(error) =
-            crate::subscription::validate_subscription_ids(&new_config.subscriptions)
+            honk_provider::subscription::validate_subscription_ids(&new_config.subscriptions)
         {
             warn!(%error, "reload rejected: invalid subscription ids");
             return Ok(ReloadOutcome::Rejected);
@@ -253,7 +253,7 @@ impl ControlPlane {
                 .map(|configuration| configuration.prepare_accept(sources))
         });
         if authorizations.is_none()
-            && !crate::subscription::same_subscription_worker_set(
+            && !honk_provider::subscription::same_subscription_worker_set(
                 &current_config.subscriptions,
                 &new_config.subscriptions,
             )
@@ -482,7 +482,7 @@ impl ControlPlane {
         // Build the candidate completely before mutating live state. Network lists
         // the live traffic router already holds keep its matchers, even when only
         // the DNS router rebuilds.
-        let mut shared = crate::routing::SharedMatchers::default();
+        let mut shared = honk_router::SharedMatchers::default();
         shared.offer(current_router.ip_matchers());
         let new_router = if reuse_routing_state {
             current_router
@@ -576,7 +576,7 @@ impl ControlPlane {
             .default_domain_resolver_server()
             .to_owned();
         let direct_target = super::direct_check_addr(&bootstrap);
-        let bootstrap_resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&bootstrap);
+        let bootstrap_resolver = honk_transport::bootstrap::BootstrapResolver::parse(&bootstrap);
         let new_plan = if reuse_routing_state {
             Arc::clone(&old_plan)
         } else {
@@ -659,10 +659,9 @@ impl ControlPlane {
             handle
         };
         #[cfg(test)]
-        self.ebpf
-            .write()
-            .await
-            .mark_datapath_flags_write_origin(crate::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue);
+        self.ebpf.write().await.mark_datapath_flags_write_origin(
+            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue,
+        );
         if let Err(error) = datapath_flags.fence_nfqueue().await {
             error!(error = %format_args!("{error:#}"), "failed to fence NFQUEUE before reload");
             self.close_and_drain_pending_udp_admission().await;
@@ -762,10 +761,16 @@ impl ControlPlane {
                 if routing_publication_needed {
                     let mut new_domain_routes = new_projection
                         .iter()
-                        .map(|(ip, bitmap)| (crate::ebpf::maps::ip_addr_to_lpm_key(*ip), *bitmap))
+                        .map(|(ip, bitmap)| {
+                            (
+                                honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(*ip),
+                                *bitmap,
+                            )
+                        })
                         .collect::<Vec<_>>();
-                    new_domain_routes
-                        .sort_unstable_by_key(|(key, _)| crate::ebpf::maps::lpm_key_bytes(key));
+                    new_domain_routes.sort_unstable_by_key(|(key, _)| {
+                        honk_ebpf_runtime::ebpf::maps::lpm_key_bytes(key)
+                    });
                     if let Err(error) = ebpf.publish_routing_plan(&new_plan, &new_domain_routes) {
                         match publish_group_connectivity(ebpf.as_mut(), &old_connectivity) {
                             Ok(()) => error!(
@@ -863,9 +868,13 @@ impl ControlPlane {
                 }
                 publication.commit();
                 *router_guard = new_router;
-                crate::ebpf::record_pname_routing(&router_guard, &**ebpf, &self.degradations);
+                honk_ebpf_runtime::ebpf::record_pname_routing(
+                    &router_guard,
+                    &**ebpf,
+                    &self.degradations,
+                );
                 *config_guard = Arc::new(new_config);
-                honk_outbound::tls::set_tls_fragment(
+                honk_transport::tls::set_tls_fragment(
                     config_guard.runtime().tls_fragment,
                     &config_guard.runtime().tls_fragment_length,
                     &config_guard.runtime().tls_fragment_interval,
@@ -946,7 +955,7 @@ impl ControlPlane {
                 .remove_by_node(honk_config::config::DIRECT_NODE_ID);
         }
 
-        honk_outbound::bootstrap::set_global(bootstrap_resolver);
+        honk_transport::bootstrap::set_global(bootstrap_resolver);
         self.alive_set.set_direct_check_addr(direct_target);
         // No new generation-owned work may start on the old snapshot. Its
         // DNS runtime still owns it until old leases and transports retire;
@@ -972,10 +981,9 @@ impl ControlPlane {
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf
-            .write()
-            .await
-            .mark_datapath_flags_write_origin(crate::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue);
+        self.ebpf.write().await.mark_datapath_flags_write_origin(
+            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+        );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, message = "failed to reopen NFQUEUE after reload");
             self.close_and_drain_pending_udp_admission().await;
@@ -1001,7 +1009,7 @@ impl ControlPlane {
         self.datapath_healthy
             .store(true, std::sync::atomic::Ordering::Release);
         self.stop_reload_rejection_if_healthy(drain);
-        crate::platform::reclaim_heap_pages();
+        honk_platform::reclaim_heap_pages();
         Ok(ReloadOutcome::Committed {
             generation: generation.get(),
         })
@@ -1019,10 +1027,9 @@ impl ControlPlane {
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf
-            .write()
-            .await
-            .mark_datapath_flags_write_origin(crate::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue);
+        self.ebpf.write().await.mark_datapath_flags_write_origin(
+            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+        );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, "failed to reopen NFQUEUE after rejected reload");
             self.close_and_drain_pending_udp_admission().await;

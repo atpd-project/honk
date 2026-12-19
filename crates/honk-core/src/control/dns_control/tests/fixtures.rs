@@ -69,7 +69,7 @@ fn controller_for_upstream_and_config(
     DnsController::new(
         forwarder,
         Arc::new(RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(RwLock::new(
             Router::new(&[], "direct").expect("test router"),
@@ -100,15 +100,15 @@ pub(super) fn projection_controller(
         )
         .unwrap(),
     );
-    let plan = crate::control::routing_matcher::RoutingPushPlan::compile(
+    let plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
         &router,
         &std::collections::HashMap::from([("direct".to_owned(), 0)]),
         honk_config::types::DialMode::Domain,
     )
     .unwrap();
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     backend.publish_routing_plan(&plan, &[]).unwrap();
-    let ebpf: Arc<RwLock<Box<dyn crate::ebpf::EbpfBackend>>> =
+    let ebpf: Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>> =
         Arc::new(RwLock::new(Box::new(backend)));
     let runtime = honk_dns::runtime::DnsRuntime::new(honk_dns::runtime::DnsRuntimeParts {
         generation: honk_dns::runtime::RuntimeGeneration::new(1),
@@ -190,7 +190,7 @@ pub(super) fn snapshot_controller(forwarder: Arc<DnsForwarder>) -> Arc<DnsContro
     Arc::new(DnsController::new(
         forwarder,
         Arc::new(RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(RwLock::new(
             Router::new(&[], "direct").expect("test router"),

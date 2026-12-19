@@ -365,7 +365,7 @@ fn native_traffic_overflow_is_unknown_not_wrapped() {
 #[test]
 fn native_counters_retain_kind_and_full_width_across_config_changes() {
     let stats = StatsManager::new();
-    let old_groups = crate::group::GroupManager::new(
+    let old_groups = honk_group::group::GroupManager::new(
         &[honk_config::group::Group {
             name: "shared".into(),
             ..Default::default()
@@ -380,7 +380,7 @@ fn native_counters_retain_kind_and_full_width_across_config_changes() {
     old.active_connections.store(wide, Ordering::Relaxed);
     old.errors.store(wide, Ordering::Relaxed);
     old.add_bytes(wide, wide + 1);
-    let new_groups = crate::group::GroupManager::new(
+    let new_groups = honk_group::group::GroupManager::new(
         &[],
         &[honk_config::node::Node {
             name: "shared".into(),

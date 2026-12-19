@@ -152,7 +152,7 @@ impl From<RoutingHandoffEntry> for HandoffResult {
 
 impl HandoffResult {
     fn captured(
-        backend: &dyn crate::ebpf::EbpfBackend,
+        backend: &dyn honk_ebpf_runtime::ebpf::EbpfBackend,
         key: &TuplesKey,
         entry: RoutingHandoffEntry,
         #[cfg(feature = "native-api")] observation: &ConnectionObservation,
@@ -354,11 +354,15 @@ impl Drop for LocalPin {
 
 struct FlowPin {
     local: Option<LocalPin>,
-    kernel: Option<crate::ebpf::TcpPin>,
+    kernel: Option<honk_ebpf_runtime::ebpf::TcpPin>,
 }
 
 impl FlowPin {
-    fn new(pins: Arc<TcpFlowPins>, key: TcpFlowKey, kernel: crate::ebpf::TcpPin) -> Self {
+    fn new(
+        pins: Arc<TcpFlowPins>,
+        key: TcpFlowKey,
+        kernel: honk_ebpf_runtime::ebpf::TcpPin,
+    ) -> Self {
         pins.retain(key);
         Self {
             local: Some(LocalPin {
@@ -378,7 +382,7 @@ impl FlowPin {
         let native = self
             .kernel
             .take()
-            .map(crate::ebpf::TcpPin::release)
+            .map(honk_ebpf_runtime::ebpf::TcpPin::release)
             .unwrap_or(Ok(()));
         match (local, native) {
             (Ok(()), Ok(())) => Ok(()),
@@ -415,7 +419,7 @@ impl TcpFlowGuard {
         pins: Arc<TcpFlowPins>,
         tracker: Arc<ConnectionTracker>,
         retirement: Arc<crate::control::retirement_worker::RetirementPort>,
-        kernel: crate::ebpf::TcpPin,
+        kernel: honk_ebpf_runtime::ebpf::TcpPin,
     ) -> Self {
         let pin_key = TcpFlowKey::from_tuples(&tuples);
         Self {
@@ -678,7 +682,7 @@ impl ControlPlaneHandle {
     pub(super) async fn lookup_udp_handoff(
         &self,
         tuples: &TuplesKey,
-        owner: crate::ebpf::UdpFlowOwner,
+        owner: honk_ebpf_runtime::ebpf::UdpFlowOwner,
         #[cfg(feature = "native-api")] observation: &ConnectionObservation,
     ) -> anyhow::Result<(Option<HandoffResult>, Option<UdpGroupProof>)> {
         let backend = self.ebpf.read().await;
@@ -737,7 +741,10 @@ impl ControlPlaneHandle {
                 &tuples,
                 Arc::clone(&self.retirement.pin_errors),
             ) {
-                Err(error) if retries > 0 && error.is::<crate::ebpf::TcpChildProofPending>() => {
+                Err(error)
+                    if retries > 0
+                        && error.is::<honk_ebpf_runtime::ebpf::TcpChildProofPending>() =>
+                {
                     retries -= 1;
                     drop(backend);
                     tokio::time::sleep(Self::CHILD_PROOF_RETRY_DELAY).await;
@@ -910,7 +917,7 @@ mod tcp_flow_lifecycle_tests;
 #[cfg(all(test, feature = "native-api"))]
 #[test]
 fn handoff_capture_follows_admission_without_changing_authority() {
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let entry = RoutingHandoffEntry {
         result: honk_ebpf_common::RoutingResult {
             outbound: 2,

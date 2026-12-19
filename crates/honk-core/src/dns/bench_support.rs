@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use honk_config::Config;
 use tokio::sync::Mutex;
 
-use super::projection::{ProjectionReplacementBenchmark, RoutingProjectionSnapshot};
 use honk_dns::cache::{CacheKey, DnsCache, OperationKind};
 use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
 use honk_dns::planner::{RequestScope, UpstreamTag};
@@ -15,6 +14,7 @@ use honk_dns::routing::DnsRouter;
 use honk_dns::runtime::{
     DnsRuntime, DnsRuntimeParts, DnsServiceProvider, RuntimeGeneration, RuntimeTransport,
 };
+use honk_ebpf_runtime::projection::{ProjectionReplacementBenchmark, RoutingProjectionSnapshot};
 use honk_router::Router;
 
 pub struct CacheKeyBenchmarkInput {

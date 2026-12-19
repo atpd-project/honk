@@ -235,7 +235,7 @@ async fn udp_prefer_ipv6_falls_back_to_ipv4_and_reuses_winner() {
     });
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(2).await;
     let resolver =
-        honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
+        honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
     let upstream = make_upstream(
         "dual",
         &format!("dual.test:{}", upstream_address.port()),
@@ -293,7 +293,7 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     });
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(2).await;
     let resolver =
-        honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
+        honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
     let node = Node {
         outbound: honk_config::node::OutboundConfig::from_protocol(
             honk_config::types::NodeProtocol::Direct,
@@ -357,7 +357,7 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
 async fn doh3_explicit_udp443_refusal_stops_resolved_route_fallback() {
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(2).await;
     let resolver =
-        honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
+        honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
     let mut denied = Node {
         name: "denied-vision".into(),
         address: "127.0.0.1:443".into(),
@@ -464,7 +464,7 @@ async fn udp_warm_pool_answers_after_bootstrap_stops() {
     });
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(2).await;
     let resolver =
-        honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
+        honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
     let upstream = make_upstream(
         "warm",
         &format!("warm.test:{}", upstream_address.port()),
@@ -530,7 +530,7 @@ async fn udp_closed_current_rebuilds_without_alternate_attempt() {
     let address = server.local_addr().unwrap();
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(4).await;
     let resolver =
-        honk_outbound::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
+        honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
     let upstream = make_upstream(
         "rebuild",
         &format!("rebuild.test:{}", address.port()),

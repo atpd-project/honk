@@ -200,12 +200,12 @@ impl Outbounds<'_> {
         let resolved = match (host_ip, strict_resolver) {
             (Some(ip), _) => Ok(vec![ip]),
             (None, Some(resolver)) => {
-                match honk_outbound::bootstrap::BootstrapResolver::parse(resolver) {
+                match honk_transport::bootstrap::BootstrapResolver::parse(resolver) {
                     Some(resolver) => resolver.query(host).await,
                     None => Err(std::io::ErrorKind::NotFound.into()),
                 }
             }
-            (None, None) => honk_outbound::bootstrap::resolve(host).await,
+            (None, None) => honk_transport::bootstrap::resolve(host).await,
         };
         let resolved_ip = resolved
             .ok()
@@ -796,11 +796,11 @@ pub async fn fetch_direct(request: &Request<'_>) -> Result<Reply, &'static str> 
         Err(_) => {
             let resolved = match request.bootstrap {
                 Some(bootstrap) => {
-                    let resolver = honk_outbound::bootstrap::BootstrapResolver::parse(bootstrap)
+                    let resolver = honk_transport::bootstrap::BootstrapResolver::parse(bootstrap)
                         .ok_or("bootstrap_unavailable")?;
                     timeout_at(by, resolver.query(host)).await
                 }
-                None => timeout_at(by, honk_outbound::bootstrap::resolve(host)).await,
+                None => timeout_at(by, honk_transport::bootstrap::resolve(host)).await,
             };
             resolved
                 .map_err(|_| "download_timeout")?
@@ -825,9 +825,9 @@ async fn connect_direct(
 ) -> Result<tokio::net::TcpStream, &'static str> {
     timeout_at(
         by,
-        honk_outbound::util::connect_marked_resolved(
+        honk_transport::util::connect_marked_resolved(
             addresses,
-            Some(honk_outbound::util::bypass_mark()),
+            Some(honk_transport::util::bypass_mark()),
             by.saturating_duration_since(Instant::now()),
         ),
     )

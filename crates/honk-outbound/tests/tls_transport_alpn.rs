@@ -120,8 +120,8 @@ fn node(transport: &str, alpn: &[&str]) -> Node {
 async fn observe(mode: &str, transport: &str, alpn: &[&str]) -> ObservedHandshake {
     let (cert, key) = server_cert();
     let (port, server) = spawn_server(&cert, &key);
-    honk_outbound::tls::set_tls_mode(mode);
-    let connector = honk_outbound::tls::build_connector(&node(transport, alpn)).unwrap();
+    honk_transport::tls::set_tls_mode(mode);
+    let connector = honk_transport::tls::build_connector(&node(transport, alpn)).unwrap();
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -134,7 +134,7 @@ async fn connector_applies_explicit_alpn_and_preserves_profile_defaults() {
     let _mode_lock = TLS_MODE_LOCK.lock().await;
     let oversized = "x".repeat(256);
     let error =
-        honk_outbound::tls::build_connector(&node("tcp", &[oversized.as_str()])).unwrap_err();
+        honk_transport::tls::build_connector(&node("tcp", &[oversized.as_str()])).unwrap_err();
     assert!(matches!(
         error.downcast_ref::<ConfigError>(),
         Some(ConfigError::Validation(_))
@@ -215,9 +215,9 @@ async fn connector_applies_explicit_alpn_and_preserves_profile_defaults() {
 #[tokio::test]
 async fn chrome_133_imitate_selects_new_alps_codepoint() {
     let _mode_lock = TLS_MODE_LOCK.lock().await;
-    honk_outbound::tls::set_utls_imitate("chrome_133");
+    honk_transport::tls::set_utls_imitate("chrome_133");
     let observed = observe("utls", "tcp", &["h2"]).await;
-    honk_outbound::tls::set_utls_imitate("chrome_auto");
+    honk_transport::tls::set_utls_imitate("chrome_auto");
     assert_eq!(observed.hello.alps, None);
     assert_eq!(
         observed.hello.alps_new.as_deref(),
@@ -303,7 +303,7 @@ async fn trojan_grpc_tls_negotiates_h2_and_exchanges_payload() {
                     driver.await.unwrap();
                 });
 
-                honk_outbound::tls::set_tls_mode(mode);
+                honk_transport::tls::set_tls_mode(mode);
                 let mut node = node("grpc", &[]);
                 node.host = "127.0.0.1".into();
                 node.port = address.port();

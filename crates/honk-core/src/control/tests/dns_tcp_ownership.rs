@@ -11,7 +11,7 @@ where
 {
     std::thread::spawn(move || -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()
@@ -100,7 +100,7 @@ where
     config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.runtime_mut().preconnect_node_count = 0;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     if let Some((outbound, must)) = route {
         let tuples = build_tuples_key(
             destination.ip(),
@@ -249,7 +249,7 @@ fn netns_tcp_dns_queued_must_handoff_cannot_alias_reordered_group() {
             plane
                 .apply_runtime_config(
                     replacement,
-                    crate::config_diagnostics::DiagnosticBuckets::default(),
+                    honk_provider::config_diagnostics::DiagnosticBuckets::default(),
                     &DrainTracker::new(),
                 )
                 .await
@@ -327,7 +327,7 @@ fn netns_tcp_dns_must_keeps_pinned_node_and_runtime_across_reload() {
             plane
                 .apply_runtime_config(
                     replacement,
-                    crate::config_diagnostics::DiagnosticBuckets::default(),
+                    honk_provider::config_diagnostics::DiagnosticBuckets::default(),
                     &DrainTracker::new(),
                 )
                 .await

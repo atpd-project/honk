@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use crate::proxy::mux::padding::{H2MUX_BACKEND, PaddingStream, mux_preface};
 use crate::proxy::uot::{AddrDecoder, AddrFraming};
 use crate::proxy::{AsyncReadWrite, MultiTargetTransport, MuxSession, PacketTransport};
-use crate::session::{
+use honk_transport::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
 };

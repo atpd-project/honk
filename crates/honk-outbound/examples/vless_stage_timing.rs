@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use honk_outbound::reality::{parse_reality_config, reality_connect};
+use honk_transport::reality::{parse_reality_config, reality_connect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn vless_request(uuid: [u8; 16], host: &str, port: u16) -> Vec<u8> {

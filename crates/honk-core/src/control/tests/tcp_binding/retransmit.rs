@@ -4,8 +4,8 @@
 
 use super::super::support::bytes_of;
 use super::*;
-use crate::control::routing_matcher::RoutingPushPlan;
 use honk_ebpf_common::{OutboundIndex, RedirectEntry};
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
 use std::io::{BufRead, Write};
 use std::pin::Pin;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,7 +55,7 @@ pub(super) struct SynTap(OwnedFd);
 
 impl SynTap {
     pub(super) fn new() -> anyhow::Result<Self> {
-        crate::daens::with_daens_netns("tap daens SYNs", || Ok(Self(packet_socket()?)))
+        honk_ebpf_runtime::daens::with_daens_netns("tap daens SYNs", || Ok(Self(packet_socket()?)))
     }
 
     /// Client pure SYNs toward `target` from `source_ip` since the last call, as
@@ -104,7 +104,7 @@ impl SynTap {
 /// SYNACK capture/replay for a host-originated flow: the daens side of the real reply
 /// path, so the replay re-enters the host through dae0's production ingress.
 fn daens_wire() -> anyhow::Result<Wire> {
-    crate::daens::with_daens_netns("capture dae0peer", || Wire::on("dae0peer"))
+    honk_ebpf_runtime::daens::with_daens_netns("capture dae0peer", || Wire::on("dae0peer"))
 }
 
 /// The original SYN's SYNACK, caught while the client gate holds it.

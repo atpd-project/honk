@@ -29,7 +29,7 @@ pub(super) fn reuse_or_build_dns_router(
     new_config: &Config,
     current: Arc<DnsRouter>,
     rule_sets_unchanged: bool,
-    shared: &mut crate::routing::SharedMatchers,
+    shared: &mut honk_router::SharedMatchers,
 ) -> Option<Arc<DnsRouter>> {
     let reuse_dns_router =
         dns_routing_state_reusable(current_config, new_config) && rule_sets_unchanged;
@@ -98,7 +98,7 @@ impl ControlPlane {
                 Some(self.proxy_registry.clone()),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_outbound::bootstrap::BootstrapResolver::parse(
+                honk_transport::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
@@ -206,9 +206,9 @@ mod tests {
             Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
         let control_plane = crate::control::ControlPlane::new(
             config.clone(),
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             traffic_router.clone(),
-            Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             honk_dns::DnsResolver::new(&config.dns).unwrap(),
             initial_forwarder,
         )
@@ -299,9 +299,9 @@ mod tests {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
         let control = ControlPlane::new_with_upstream_pool(
             config.clone(),
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router.clone(),
-            Arc::new(crate::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             forwarder,
             Arc::clone(&initial_pool),
         )

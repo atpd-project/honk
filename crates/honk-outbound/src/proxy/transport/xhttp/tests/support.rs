@@ -203,7 +203,9 @@ pub(super) async fn open(runtime: &Arc<NodeRuntime>) -> Box<dyn AsyncReadWrite> 
     .unwrap()
 }
 
-pub(super) fn upload_pool(runtime: &NodeRuntime) -> &crate::session::SessionPool<XhttpSession> {
+pub(super) fn upload_pool(
+    runtime: &NodeRuntime,
+) -> &honk_transport::session::SessionPool<XhttpSession> {
     &runtime.xhttp.as_ref().unwrap().upload.pool
 }
 

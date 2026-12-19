@@ -70,7 +70,7 @@ impl Default for StreamSamplers {
 pub struct ClashState {
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
     /// Access only while holding `config`; reload publishes both under that lock.
-    pub diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+    pub diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     pub stats: Arc<honk_core::stats::StatsManager>,
     pub alive_set: Arc<AliveDialerSet>,
     /// Hot-swappable group manager cell; a config reload swaps the inner
@@ -98,7 +98,7 @@ pub struct ClashState {
     pub external_ui: String,
     /// Traffic router; the external-UI download routes its fetch through it
     /// like user traffic.
-    pub router: Arc<tokio::sync::RwLock<honk_core::routing::Router>>,
+    pub router: Arc<tokio::sync::RwLock<honk_router::Router>>,
     /// Active-level handle for the Clash API tracing layer.
     pub log_handle: logs::ClashLogHandle,
     pub dns_service: honk_dns::DnsService,

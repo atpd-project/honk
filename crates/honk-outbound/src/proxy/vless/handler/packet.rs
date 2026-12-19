@@ -221,7 +221,7 @@ impl VLessHandler {
     }
 
     async fn prepare_mux_udp<S, T, Dial, DialFuture, Open, OpenFuture>(
-        pool: Arc<crate::session::SessionPool<S>>,
+        pool: Arc<honk_transport::session::SessionPool<S>>,
         dial: Dial,
         open: Open,
         retired_error: &'static str,
@@ -232,7 +232,7 @@ impl VLessHandler {
         Dial: FnOnce() -> DialFuture + Send,
         DialFuture: Future<Output = anyhow::Result<(Arc<S>, crate::proxy::transport::TransportPreparation)>>
             + Send,
-        Open: Fn(Arc<S>, crate::session::SessionPermit<S>) -> OpenFuture + Send,
+        Open: Fn(Arc<S>, honk_transport::session::SessionPermit<S>) -> OpenFuture + Send,
         OpenFuture: Future<Output = Result<Arc<T>, OpenError>> + Send,
     {
         let mut dial = Some(dial);
@@ -240,14 +240,14 @@ impl VLessHandler {
         for _ in 0..2 {
             match pool.checkout_speculative().await? {
                 SpeculativeCheckout::Shared { session, permit } => {
-                    let observation = crate::session::ObservedSessionOpen::start();
+                    let observation = honk_transport::session::ObservedSessionOpen::start();
                     let result = open(Arc::clone(&session), permit).await;
                     observation.finish_open(&result);
                     match result {
                         Ok(transport) => return Ok(PreparedUdpTransport::ready(transport)),
                         Err(OpenError::Refused(error)) => return Err(error),
                         Err(OpenError::Draining(error)) => {
-                            crate::session::ManagedSession::begin_drain(session.as_ref());
+                            honk_transport::session::ManagedSession::begin_drain(session.as_ref());
                             last_error = Some(error);
                         }
                         Err(OpenError::Session(error)) => {
@@ -263,7 +263,7 @@ impl VLessHandler {
                         _ = reservation.cancelled() => anyhow::bail!(retired_error),
                     };
                     let permit = reservation.attach(&session)?;
-                    let observation = crate::session::ObservedSessionOpen::start();
+                    let observation = honk_transport::session::ObservedSessionOpen::start();
                     let result = open(session, permit).await;
                     observation.finish_open(&result);
                     let transport = result.map_err(Self::open_error)?;

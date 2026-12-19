@@ -223,12 +223,11 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     });
     config.routing.default_outbound = "cold".into();
     let router =
-        crate::routing::Router::new(&config.routing.rules, &config.routing.default_outbound)
-            .unwrap();
+        honk_router::Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let mut control = crate::control::ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         resolver,
@@ -514,8 +513,8 @@ async fn native_udp_received_reply_survives_client_send_failure_until_cleanup() 
 #[tokio::test]
 async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
     use crate::control::tests::support::{UdpTestReplySocketFactory, control_plane};
-    use crate::ebpf::{EbpfBackend, mock::MockEbpfBackend};
     use honk_ebpf_common::*;
+    use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
     for recreated in [false, true] {
         let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let destination = upstream.local_addr().unwrap();
@@ -529,8 +528,8 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
-        let router = crate::routing::Router::new(&[], "direct").unwrap();
-        let mut plan = crate::control::routing_matcher::RoutingPushPlan::compile(
+        let router = honk_router::Router::new(&[], "direct").unwrap();
+        let mut plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
             &router,
             &std::collections::HashMap::from([("direct".into(), 0), ("block".into(), 1)]),
             honk_config::types::DialMode::Ip,

@@ -69,12 +69,12 @@ fn a_reset_that_cannot_run_leaves_honk_running_without_persistence() {
     let directory = tempfile::tempdir().unwrap();
     drop(honk_provider::state::StateDb::open(directory.path()).unwrap());
     let held = honk_provider::state::StateDb::open(directory.path()).unwrap();
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     assert!(
         honk_provider::state::startup::reset_non_strict(directory.path(), &degradations).is_none()
     );
     let issue = degradations
-        .get(crate::degradations::Component::Persistence)
+        .get(honk_ebpf_runtime::degradations::Component::Persistence)
         .expect("the failed reset is reported");
     // The reset's own failure is the cause, not the corruption.
     assert_eq!(issue.reason, "in_use");
@@ -256,12 +256,12 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
     std::fs::create_dir(&state).unwrap();
     // Only a writable directory is still refused; readable ones are tightened.
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o775)).unwrap();
-    let reason = |degradations: &crate::degradations::Degradations| {
+    let reason = |degradations: &honk_ebpf_runtime::degradations::Degradations| {
         degradations
-            .get(crate::degradations::Component::Persistence)
+            .get(honk_ebpf_runtime::degradations::Component::Persistence)
             .map(|issue| issue.reason)
     };
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let (db, reset) =
         super::open_state_db(false, &config, unsafe_dir.path(), &degradations).unwrap();
     assert!(db.is_none() && !reset);
@@ -276,7 +276,7 @@ fn a_non_strict_state_db_that_cannot_be_used_leaves_honk_running() {
         nix::fcntl::FlockArg::LockExclusiveNonblock,
     )
     .unwrap();
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let (db, reset) =
         super::open_state_db(false, &config, locked_dir.path(), &degradations).unwrap();
     assert!(db.is_none() && !reset);

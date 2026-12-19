@@ -1,5 +1,5 @@
 use super::*;
-use crate::ebpf::{RetireKind, UdpDecisionCommitResult, retire_fixture};
+use honk_ebpf_runtime::ebpf::{RetireKind, UdpDecisionCommitResult, retire_fixture};
 
 fn fixture() -> (RealEbpfBackend, RoutingPushPlan, TproxyListeners) {
     let (mut backend, plan, listeners) = publish(&[rule(

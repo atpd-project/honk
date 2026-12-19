@@ -27,8 +27,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::download_route::{Route, SharedOutbounds};
-use crate::proxy::ProxyRegistry;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_provider::download_route::{Route, SharedOutbounds};
 use honk_provider::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
 #[cfg(all(unix, test))]
@@ -85,7 +85,7 @@ impl std::fmt::Debug for CoreTailscaleTransport {
 }
 
 impl CoreTailscaleTransport {
-    /// Create a direct transport wired to `honk_outbound::util` bypass marking.
+    /// Create a direct transport wired to `honk_transport::util` bypass marking.
     pub fn new(detour: Option<String>) -> Self {
         Self {
             detour,
@@ -140,14 +140,14 @@ impl TailscaleTransport for CoreTailscaleTransport {
             .await;
         }
 
-        let mark = honk_outbound::util::bypass_mark();
-        let stream = honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await?;
+        let mark = honk_transport::util::bypass_mark();
+        let stream = honk_transport::util::connect_marked_addr(addr, Some(mark), timeout).await?;
         let _ = stream.set_nodelay(true);
         Ok(Box::new(stream))
     }
 
     async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        let ips = honk_outbound::bootstrap::resolve(host).await?;
+        let ips = honk_transport::bootstrap::resolve(host).await?;
         Ok(ips
             .into_iter()
             .map(|ip| SocketAddr::new(ip, port))
@@ -167,7 +167,7 @@ impl TailscaleTransport for CoreTailscaleTransport {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
         };
         Ok(Arc::new(
-            honk_outbound::util::udp_marked_bind(bind_addr).await?,
+            honk_transport::util::udp_marked_bind(bind_addr).await?,
         ))
     }
 }
@@ -213,19 +213,19 @@ async fn dial_routed(
             ),
         ));
     }
-    let business = crate::download_route::admit(
+    let business = honk_provider::download_route::admit(
         feedback.as_ref(),
         &mut None,
         decision.group.as_deref(),
         purpose,
     )
     .map_err(|failed| match failed {
-        crate::download_route::Failed::Route(err) => io::Error::other(format!("{err:#}")),
-        crate::download_route::Failed::Stage(stage, _) => io::Error::other(stage),
+        honk_provider::download_route::Failed::Route(err) => io::Error::other(format!("{err:#}")),
+        honk_provider::download_route::Failed::Stage(stage, _) => io::Error::other(stage),
     })?;
     let Some(proxy) = proxy else {
-        let mark = honk_outbound::util::bypass_mark();
-        let stream = honk_outbound::util::connect_marked_addr(addr, Some(mark), timeout).await;
+        let mark = honk_transport::util::bypass_mark();
+        let stream = honk_transport::util::connect_marked_addr(addr, Some(mark), timeout).await;
         if let Some(business) = business {
             business.finish(match &stream {
                 Ok(_) => ScoreOutcome::Success,
@@ -384,7 +384,7 @@ impl CoreInboundForwarder {
         let Some(outbounds) = &self.outbounds else {
             return false;
         };
-        let info = crate::routing::ConnectionInfo {
+        let info = honk_router::ConnectionInfo {
             domain: None,
             dst_ip: dst.ip(),
             dst_port: dst.port(),
@@ -510,7 +510,7 @@ impl TailscaleInboundHandler for CoreInboundForwarder {
                 } else {
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
                 };
-                let Ok(bound) = honk_outbound::util::udp_marked_bind(bind_addr).await else {
+                let Ok(bound) = honk_transport::util::udp_marked_bind(bind_addr).await else {
                     return;
                 };
                 self.insert_nat(key, Arc::new(bound), netstack)

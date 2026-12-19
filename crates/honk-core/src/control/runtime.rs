@@ -312,7 +312,7 @@ impl ControlPlane {
         let config = self.config.read().await.clone();
         let planned_config = Arc::clone(&config);
         let (interfaces, default_interface) = match tokio::task::spawn_blocking(move || {
-            crate::ebpf::interface::read_and_plan(
+            honk_ebpf_runtime::ebpf::interface::read_and_plan(
                 &planned_config.ebpf_inbound().lan_interface,
                 &planned_config.ebpf_inbound().wan_interface,
             )
@@ -337,7 +337,7 @@ impl ControlPlane {
         let unconfirmed: Vec<_> = addresses
             .into_iter()
             .filter(|cidr| {
-                crate::routing::parse_ip_net_str(cidr)
+                honk_router::parse_ip_net_str(cidr)
                     .is_some_and(|network| !router.confirms_lan_self_protection(network.addr()))
             })
             .collect();
@@ -354,7 +354,7 @@ impl ControlPlane {
         &mut self,
         command: ControlCommand,
         drain: &DrainTracker,
-        subscription_authorizations: &mut crate::subscription::SubscriptionAuthorizations,
+        subscription_authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
             #[cfg(feature = "native-api")]
@@ -469,7 +469,7 @@ impl ControlPlane {
                     }
                 };
                 let config = self.config.read().await;
-                let _ = result.send(crate::subscription::SubscriptionMergeReply {
+                let _ = result.send(honk_provider::subscription::SubscriptionMergeReply {
                     outcome,
                     node_count: config
                         .nodes()
@@ -501,7 +501,7 @@ impl ControlPlane {
                             .apply_resolved_runtime_config_locked(
                                 new_config,
                                 drain,
-                                crate::config_diagnostics::DiagnosticUpdate::Preserve,
+                                honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                                 None,
                                 #[cfg(feature = "native-api")]
                                 None,
@@ -736,7 +736,7 @@ mod tests {
         let forwarder = crate::control::tests::support::udp_test_forwarder();
         let mut plane = ControlPlane::new(
             Config::default(),
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             Router::new(&[], "direct").unwrap(),
             Arc::new(ProxyRegistry::new()),
             DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -757,7 +757,7 @@ mod tests {
                 outbound_runtime: None,
                 transport: Arc::new(SpyTransport(Arc::clone(&invalidations))),
             }));
-        let mut auth = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
+        let mut auth = honk_provider::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
         assert!(
             plane
                 .dispatch_control_command(

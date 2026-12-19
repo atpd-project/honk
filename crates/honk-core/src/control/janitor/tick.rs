@@ -84,18 +84,19 @@ impl BpfJanitor {
                 udp > state.pressure.last_udp_overflow || tcp > state.pressure.last_tcp_overflow;
             state.pressure.last_udp_overflow = udp;
             state.pressure.last_tcp_overflow = tcp;
-            let occ_counters =
-                telemetry_sample("conn-state occupancy", ebpf.conn_state_occupancy()).map(
-                    |counters| {
-                        let userspace_deletes = crate::ebpf::USERSPACE_CONN_STATE_DELETES
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        state.conn_occupancy =
-                            state
-                                .gauge
-                                .estimate(counters.0, counters.1, userspace_deletes);
-                        (counters, userspace_deletes)
-                    },
-                );
+            let occ_counters = telemetry_sample(
+                "conn-state occupancy",
+                ebpf.conn_state_occupancy(),
+            )
+            .map(|counters| {
+                let userspace_deletes = honk_ebpf_runtime::ebpf::USERSPACE_CONN_STATE_DELETES
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                state.conn_occupancy =
+                    state
+                        .gauge
+                        .estimate(counters.0, counters.1, userspace_deletes);
+                (counters, userspace_deletes)
+            });
             if let Some(occupancy) = telemetry_sample("auxiliary occupancy", ebpf.aux_occupancy()) {
                 state.aux_occupancy = occupancy;
             }

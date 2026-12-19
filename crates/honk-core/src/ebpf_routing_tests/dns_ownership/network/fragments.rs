@@ -93,12 +93,12 @@ fn fragment_frames(
 }
 
 fn send_fragments(fixture: &NetworkFixture, mut frames: [Vec<u8>; 2], reverse: bool) {
-    let (_, router_mac) = crate::netlink::NlSock::new()
+    let (_, router_mac) = honk_ebpf_runtime::netlink::NlSock::new()
         .unwrap()
         .get_link("hrlan0")
         .unwrap();
     in_netns(&fixture.client_ns, || {
-        let (ifindex, client_mac) = crate::netlink::NlSock::new()
+        let (ifindex, client_mac) = honk_ebpf_runtime::netlink::NlSock::new()
             .unwrap()
             .get_link("hrclient0")
             .unwrap();

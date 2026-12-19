@@ -23,7 +23,7 @@ pub(in crate::control) struct SelectorWarmResources {
     pub(in crate::control) generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     pub(in crate::control) proxy_registry: Arc<ProxyRegistry>,
     pub(in crate::control) connection_pool: Arc<ConnectionPool>,
-    pub(in crate::control) group_manager: crate::group::SharedGroupManager,
+    pub(in crate::control) group_manager: honk_group::group::SharedGroupManager,
     pub(in crate::control) stats: Arc<StatsManager>,
     pub(in crate::control) selected_ids:
         Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
@@ -33,7 +33,7 @@ pub(in crate::control) struct SelectorWarmResources {
 
 pub(super) struct SelectorWarmCoordinator {
     pub(super) config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    pub(super) group_manager: crate::group::SharedGroupManager,
+    pub(super) group_manager: honk_group::group::SharedGroupManager,
     pub(super) notify: Arc<tokio::sync::Notify>,
     pub(super) resources: SelectorWarmResources,
     pub(super) stop: tokio::sync::watch::Receiver<bool>,
@@ -217,15 +217,15 @@ pub(in crate::control) async fn warm_selector_candidate(
                 .read()
                 .feedback_for_node(
                     node.id,
-                    crate::group::ScoreSelectionContext::aggregate(
-                        crate::group::SelectionNetwork::Tcp,
+                    honk_group::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
                     ),
                 )
                 .map(|feedback| {
                     feedback
-                        .with_source(crate::group::ScoreSource::Warmup)
+                        .with_source(honk_group::group::ScoreSource::Warmup)
                         .start()
                 });
             match proxy_registry
@@ -246,7 +246,7 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Ok(honk_outbound::proxy::WarmOutcome::NotApplicable) => {}
                 Err(error) if generation.is_shutdown() => {
                     if let Some(reporter) = &reporter {
-                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                     }
                     debug!(node = %node.name, %error, "Selector warm generation ended");
                     return;
@@ -254,9 +254,9 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Err(error) => {
                     if let Some(reporter) = &reporter {
                         reporter.setup_failed(if error.is::<tokio::time::error::Elapsed>() {
-                            crate::group::ScoreOutcome::Timeout
+                            honk_group::group::ScoreOutcome::Timeout
                         } else {
-                            crate::group::ScoreOutcome::from_error(&error)
+                            honk_group::group::ScoreOutcome::from_error(&error)
                         });
                     }
                     debug!(node = %node.name, %error, "Selector warm session failed");
@@ -273,19 +273,19 @@ pub(in crate::control) async fn warm_selector_candidate(
                 .read()
                 .feedback_for_node(
                     node.id,
-                    crate::group::ScoreSelectionContext::aggregate(
-                        crate::group::SelectionNetwork::Tcp,
+                    honk_group::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
                     ),
                 )
                 .map(|feedback| {
                     feedback
-                        .with_source(crate::group::ScoreSource::Warmup)
+                        .with_source(honk_group::group::ScoreSource::Warmup)
                         .start()
                 });
             let stream = match generation
-                .scope_dials(honk_outbound::util::connect_outbound(
+                .scope_dials(honk_transport::util::connect_outbound(
                     &addr,
                     connect_timeout,
                 ))
@@ -293,7 +293,7 @@ pub(in crate::control) async fn warm_selector_candidate(
             {
                 Ok(_) if generation.is_shutdown() => {
                     if let Some(reporter) = &reporter {
-                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                     }
                     return;
                 }
@@ -301,9 +301,9 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Err(error) => {
                     if let Some(reporter) = &reporter {
                         reporter.setup_failed(if error.kind() == io::ErrorKind::TimedOut {
-                            crate::group::ScoreOutcome::Timeout
+                            honk_group::group::ScoreOutcome::Timeout
                         } else {
-                            crate::group::ScoreOutcome::from_io_error(&error)
+                            honk_group::group::ScoreOutcome::from_io_error(&error)
                         });
                     }
                     debug!(node = %node.name, %error, "Selector warm bare TCP failed");
@@ -317,7 +317,7 @@ pub(in crate::control) async fn warm_selector_candidate(
                 }
             } else {
                 if let Some(reporter) = &reporter {
-                    reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                    reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                         io::ErrorKind::ConnectionAborted,
                     ));
                 }
@@ -432,7 +432,7 @@ pub(super) async fn reconcile_udp_warm_retention(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_udp_warm_coordinator<F, Fut>(
     config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    group_manager: crate::group::SharedGroupManager,
+    group_manager: honk_group::group::SharedGroupManager,
     generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     stats: Arc<StatsManager>,
     dispatch: Arc<F>,
@@ -606,8 +606,8 @@ impl ControlPlane {
                         .and_then(|_| {
                             group_manager.read().feedback_for_node(
                                 node_id,
-                                crate::group::ScoreSelectionContext::aggregate(
-                                    crate::group::SelectionNetwork::Udp,
+                                honk_group::group::ScoreSelectionContext::aggregate(
+                                    honk_group::group::SelectionNetwork::Udp,
                                     ProbeDomain::DataUdp,
                                     IpVersion::V4,
                                 ),
@@ -615,7 +615,7 @@ impl ControlPlane {
                         })
                         .map(|feedback| {
                             feedback
-                                .with_source(crate::group::ScoreSource::Warmup)
+                                .with_source(honk_group::group::ScoreSource::Warmup)
                                 .start()
                         });
                     let result = proxy_registry
@@ -631,16 +631,16 @@ impl ControlPlane {
                         Ok(honk_outbound::proxy::WarmOutcome::NotApplicable) => {}
                         Err(_) if generation.is_shutdown() => {
                             if let Some(reporter) = &reporter {
-                                reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                             }
                         }
                         Err(error) => {
                             if let Some(reporter) = &reporter {
                                 reporter.setup_failed(
                                     if error.is::<tokio::time::error::Elapsed>() {
-                                        crate::group::ScoreOutcome::Timeout
+                                        honk_group::group::ScoreOutcome::Timeout
                                     } else {
-                                        crate::group::ScoreOutcome::from_error(error)
+                                        honk_group::group::ScoreOutcome::from_error(error)
                                     },
                                 );
                             }

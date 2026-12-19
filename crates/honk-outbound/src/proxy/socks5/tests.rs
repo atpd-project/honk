@@ -747,7 +747,7 @@ async fn socks5_udp_association_uses_control_peer_for_unspecified_bnd_addr() {
 
 #[tokio::test]
 async fn socks5_udp_transport_resolves_domain_bnd_addr() {
-    if crate::bootstrap::run_global_test_in_child(
+    if honk_transport::bootstrap::run_global_test_in_child(
         "proxy::socks5::tests::socks5_udp_transport_resolves_domain_bnd_addr",
     ) {
         return;
@@ -779,9 +779,9 @@ async fn socks5_udp_transport_resolves_domain_bnd_addr() {
         }
     });
 
-    crate::bootstrap::set_global(crate::bootstrap::BootstrapResolver::parse(&format!(
-        "udp://{resolver_addr}"
-    )));
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
+        &format!("udp://{resolver_addr}"),
+    ));
     let server =
         run_udp_associate_test_server(socks5_udp_associate_domain_reply("socks-relay.test", 0))
             .await;
@@ -793,7 +793,7 @@ async fn socks5_udp_transport_resolves_domain_bnd_addr() {
             std::time::Duration::from_secs(1),
         )
         .await;
-    crate::bootstrap::set_global(None);
+    honk_transport::bootstrap::set_global(None);
     let transport = result.unwrap();
 
     let query = query_rx.await.unwrap();

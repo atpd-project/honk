@@ -16,8 +16,8 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, RwLock, Semaphore, mpsc, watch};
 
 use super::connection::build_tuples_key;
 use super::udp_endpoint::{EndpointReservation, OwnedEnqueueError, UdpEndpointPool, UdpInitLease};
-use crate::ebpf::{EbpfBackend, UdpDecisionCommitResult, UdpDecisionTransition};
 use crate::stats::StatsManager;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, UdpDecisionCommitResult, UdpDecisionTransition};
 
 mod cell;
 mod commit;

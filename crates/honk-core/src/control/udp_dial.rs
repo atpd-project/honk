@@ -4,8 +4,8 @@
 //! Lease binding, reply-socket creation, endpoint publication, and the first
 //! application send remain in the caller after a winner has been finalized.
 
-use crate::group::SelectionPlanMode;
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
+use honk_group::group::SelectionPlanMode;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;

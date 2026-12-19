@@ -486,7 +486,7 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
             &[],
             std::slice::from_ref(&node),
         ))));
-        let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+        let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
             panic!("policy-denied DNS target must not be resolved");
         });
         let prober = ProxyUdpProber::new(
@@ -541,7 +541,7 @@ async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {
         &[],
         &nodes,
     ))));
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
         panic!("a chain without UDP must not resolve a probe target");
     });
     let prober = ProxyUdpProber::new(
@@ -585,7 +585,7 @@ async fn missing_udp_probe_handler_skips_resolution_and_health_samples() {
             .into_shared();
     let mut config = Config::default();
     config.push_node(node.clone());
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
         panic!("a missing packet handler must refuse before target resolution");
     });
     let prober = ProxyUdpProber::new(
@@ -667,7 +667,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
         registry
             .register(ProtocolEntry::new(node.protocol(), handler.clone()).with_packet(handler));
         let resolutions = Arc::new(AtomicUsize::new(0));
-        let resolver: crate::outbound::ResolveHook = {
+        let resolver: honk_group::alive::ResolveHook = {
             let resolutions = resolutions.clone();
             Arc::new(move |_, port| {
                 let attempt = resolutions.fetch_add(1, Ordering::SeqCst);
@@ -903,7 +903,7 @@ async fn health_shutdown_closes_real_http_probe_without_failure_evidence() {
 
 #[tokio::test]
 async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
-    use crate::degradations::{Component, Degradations};
+    use honk_ebpf_runtime::degradations::{Component, Degradations};
     let degradations = Arc::new(Degradations::default());
     let reason = || {
         degradations
@@ -925,7 +925,7 @@ async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
     assert_eq!(reason(), Some("unsupported_url"));
     drop(plain);
 
-    let unresolved: crate::outbound::ResolveHook =
+    let unresolved: honk_group::alive::ResolveHook =
         Arc::new(|_, _| Box::pin(async { Err(anyhow::anyhow!("no answer")) }));
     let target = QuicScoreProbeTarget::new(
         "https://quic.example/".into(),

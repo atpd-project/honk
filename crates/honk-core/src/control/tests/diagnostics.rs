@@ -1,9 +1,9 @@
 use super::support::{canonical_socks5, changed_routing_config, control_plane};
 use super::*;
-use crate::config_diagnostics::{DiagnosticBuckets, DiagnosticSnapshot};
-use crate::subscription::{SubscriptionAuthorizations, SubscriptionSupervisor};
 use honk_config::diagnostic::{DetailedDiagnostic, DiagnosticSources, SafeValue, SettingPath};
 use honk_config::subscription::{DeclaringSource, Subscription};
+use honk_provider::config_diagnostics::{DiagnosticBuckets, DiagnosticSnapshot};
+use honk_provider::subscription::{SubscriptionAuthorizations, SubscriptionSupervisor};
 
 fn warning(code: &'static str, line: usize) -> Vec<DetailedDiagnostic> {
     let mut diagnostic = DetailedDiagnostic::warning(
@@ -252,7 +252,7 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
     let cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
     let provider = Subscription::default();
     let mut diagnostics = Vec::new();
-    let nodes = crate::subscription::parse_subscription_content_with_diagnostics(
+    let nodes = honk_provider::subscription::parse_subscription_content_with_diagnostics(
         &provider,
         "socks5://127.0.0.1:1080#accepted\nREMARKS=private-provider-marker",
         &mut diagnostics,

@@ -52,7 +52,7 @@ pub(super) fn bind_tproxy_tcp(
 ) -> anyhow::Result<std::net::TcpListener> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if daens_netns_exists() {
-        return crate::daens::with_daens_netns("bind TPROXY TCP listener", || {
+        return honk_ebpf_runtime::daens::with_daens_netns("bind TPROXY TCP listener", || {
             build_tproxy_tcp(addr, true)
         });
     }
@@ -65,7 +65,7 @@ pub(super) fn bind_tproxy_tcp(
 /// between "bind inside daens" and "bind here".
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn daens_netns_exists() -> bool {
-    crate::daens::DAENS_READY.load(std::sync::atomic::Ordering::Acquire)
+    honk_ebpf_runtime::daens::DAENS_READY.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -94,7 +94,7 @@ fn build_tproxy_tcp(addr: SocketAddr, transparent: bool) -> anyhow::Result<std::
     if transparent {
         set_ip_transparent(&socket, addr.is_ipv6())?;
         // Accepted sockets inherit the listener mark; the accept loop clears it.
-        set_so_mark(&socket, honk_outbound::util::bypass_mark())?;
+        set_so_mark(&socket, honk_transport::util::bypass_mark())?;
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = transparent;
@@ -154,11 +154,14 @@ pub(super) fn bind_tproxy_udp_listeners(
 ) -> anyhow::Result<Vec<UdpSocket>> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if daens_netns_exists() {
-        return crate::daens::with_daens_netns("bind TPROXY UDP listener group", || {
-            (0..count)
-                .map(|_| build_tproxy_udp(addr, true, true))
-                .collect()
-        });
+        return honk_ebpf_runtime::daens::with_daens_netns(
+            "bind TPROXY UDP listener group",
+            || {
+                (0..count)
+                    .map(|_| build_tproxy_udp(addr, true, true))
+                    .collect()
+            },
+        );
     }
     (0..count)
         .map(|_| build_tproxy_udp(addr, true, false))
@@ -238,7 +241,7 @@ fn build_tproxy_udp(
                 )
                 .map_err(io::Error::from)?;
             }
-            set_so_mark(&socket, honk_outbound::util::bypass_mark())?;
+            set_so_mark(&socket, honk_transport::util::bypass_mark())?;
         }
         if addr.is_ipv4() {
             nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv4PacketInfo, &true)
@@ -364,7 +367,7 @@ pub(super) async fn send_udp_reply_from_orig_dst_with_cache(
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn new_udp_reply_socket(original_dst: SocketAddr) -> io::Result<UdpSocket> {
     if daens_netns_exists() {
-        return crate::daens::with_daens_netns("create UDP reply socket", || {
+        return honk_ebpf_runtime::daens::with_daens_netns("create UDP reply socket", || {
             build_udp_reply_socket(original_dst).map_err(anyhow::Error::from)
         })
         .map_err(into_io_error);
@@ -458,9 +461,10 @@ fn dns_reply_socket_cache(is_v6: bool) -> &'static Mutex<Option<Arc<UdpSocket>>>
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn new_dns_reply_socket(is_v6: bool) -> io::Result<UdpSocket> {
     if daens_netns_exists() {
-        return crate::daens::with_daens_netns("create cached DNS reply socket", || {
-            build_dns_reply_socket(is_v6).map_err(anyhow::Error::from)
-        })
+        return honk_ebpf_runtime::daens::with_daens_netns(
+            "create cached DNS reply socket",
+            || build_dns_reply_socket(is_v6).map_err(anyhow::Error::from),
+        )
         .map_err(into_io_error);
     }
     build_dns_reply_socket(is_v6)
@@ -863,7 +867,7 @@ pub(super) struct UdpRecvBatch {
         feature = "native-api",
         any(target_os = "linux", target_os = "android")
     ))]
-    trace: Option<crate::ebpf::real::receive_trace::ReceiveRegistration>,
+    trace: Option<honk_ebpf_runtime::ebpf::real::receive_trace::ReceiveRegistration>,
 }
 
 impl UdpRecvBatch {
@@ -917,7 +921,7 @@ impl UdpRecvBatch {
     pub(super) fn enable_trace(
         &mut self,
         socket: &UdpSocket,
-        trace: Option<Arc<crate::ebpf::real::receive_trace::ReceiveTrace>>,
+        trace: Option<Arc<honk_ebpf_runtime::ebpf::real::receive_trace::ReceiveTrace>>,
     ) -> io::Result<()> {
         if set_so_recvpriority(socket).is_ok() {
             return Ok(());
@@ -934,7 +938,7 @@ impl UdpRecvBatch {
     fn register_trace(
         &mut self,
         socket: &UdpSocket,
-        trace: &Arc<crate::ebpf::real::receive_trace::ReceiveTrace>,
+        trace: &Arc<honk_ebpf_runtime::ebpf::real::receive_trace::ReceiveTrace>,
     ) -> io::Result<()> {
         self.trace = Some(trace.register(socket.as_raw_fd())?);
         Ok(())
@@ -1075,11 +1079,12 @@ impl UdpRecvBatch {
                 ))]
                 let meta = if let Some(packets) = trace_packets {
                     UdpRecvMeta {
-                        packet_priority: crate::ebpf::real::receive_trace::packet_priority(
-                            packets[index],
-                            message.msg_len,
-                            meta.packet_mark,
-                        ),
+                        packet_priority:
+                            honk_ebpf_runtime::ebpf::real::receive_trace::packet_priority(
+                                packets[index],
+                                message.msg_len,
+                                meta.packet_mark,
+                            ),
                         ..meta
                     }
                 } else {

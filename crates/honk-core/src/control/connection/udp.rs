@@ -4,7 +4,7 @@ use crate::control::udp_endpoint::{
     RawDnsRoute, UdpEndpoint, UdpInitLease, UdpTerminal, UdpTrafficEvidence,
 };
 use crate::control::*;
-use crate::group::SelectionNetwork;
+use honk_group::group::SelectionNetwork;
 
 use super::observation::ConnectionObservation;
 
@@ -500,14 +500,14 @@ impl ControlPlaneHandle {
                     .transpose()?;
             }
             let select = || {
-                let context = crate::group::ScoreSelectionContext {
+                let context = honk_group::group::ScoreSelectionContext {
                     network: SelectionNetwork::Udp,
                     probe_domain: ProbeDomain::DataUdp,
                     target_family: Some(requested_ipver),
                     health_family: requested_ipver,
                     target: Some(match target_domain.as_deref() {
                         Some(domain) => {
-                            crate::group::ScoreTarget::domain(domain, original_dst.port())
+                            honk_group::group::ScoreTarget::domain(domain, original_dst.port())
                         }
                         None => original_dst.into(),
                     }),
@@ -674,7 +674,7 @@ impl ControlPlaneHandle {
             }
             if let Some(reporter) = &score_reporter {
                 UdpTrafficEvidence::publish_score(evidence.as_deref(), reporter, |r| {
-                    r.finish(crate::group::ScoreOutcome::Cancelled)
+                    r.finish(honk_group::group::ScoreOutcome::Cancelled)
                 });
             }
             return Err(anyhow::anyhow!(
@@ -701,7 +701,7 @@ impl ControlPlaneHandle {
             lease.clear_selected_node();
             if let Some(reporter) = &score_reporter {
                 UdpTrafficEvidence::publish_score(evidence.as_deref(), reporter, |r| {
-                    r.finish(crate::group::ScoreOutcome::Cancelled)
+                    r.finish(honk_group::group::ScoreOutcome::Cancelled)
                 });
             }
             return Err(anyhow::anyhow!(
@@ -724,7 +724,7 @@ impl ControlPlaneHandle {
                     if let Some(terminal) = &native_terminal { terminal.outcome(UdpTerminal::UdpCommitTimeout); }
                 }
                 if let Some(reporter) = &score_reporter {
-                    use crate::group::ScoreOutcome;
+                    use honk_group::group::ScoreOutcome;
                     use honk_outbound::proxy::DialFailureScope;
                     let outcome = ScoreOutcome::Timeout;
                     let outcome = evidence.as_ref().map_or(outcome, |evidence| evidence.score_failure(outcome, DialFailureScope::Unattributed));
@@ -804,7 +804,7 @@ impl ControlPlaneHandle {
                 outbound_tracker.increment_errors();
                 if let Some(reporter) = &score_reporter {
                     UdpTrafficEvidence::publish_score(evidence.as_deref(), reporter, |r| {
-                        r.finish(crate::group::ScoreOutcome::Cancelled)
+                        r.finish(honk_group::group::ScoreOutcome::Cancelled)
                     });
                 }
                 return Err(error.into());

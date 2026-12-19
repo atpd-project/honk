@@ -8,9 +8,6 @@ use super::{
     NETNS_TEST_TIMEOUT, configure_test_edge, in_test_netns, udp_test_forwarder, udp_test_node,
 };
 use crate::control::{ControlCommand, ControlPlane};
-use crate::daens;
-use crate::ebpf::{EbpfBackend, real::start_interfaces};
-use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::Array;
 use honk_dns::DnsResolver;
@@ -19,7 +16,10 @@ use honk_ebpf_common::{
     conn::ConnState,
     redirect_need::{RoutingHandoffEntry, TuplesKey},
 };
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, real::start_interfaces};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry};
+use honk_router::Router;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -428,16 +428,18 @@ async fn with_datapath(scenario: Scenario, dae0: &daens::Dae0Setup) -> anyhow::R
         .map(str::to_owned)
         .collect();
     config.ebpf_inbound_mut().wan_interface = vec![scenario.wan.to_owned()];
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let (mut backend, _handoff) = start_interfaces(
-        object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
+        object
+            .as_deref()
+            .unwrap_or(honk_ebpf_runtime::DEFAULT_BPF_OBJECT),
         Path::new(ROOT),
         config.ebpf_inbound().tproxy_port,
         dae0,
         &config.ebpf_inbound().lan_interface,
         &config.ebpf_inbound().wan_interface,
         &degradations,
-        crate::ebpf::interface::read_topology,
+        honk_ebpf_runtime::ebpf::interface::read_topology,
     )
     .await?;
     ensure!(
@@ -585,7 +587,7 @@ async fn exchange(scenario: &Scenario) -> anyhow::Result<()> {
         .context("server never finished")???;
     match scenario.expect {
         Expect::LanOn(device) => {
-            let ifindex = crate::netlink::ifindex_of(device)?;
+            let ifindex = honk_ebpf_runtime::netlink::ifindex_of(device)?;
             ensure!(
                 !redirects.is_empty()
                     && redirects

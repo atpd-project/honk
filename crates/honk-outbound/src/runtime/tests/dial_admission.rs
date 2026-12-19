@@ -280,7 +280,7 @@ async fn one_dial_permit_serializes_real_tcp_fallbacks() {
         async move {
             generation
                 .scope_dials(async move {
-                    crate::address_race::race_resolved_addrs_with_stagger(
+                    honk_transport::address_race::race_resolved_addrs_with_stagger(
                         &addrs,
                         Duration::ZERO,
                         move |addr| {
@@ -371,21 +371,23 @@ async fn overlapping_generations_bound_physical_address_attempts() {
                 "[2001:db8::1]:443".parse().unwrap(),
             ];
             generation
-                .scope_dials(crate::address_race::race_resolved_addrs_with_stagger(
-                    &addrs,
-                    Duration::ZERO,
-                    move |addr| {
-                        let active = Arc::clone(&active);
-                        let peak = Arc::clone(&peak);
-                        async move {
-                            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                            peak.fetch_max(now, Ordering::SeqCst);
-                            let _active = Active(active);
-                            tokio::time::sleep(Duration::from_millis(20)).await;
-                            Err::<(), _>(addr)
-                        }
-                    },
-                ))
+                .scope_dials(
+                    honk_transport::address_race::race_resolved_addrs_with_stagger(
+                        &addrs,
+                        Duration::ZERO,
+                        move |addr| {
+                            let active = Arc::clone(&active);
+                            let peak = Arc::clone(&peak);
+                            async move {
+                                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                                peak.fetch_max(now, Ordering::SeqCst);
+                                let _active = Active(active);
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                Err::<(), _>(addr)
+                            }
+                        },
+                    ),
+                )
                 .await
         }
     };
@@ -463,7 +465,7 @@ async fn captured_factory_keeps_pinned_server_address_outside_initial_scope() {
         })
         .await;
     let factory = tokio::spawn(admission.scope(async move {
-        let mut stream = crate::util::connect_outbound(
+        let mut stream = honk_transport::util::connect_outbound(
             &format!("unresolvable.invalid:{}", addr.port()),
             Duration::from_secs(1),
         )

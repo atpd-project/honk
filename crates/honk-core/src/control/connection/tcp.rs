@@ -2,7 +2,7 @@ use super::handoff::RetireAck;
 use super::overall_dial_timeout;
 use super::routing::{build_connection_info, connection_chains};
 use crate::control::*;
-use crate::group::{OwnedTarget, SelectionNetwork, SelectionPlanMode};
+use honk_group::group::{OwnedTarget, SelectionNetwork, SelectionPlanMode};
 
 use futures::{FutureExt, StreamExt};
 use std::collections::HashMap;
@@ -766,7 +766,7 @@ impl ControlPlaneHandle {
                                     selection_chains.remove(&target.key()).unwrap_or_default(),
                                     node,
                                     target.hop_names(),
-                                    target.collapse == crate::group::ExitCollapse::Direct,
+                                    target.collapse == honk_group::group::ExitCollapse::Direct,
                                 ),
                                 upload: conn_upload.clone(),
                                 download: conn_download.clone(),
@@ -863,10 +863,10 @@ impl ControlPlaneHandle {
                         }
                         if let Some(reporter) = &score_reporter {
                             reporter.finish(if intentionally_closed {
-                                crate::group::ScoreOutcome::Cancelled
+                                honk_group::group::ScoreOutcome::Cancelled
                             } else {
                                 target.score_failure(
-                                    crate::group::ScoreOutcome::from_io_error(&error),
+                                    honk_group::group::ScoreOutcome::from_io_error(&error),
                                     &error,
                                 )
                             });
@@ -968,7 +968,7 @@ impl ControlPlaneHandle {
                 };
                 let Some(relay_result) = relay_result else {
                     if let Some(reporter) = &score_reporter {
-                        reporter.finish(crate::group::ScoreOutcome::Cancelled);
+                        reporter.finish(honk_group::group::ScoreOutcome::Cancelled);
                     }
                     #[cfg(feature = "native-api")]
                     {
@@ -996,7 +996,7 @@ impl ControlPlaneHandle {
                 match relay_result {
                     Ok(_) => {
                         if let Some(reporter) = &score_reporter {
-                            reporter.finish(crate::group::ScoreOutcome::Success);
+                            reporter.finish(honk_group::group::ScoreOutcome::Success);
                         }
                     }
                     Err(e) => {

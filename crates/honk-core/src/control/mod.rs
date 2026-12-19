@@ -39,7 +39,6 @@ use udp_ingress::{
     reserve_udp_slow_path, try_admit_udp_slow_path, udp_fast_path,
 };
 mod retirement_worker;
-pub use honk_ebpf_runtime::routing_matcher;
 mod sockets;
 pub mod tcp_sniff;
 mod udp_dial;
@@ -50,12 +49,8 @@ pub(crate) mod vpn_ready;
 use crate::connection_tracker::ConnectionTracker;
 use crate::control::packet_sniffer::PacketSnifferPool;
 use crate::control::udp_endpoint::{EndpointReservation, UdpEndpointPool, UdpInitLease};
-use crate::ebpf::EbpfBackend;
-use crate::group::{GroupManager, SharedGroupManager};
 use crate::pool::ConnectionPool;
-use crate::proxy::ProxyRegistry;
 use crate::relay;
-use crate::routing::{ConnectionInfo, Router};
 use crate::sniffing;
 use crate::stats::StatsManager;
 use bytes::Bytes;
@@ -71,7 +66,12 @@ use honk_config::{
 use honk_dns::DnsResolver;
 use honk_dns::query::{ValidatedDnsQuery, validate_exact_dns_query};
 use honk_ebpf_common::*;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::routing_matcher;
 use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{GroupManager, SharedGroupManager};
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::{ConnectionInfo, Router};
 use janitor::BpfJanitor;
 use socket2::{Domain, Socket, Type};
 use std::io;
@@ -94,8 +94,9 @@ use tracing::{debug, error, info, trace, warn};
 mod commands;
 
 pub use client::ControlClient;
-pub use commands::{ControlCommand, ReloadOutcome, ReloadReply};
+pub use commands::{ControlCommand, ReloadReply};
 use connection::*;
+use honk_adapter::ReloadOutcome;
 use probers::*;
 #[cfg(feature = "native-api")]
 pub use reload::restart_required_fields;
@@ -156,9 +157,9 @@ pub enum EnginePhase {
 
 /// The main control plane.
 pub struct ControlPlane {
-    dns_audit: Option<crate::audit::DnsAuditWorker>,
+    dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
     config: Arc<RwLock<Arc<Config>>>,
-    diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     /// Reuse decisions must observe the generation they eventually replace.
     reload_lock: tokio::sync::Mutex<()>,
     log_files: LogFiles,
@@ -182,7 +183,7 @@ pub struct ControlPlane {
     /// iface watcher consumes each change once, so a transient rejection
     /// would otherwise leave ECS on stale network-derived state.
     network_refresh_retry: Option<tokio::task::JoinHandle<()>>,
-    alive_set: Arc<crate::outbound::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     connection_pool: Arc<ConnectionPool>,
     connection_tracker: Arc<ConnectionTracker>,
     tcp_flow_pins: Arc<TcpFlowPins>,
@@ -197,7 +198,7 @@ pub struct ControlPlane {
     state_db: Option<Arc<honk_provider::state::StateDb>>,
     state_tick: cache::StateTick,
     /// Features running reduced; shared with startup and the native API.
-    degradations: Arc<crate::degradations::Degradations>,
+    degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     /// Built by `configure_health_loop`; a reload updates whether it is needed.
     quic_score_target: Option<Arc<probers::QuicScoreProbeTarget>>,
     /// First group slot for raw health callbacks, extended with routed dependencies.
@@ -244,7 +245,7 @@ pub struct ControlPlane {
     #[cfg(feature = "native-api")]
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
     #[cfg(feature = "native-api")]
-    subscriptions: Option<crate::subscription::SubscriptionSupervisorHandle>,
+    subscriptions: Option<honk_provider::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash-api")]
     ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
@@ -260,7 +261,7 @@ pub struct ControlPlane {
     /// Interface watcher, stopped and joined before `detach_hooks` during
     /// shutdown so it cannot re-attach hooks mid-drain.
     #[cfg(feature = "ebpf")]
-    iface_watcher: Option<crate::ebpf::real::IfaceWatcher>,
+    iface_watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
     #[cfg(feature = "tailscale")]
     tailscale_manager: Option<Arc<crate::tailscale::TailscaleManager>>,
@@ -294,7 +295,7 @@ impl ControlPlane {
     }
 
     #[cfg(feature = "native-api")]
-    pub fn degradations_handle(&self) -> Arc<crate::degradations::Degradations> {
+    pub fn degradations_handle(&self) -> Arc<honk_ebpf_runtime::degradations::Degradations> {
         Arc::clone(&self.degradations)
     }
 
@@ -369,7 +370,7 @@ impl ControlPlane {
             .await
     }
 
-    pub fn diagnostics_handle(&self) -> crate::config_diagnostics::SharedDiagnostics {
+    pub fn diagnostics_handle(&self) -> honk_provider::config_diagnostics::SharedDiagnostics {
         self.diagnostics.clone()
     }
     pub fn config_handle(&self) -> Arc<RwLock<Arc<Config>>> {
@@ -385,7 +386,7 @@ impl ControlPlane {
 
     pub async fn install_startup_diagnostics(
         &self,
-        buckets: crate::config_diagnostics::DiagnosticBuckets,
+        buckets: honk_provider::config_diagnostics::DiagnosticBuckets,
     ) {
         let _config = self.config.write().await;
         self.diagnostics.write().buckets = buckets;
@@ -405,7 +406,10 @@ impl ControlPlane {
     /// Hand the interface watcher to the control plane so shutdown can stop
     /// it before detaching hooks.
     #[cfg(feature = "ebpf")]
-    pub fn set_iface_watcher(&mut self, watcher: Option<crate::ebpf::real::IfaceWatcher>) {
+    pub fn set_iface_watcher(
+        &mut self,
+        watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
+    ) {
         self.iface_watcher = watcher;
     }
 
@@ -419,7 +423,7 @@ impl ControlPlane {
         self.connection_pool.clone()
     }
 
-    pub fn alive_set(&self) -> Arc<crate::outbound::AliveDialerSet> {
+    pub fn alive_set(&self) -> Arc<honk_group::alive::AliveDialerSet> {
         self.alive_set.clone()
     }
 
@@ -494,7 +498,7 @@ impl ControlPlane {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn inject_routing_fault_for_test(
         &self,
-        phase: crate::ebpf::RoutingPushPhase,
+        phase: honk_ebpf_runtime::ebpf::RoutingPushPhase,
         countdown: usize,
     ) -> anyhow::Result<()> {
         self.ebpf
@@ -506,7 +510,7 @@ impl ControlPlane {
     #[cfg(feature = "native-api")]
     pub fn attach_subscriptions(
         &mut self,
-        subscriptions: crate::subscription::SubscriptionSupervisorHandle,
+        subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
     ) {
         self.subscriptions = Some(subscriptions);
     }
@@ -627,7 +631,7 @@ pub(crate) fn direct_check_addr(bootstrap_resolver: &str) -> String {
     if s.parse::<std::net::SocketAddr>().is_ok() {
         s.to_string()
     } else {
-        crate::outbound::DEFAULT_DIRECT_CHECK_ADDR.to_string()
+        honk_group::alive::DEFAULT_DIRECT_CHECK_ADDR.to_string()
     }
 }
 

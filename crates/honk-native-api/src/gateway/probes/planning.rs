@@ -104,7 +104,7 @@ pub(super) async fn capture(state: &NativeState, request: ProbeRequest) -> Resul
     let identity = state.observation.core.catalog.snapshot();
     let dns = state
         .dns
-        .pin_name_resolution(honk_outbound::bootstrap::BootstrapResolver::parse(
+        .pin_name_resolution(honk_transport::bootstrap::BootstrapResolver::parse(
             config.routing.default_domain_resolver_server(),
         ))
         .map_err(|_| state.require_running().err().unwrap_or_else(unavailable))?;

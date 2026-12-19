@@ -198,7 +198,7 @@ pub(in crate::control) fn install_interrupt_callback(
     group_manager: &GroupManager,
     groups: &[honk_config::group::Group],
     tracker: &Arc<ConnectionTracker>,
-    diagnostics: &crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: &honk_provider::config_diagnostics::SharedDiagnostics,
     generation: u64,
     #[cfg(feature = "native-api")] native: Option<&Arc<crate::observe::Observation>>,
 ) {

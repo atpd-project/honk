@@ -805,7 +805,7 @@ async fn a_routed_flow_reports_the_captured_leaf() -> anyhow::Result<()> {
                 route,
                 hop_names: ["peer".to_owned(), "absent".to_owned()].into(),
             })),
-            collapse: crate::group::ExitCollapse::None,
+            collapse: honk_group::group::ExitCollapse::None,
         };
         let target = fixture.listener.local_addr()?;
         let mut observation = ConnectionObservation::begin(

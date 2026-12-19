@@ -39,7 +39,7 @@ pub(in crate::control) struct ProxyHttpProber {
     pub(super) runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     check_method: String,
     group_manager: SharedGroupManager,
-    udp_recovery_resolver: Option<crate::outbound::ResolveHook>,
+    udp_recovery_resolver: Option<honk_group::alive::ResolveHook>,
 }
 
 impl ProxyHttpProber {
@@ -62,7 +62,7 @@ impl ProxyHttpProber {
 
     pub(in crate::control) fn with_udp_recovery_resolver(
         mut self,
-        resolver: crate::outbound::ResolveHook,
+        resolver: honk_group::alive::ResolveHook,
     ) -> Self {
         self.udp_recovery_resolver = Some(resolver);
         self

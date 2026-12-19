@@ -67,7 +67,7 @@ async fn real_quic_loser_connection_closes_when_fallback_wins() {
     let mut first_connection = Some(first_connection);
     let addrs = [first_addr, second_addr];
 
-    let winner = crate::address_race::race_resolved_addrs_with_stagger(
+    let winner = honk_transport::address_race::race_resolved_addrs_with_stagger(
         &addrs,
         Duration::from_millis(20),
         |addr| {

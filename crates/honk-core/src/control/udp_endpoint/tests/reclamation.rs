@@ -1,7 +1,7 @@
 use super::*;
 use crate::control::connection::build_tuples_key;
-use crate::ebpf::UdpFlowOwner;
 use honk_ebpf_common::TuplesKey;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
 fn flow(client: SocketAddr, destination: SocketAddr, proto: u8) -> TuplesKey {
     build_tuples_key(

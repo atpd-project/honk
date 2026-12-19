@@ -3,18 +3,18 @@ use honk_group::alive::RouteHealthRevision;
 use honk_group::group::{DialKey, OwnedTarget};
 use std::collections::HashSet;
 
-pub(super) fn tcp_relay_score_outcome(error: &anyhow::Error) -> crate::group::ScoreOutcome {
+pub(super) fn tcp_relay_score_outcome(error: &anyhow::Error) -> honk_group::group::ScoreOutcome {
     if error.is::<relay::ClientIoError>() {
-        crate::group::ScoreOutcome::Cancelled
+        honk_group::group::ScoreOutcome::Cancelled
     } else {
-        crate::group::ScoreOutcome::from_error(error)
+        honk_group::group::ScoreOutcome::from_error(error)
     }
 }
 
 type UnpackedTcpScorePlan = (
     Vec<OwnedTarget>,
     SelectionPlanMode,
-    HashMap<DialKey, crate::group::ScoreAttempt>,
+    HashMap<DialKey, honk_group::group::ScoreAttempt>,
     HashMap<DialKey, Vec<String>>,
     HashMap<DialKey, Vec<String>>,
     IpVersion,
@@ -25,19 +25,19 @@ pub(super) fn tcp_score_context(
     target: SocketAddr,
     domain: Option<&str>,
     health_family: IpVersion,
-) -> crate::group::ScoreSelectionContext {
+) -> honk_group::group::ScoreSelectionContext {
     let target_family = if target.is_ipv6() {
         IpVersion::V6
     } else {
         IpVersion::V4
     };
-    crate::group::ScoreSelectionContext {
+    honk_group::group::ScoreSelectionContext {
         network: SelectionNetwork::Tcp,
         probe_domain: ProbeDomain::Tcp,
         target_family: Some(target_family),
         health_family,
         target: Some(match domain {
-            Some(domain) => crate::group::ScoreTarget::domain(domain, target.port()),
+            Some(domain) => honk_group::group::ScoreTarget::domain(domain, target.port()),
             None => target.into(),
         }),
     }
@@ -83,13 +83,13 @@ pub(super) fn unpack_tcp_score_plan(
 }
 
 pub(super) fn timeout_started_score_reporters(
-    reporters: &parking_lot::Mutex<Vec<(crate::group::ScoreReporter, bool)>>,
+    reporters: &parking_lot::Mutex<Vec<(honk_group::group::ScoreReporter, bool)>>,
 ) {
     for (reporter, routed) in reporters.lock().iter() {
         reporter.setup_failed(if *routed {
-            crate::group::ScoreOutcome::RouteFailure
+            honk_group::group::ScoreOutcome::RouteFailure
         } else {
-            crate::group::ScoreOutcome::Timeout
+            honk_group::group::ScoreOutcome::Timeout
         });
     }
 }

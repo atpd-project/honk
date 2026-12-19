@@ -3,11 +3,11 @@ use std::sync::Arc;
 use honk_config::Config;
 use honk_config::node::Node;
 use honk_core::control::ControlPlane;
-use honk_core::ebpf::mock::MockEbpfBackend;
-use honk_core::proxy::ProxyRegistry;
-use honk_core::routing::Router;
 use honk_dns as dns;
 use honk_dns::DnsResolver;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::Router;
 use tempfile::NamedTempFile;
 
 mod dns_surface_support {

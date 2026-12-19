@@ -15,7 +15,7 @@ use tracing::debug;
 
 use crate::quic::defrag::Defragmenter;
 use crate::quic::{QuicClient, QuicConnState, now_secs, recv_read_exact as read_exact};
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
 use crate::proxy::addr::SocksAddr;
 use crate::proxy::{
@@ -332,7 +332,8 @@ impl TuicHandler {
         };
         let config = crate::quic::client_config(node, &alpn, options).await?;
         let mtu = tuic.quic.mtu.unwrap_or(1252);
-        let dialer = crate::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
+        let dialer =
+            honk_transport::dialer::OutboundDialer::from_node(node, Duration::from_secs(5));
         let quic = QuicClient::new(node.host().to_string(), node.port, server_name, config)
             .with_flow_control_profiles(profiles)
             .with_max_udp_payload_size(mtu)
@@ -457,7 +458,7 @@ impl TuicHandler {
         let target_addr = TuicAddr::new(target, target_domain)?;
         loop {
             let (conn, state) = client.connection(connect_timeout).await?;
-            let observation = crate::session::ObservedSessionOpen::start();
+            let observation = honk_transport::session::ObservedSessionOpen::start();
             let Some(session_id) = state.alloc_session() else {
                 observation.finish(crate::runtime::flow_observation::SessionEvent::OpenCapacity);
                 client.quic.invalidate(&conn).await;

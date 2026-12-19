@@ -96,10 +96,11 @@ mod tests {
             target: SocketAddr,
             connect_timeout: Duration,
         ) -> anyhow::Result<ProxyStream> {
-            let mark = crate::util::bypass_mark();
+            let mark = honk_transport::util::bypass_mark();
             *self.recorded_mark.lock() = Some(mark);
             let stream =
-                crate::util::connect_marked_addr(target, Some(mark), connect_timeout).await?;
+                honk_transport::util::connect_marked_addr(target, Some(mark), connect_timeout)
+                    .await?;
             Ok(ProxyStream {
                 stream: Box::new(stream),
                 target_addr: target,
@@ -108,8 +109,9 @@ mod tests {
         }
 
         async fn dial_udp(&self, target: SocketAddr) -> anyhow::Result<Arc<dyn PacketTransport>> {
-            *self.recorded_mark.lock() = Some(crate::util::bypass_mark());
-            let sock = crate::util::udp_marked_bind("127.0.0.1:0".parse().unwrap()).await?;
+            *self.recorded_mark.lock() = Some(honk_transport::util::bypass_mark());
+            let sock =
+                honk_transport::util::udp_marked_bind("127.0.0.1:0".parse().unwrap()).await?;
             Ok(Arc::new(UdpSocketTransport::new(Arc::new(sock), target)))
         }
     }
@@ -214,7 +216,10 @@ mod tests {
         let mut reply = [0u8; 4];
         proxy_stream.stream.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"ping");
-        assert_eq!(*recorded_mark.lock(), Some(crate::util::bypass_mark()));
+        assert_eq!(
+            *recorded_mark.lock(),
+            Some(honk_transport::util::bypass_mark())
+        );
 
         let udp = handler
             .packet

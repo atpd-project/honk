@@ -1,9 +1,6 @@
 use crate::control::retirement_worker::RetirementWorker;
 use crate::control::udp_endpoint::UdpEndpointPool;
 use crate::control::{ControlPlane, ControlPlaneHandle};
-use crate::ebpf::mock::MockEbpfBackend;
-use crate::proxy::ProxyRegistry;
-use crate::routing::Router;
 use crate::stats::StatsManager;
 use honk_config::Config;
 use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig};
@@ -11,6 +8,9 @@ use honk_config::types::NodeProtocol;
 use honk_dns::{self as dns, DnsResolver};
 #[cfg(feature = "ebpf")]
 use honk_ebpf_common::DAE_BYPASS_MARK;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,7 +305,7 @@ impl honk_outbound::proxy::TcpOutbound for UdpTestHandler {
             #[cfg(feature = "ebpf")]
             UdpTestMode::TcpConnect => TcpStream::connect(target).await?,
             UdpTestMode::TcpHold { entered, release } => {
-                let stream = honk_outbound::util::connect_marked(
+                let stream = honk_transport::util::connect_marked(
                     &target.to_string(),
                     None,
                     _connect_timeout,
@@ -525,7 +525,7 @@ pub(super) fn udp_test_handle_with_default_pool(
     );
     ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -553,7 +553,7 @@ pub(super) fn udp_test_handle_with_reply_factory(
     );
     let mut control_plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),

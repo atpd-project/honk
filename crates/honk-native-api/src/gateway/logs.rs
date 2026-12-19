@@ -486,7 +486,7 @@ impl Projection {
             ),
             "honk_core::native_api" => message == "Runtime mode updated",
             "honk_core::clash_api" => message == "clash mode updated",
-            "honk_core::subscription::supervisor" => matches!(
+            "honk_provider::subscription::supervisor" => matches!(
                 message,
                 "Subscription runtime publication acknowledged"
                     | "Subscription refresh failed; keeping active nodes"

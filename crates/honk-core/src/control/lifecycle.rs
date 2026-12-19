@@ -126,7 +126,8 @@ impl ControlPlane {
         let tproxy_port = config.ebpf_inbound().tproxy_port;
         let tproxy_mark = config.ebpf_inbound().tproxy_mark;
         let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
-            && self.ebpf.read().await.observe_datapath().kind == crate::ebpf::DatapathKind::Real;
+            && self.ebpf.read().await.observe_datapath().kind
+                == honk_ebpf_runtime::ebpf::DatapathKind::Real;
         let dns_bind_endpoint = config
             .dns
             .bind_endpoint()
@@ -239,7 +240,7 @@ impl ControlPlane {
 
         {
             let c = self.config.read().await;
-            honk_outbound::tls::set_tls_fragment(
+            honk_transport::tls::set_tls_fragment(
                 c.runtime().tls_fragment,
                 &c.runtime().tls_fragment_length,
                 &c.runtime().tls_fragment_interval,
@@ -261,7 +262,7 @@ impl ControlPlane {
                 c.runtime().tcp_check_http_method.clone()
             };
             let service = self.dns_controller.dns_service();
-            let recovery_resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
+            let recovery_resolver: honk_group::alive::ResolveHook = Arc::new(move |host, port| {
                 let service = service.clone();
                 Box::pin(async move {
                     let resolved = service.resolve_name_without_fallback(&host).await?;
@@ -306,7 +307,7 @@ impl ControlPlane {
                 c.runtime().effective_udp_check_dns().to_vec()
             };
             let quic_url = super::probers::quic_probe_url(&*self.config.read().await);
-            let resolver: crate::outbound::ResolveHook = {
+            let resolver: honk_group::alive::ResolveHook = {
                 let controller = self.dns_controller.clone();
                 Arc::new(move |host: String, port: u16| {
                     let controller = controller.clone();
@@ -677,10 +678,10 @@ async fn enable_receive_trace(
     any(target_os = "linux", target_os = "android")
 ))]
 fn record_udp_trace(
-    degradations: &crate::degradations::Degradations,
+    degradations: &honk_ebpf_runtime::degradations::Degradations,
     unavailable: [bool; 2],
 ) -> bool {
-    let component = crate::degradations::Component::UdpTrace;
+    let component = honk_ebpf_runtime::degradations::Component::UdpTrace;
     let reason = match unavailable {
         [true, false] => "ipv4_unavailable",
         [false, true] => "ipv6_unavailable",
@@ -690,7 +691,7 @@ fn record_udp_trace(
             return false;
         }
     };
-    let issue = crate::degradations::Issue {
+    let issue = honk_ebpf_runtime::degradations::Issue {
         code: "udp_trace_unavailable",
         message: "Kernel UDP receive tracing is unavailable for at least one listener family; recorded UDP flows may lack kernel route evidence.",
         reason,
@@ -864,7 +865,7 @@ impl ControlPlane {
             .command_rx
             .take()
             .expect("control command receiver already taken");
-        let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(
+        let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
             &self.config.read().await.subscriptions,
         )?;
         let mut epoch = None;
@@ -1351,7 +1352,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     cp.ebpf
         .write()
         .await
-        .inject_routing_fault(crate::ebpf::RoutingPushPhase::Root, 1)?;
+        .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
     assert_eq!(
         cp.apply_runtime_config(
             config.as_ref().clone(),

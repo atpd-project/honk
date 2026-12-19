@@ -30,7 +30,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
     let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
         &dns.local_addr().unwrap().to_string(),
     ));
     let candidate = OwnedTarget::node(node.clone());
@@ -45,7 +45,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
         nodes: vec![node.id],
         ..Default::default()
     };
-    let manager = crate::group::GroupManager::new(&[score_group], std::slice::from_ref(&node));
+    let manager = honk_group::group::GroupManager::new(&[score_group], std::slice::from_ref(&node));
     let feedback = HashMap::from([(
         DialKey::Node(node.id),
         manager
@@ -133,7 +133,7 @@ async fn ready_pool_hit_does_not_wait_for_physical_dial_permit() {
     pool.deposit_ready(
         generation.generation(),
         &key,
-        crate::proxy::ProxyStream {
+        honk_outbound::proxy::ProxyStream {
             stream: Box::new(tcp),
             target_addr: target,
             target_domain: None,
@@ -287,7 +287,7 @@ fn retired_runtime_errors_are_neutral() {
 
     assert_eq!(
         score_runtime_outcome(&generation, &anyhow::anyhow!("retired")),
-        crate::group::ScoreOutcome::Shutdown
+        honk_group::group::ScoreOutcome::Shutdown
     );
 }
 
@@ -340,7 +340,7 @@ impl honk_outbound::proxy::TcpOutbound for HeldMarkedDirect {
         _target: SocketAddr,
         _domain: Option<&str>,
         _timeout: Duration,
-    ) -> anyhow::Result<crate::proxy::ProxyStream> {
+    ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
         anyhow::bail!("a routed direct flow must dial through its captured runtime")
     }
 
@@ -351,10 +351,10 @@ impl honk_outbound::proxy::TcpOutbound for HeldMarkedDirect {
         _domain: Option<&str>,
         _timeout: Duration,
         mark: honk_outbound::proxy::DirectMark,
-    ) -> anyhow::Result<crate::proxy::ProxyStream> {
+    ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
         self.marks.send(mark.get()).unwrap();
         self.release.notified().await;
-        Ok(crate::proxy::ProxyStream {
+        Ok(honk_outbound::proxy::ProxyStream {
             stream: Box::new(tokio::io::duplex(1).0),
             target_addr: target,
             target_domain: None,
@@ -488,7 +488,7 @@ async fn direct_race_preserves_per_flow_marks() {
             assert_eq!(
                 socket2::SockRef::from(socket).mark().unwrap(),
                 direct_mark.map_or_else(
-                    honk_outbound::util::bypass_mark,
+                    honk_transport::util::bypass_mark,
                     honk_outbound::proxy::DirectMark::socket_mark,
                 )
             );

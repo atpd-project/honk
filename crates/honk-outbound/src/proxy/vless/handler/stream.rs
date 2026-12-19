@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 
-use crate::transport_quality::RawObserver;
-use crate::transport_quality::tcp::ObservedTcp;
 use bytes::{Buf, BufMut, BytesMut};
+use honk_transport::transport_quality::RawObserver;
+use honk_transport::transport_quality::tcp::ObservedTcp;
 use rand::{Rng as _, RngExt as _};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -71,9 +71,9 @@ impl DirectIo for ObservedTcp {
 }
 
 impl<S: Send, T: Send> DirectIo for crate::proxy::RuntimeOwnedIo<S, T> {}
-impl DirectIo for crate::tls::FastTlsStream<ObservedTcp> {}
+impl DirectIo for honk_transport::tls::FastTlsStream<ObservedTcp> {}
 
-impl DirectIo for crate::tls::TlsStream<ObservedTcp> {
+impl DirectIo for honk_transport::tls::TlsStream<ObservedTcp> {
     const DIRECT_WRITE: bool = true;
 
     fn poll_direct_read(
@@ -150,7 +150,7 @@ impl DirectIo for EncryptedStream {
     }
 }
 
-impl DirectIo for crate::tls::TlsBatchStream {}
+impl DirectIo for honk_transport::tls::TlsBatchStream {}
 
 impl DirectIo for Box<dyn AsyncReadWrite> {}
 
@@ -1014,7 +1014,7 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
     Err(stream)
 }
 
-type VisionTls = VisionStream<ResponseHeaderStrip<crate::tls::TlsStream<ObservedTcp>>>;
+type VisionTls = VisionStream<ResponseHeaderStrip<honk_transport::tls::TlsStream<ObservedTcp>>>;
 
 /// An unencrypted Vision TLS/REALITY carrier whose TCP socket a relay may
 /// borrow once both directions are Direct.

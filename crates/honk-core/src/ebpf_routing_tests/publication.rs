@@ -1,28 +1,30 @@
 use super::{assert_route, input, object, outbound_ids, rule};
-use crate::control::routing_matcher::RoutingPushPlan;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::ebpf::real::routing::{attach_extension, bpf_syscall, create_maps, load_extension};
-use crate::routing::{Router, golden};
 use aya_obj::generated::{bpf_attr, bpf_cmd};
 use honk_config::types::DialMode;
 use honk_ebpf_common::{
     DATAPATH_FLAG_NFQ_ENABLED, DATAPATH_FLAG_NFQ_READY, DNS_ROUTE_GENERATION_MAX, DaeParam,
     ROUTING_POLICY_ROOT_NAME, ROUTING_SLOT_NAMES, RoutingDecision,
 };
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::ebpf::real::routing::{
+    attach_extension, bpf_syscall, create_maps, load_extension,
+};
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
+use honk_router::{Router, golden};
 use std::os::fd::{AsFd, AsRawFd};
 
 #[tokio::test]
 #[ignore = "requires root; run via just test-netns"]
 async fn deferred_target_extension_failure_stays_unbindable_and_retries() {
-    use crate::ebpf::interface::TcProgram;
+    use honk_ebpf_runtime::ebpf::interface::TcProgram;
     use std::path::Path;
 
     let pin_root =
         Path::new("/sys/fs/bpf").join(format!("honk-extension-retry-test-{}", std::process::id()));
-    let (_dae0, setup) = crate::daens::create_test_dae0_pair().expect("dae0 pair");
+    let (_dae0, setup) = honk_ebpf_runtime::daens::create_test_dae0_pair().expect("dae0 pair");
     let mut backend = RealEbpfBackend::load(
-        crate::DEFAULT_BPF_OBJECT,
+        honk_ebpf_runtime::DEFAULT_BPF_OBJECT,
         &pin_root,
         12345,
         &setup,
@@ -84,8 +86,8 @@ async fn deferred_target_extension_failure_stays_unbindable_and_retries() {
     backend.cleanup().await.expect("backend cleanup");
     drop(backend);
     for name in [
-        crate::ebpf::UDP_DECISION_SEQUENCE_MAP,
-        crate::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
+        honk_ebpf_runtime::ebpf::UDP_DECISION_SEQUENCE_MAP,
+        honk_ebpf_runtime::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
     ] {
         std::fs::remove_file(pin_root.join(name)).expect("remove test allocator pin");
     }
@@ -201,7 +203,7 @@ fn publication_failure_recovery_and_frozen_root() {
     let targets = backend.routing_targets(inactive_slot as usize).unwrap();
     let maps = create_maps(&recovery.facts, &[]).unwrap();
     let bytecode =
-        crate::control::routing_matcher::codegen::emit_routing_program(&recovery, maps.fds())
+        honk_ebpf_runtime::routing_matcher::codegen::emit_routing_program(&recovery, maps.fds())
             .unwrap();
     let (_btf, program) = load_extension(&targets[0], inactive_name, &bytecode).unwrap();
     let occupied = attach_extension(&program, targets.last().unwrap()).unwrap();
@@ -278,7 +280,7 @@ fn publication_failure_recovery_and_frozen_root() {
 
     // Every root-failed candidate link must have unwound from the inactive targets.
     let probe_maps = create_maps(&root_candidate.facts, &[]).unwrap();
-    let probe_bytecode = crate::control::routing_matcher::codegen::emit_routing_program(
+    let probe_bytecode = honk_ebpf_runtime::routing_matcher::codegen::emit_routing_program(
         &root_candidate,
         probe_maps.fds(),
     )
@@ -388,7 +390,7 @@ fn published_descriptor(backend: &RealEbpfBackend) -> honk_ebpf_common::RoutingP
         .get(ROUTING_POLICY_ROOT_NAME)
         .unwrap();
     let root =
-        aya::maps::ArrayOfMaps::<_, crate::ebpf::real::routing::RoutingDescriptor>::try_from(root)
+        aya::maps::ArrayOfMaps::<_, honk_ebpf_runtime::ebpf::real::routing::RoutingDescriptor>::try_from(root)
             .unwrap();
     root.get(&0, 0).unwrap().get(&0, 0).unwrap()
 }
@@ -417,14 +419,14 @@ async fn pinned_generation_survives_restart_and_failed_fence() {
     let mut connection = golden::connection();
     connection.dst_port = 53;
     let input = input(&connection);
-    let (_dae0, dae0_setup) = crate::daens::create_test_dae0_pair().unwrap();
+    let (_dae0, dae0_setup) = honk_ebpf_runtime::daens::create_test_dae0_pair().unwrap();
     let mut backend = RealEbpfBackend::load(
         &object,
         &pin_root,
         12345,
         &dae0_setup,
         0,
-        &crate::ebpf::interface::TcProgram::ALL,
+        &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
     )
     .await
     .unwrap();
@@ -508,7 +510,7 @@ async fn pinned_generation_survives_restart_and_failed_fence() {
         12345,
         &dae0_setup,
         0,
-        &crate::ebpf::interface::TcProgram::ALL,
+        &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
     )
     .await
     .unwrap();
@@ -520,8 +522,8 @@ async fn pinned_generation_survives_restart_and_failed_fence() {
     );
     reloaded.cleanup().await.unwrap();
     for name in [
-        crate::ebpf::UDP_DECISION_SEQUENCE_MAP,
-        crate::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
+        honk_ebpf_runtime::ebpf::UDP_DECISION_SEQUENCE_MAP,
+        honk_ebpf_runtime::ebpf::real::routing::ROUTING_GENERATION_SEQUENCE_MAP,
     ] {
         std::fs::remove_file(pin_root.join(name)).unwrap();
     }

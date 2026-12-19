@@ -67,7 +67,7 @@ impl GenerationRuntime {
         self,
         node: &Node,
         metrics_enabled: bool,
-        quality: Arc<crate::transport_quality::TransportQuality>,
+        quality: Arc<honk_transport::transport_quality::TransportQuality>,
     ) -> ProtocolRuntime {
         match self {
             Self::None => ProtocolRuntime::None,
@@ -151,7 +151,11 @@ pub struct ChainRuntime(Box<[Arc<NodeRuntime>]>);
 pub trait QuicRuntimeClient: Send + Sync + 'static {
     fn into_erased(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync>;
     /// Activate persistent-carrier telemetry without reporting business outcomes.
-    async fn enable_metrics(&self, _quality: Arc<crate::transport_quality::TransportQuality>) {}
+    async fn enable_metrics(
+        &self,
+        _quality: Arc<honk_transport::transport_quality::TransportQuality>,
+    ) {
+    }
     /// Close the cached connection and the latest dial's endpoint, awaiting any in-flight
     /// dial so its late-arriving connection is closed too.
     async fn force_close(&self);
@@ -170,7 +174,7 @@ pub trait QuicRuntimeClient: Send + Sync + 'static {
 pub struct QuicRuntime {
     state: tokio::sync::Mutex<QuicRuntimeState>,
     flow_control_profiles: Arc<crate::quic::AdaptiveFlowProfiles>,
-    transport_quality: Arc<crate::transport_quality::TransportQuality>,
+    transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
 }
 
 #[derive(Default)]
@@ -189,7 +193,7 @@ impl std::fmt::Debug for QuicRuntime {
 impl QuicRuntime {
     pub(crate) fn new(
         metrics_enabled: bool,
-        transport_quality: Arc<crate::transport_quality::TransportQuality>,
+        transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
     ) -> Self {
         Self {
             flow_control_profiles: Arc::new(crate::quic::AdaptiveFlowProfiles::default()),
@@ -310,18 +314,18 @@ struct TlsConnectorSlot {
 
 #[derive(Debug, Default)]
 struct TlsConnectorSlotState {
-    cached: Option<Arc<crate::tls::TlsConnector>>,
+    cached: Option<Arc<honk_transport::tls::TlsConnector>>,
     closed: bool,
 }
 
 impl TlsConnectorSlot {
-    fn get_or_build(&self, node: &Node) -> anyhow::Result<Arc<crate::tls::TlsConnector>> {
+    fn get_or_build(&self, node: &Node) -> anyhow::Result<Arc<honk_transport::tls::TlsConnector>> {
         let mut state = self.state.lock();
         anyhow::ensure!(!state.closed, "TLS runtime is closed");
         if let Some(connector) = &state.cached {
             return Ok(Arc::clone(connector));
         }
-        let connector = Arc::new(crate::tls::build_connector(node)?);
+        let connector = Arc::new(honk_transport::tls::build_connector(node)?);
         state.cached = Some(Arc::clone(&connector));
         Ok(connector)
     }
@@ -415,7 +419,7 @@ pub struct NodeRuntime {
     pub(crate) xhttp: Option<Arc<crate::proxy::transport::xhttp::XhttpRuntime>>,
     /// Generic sing-mux session pool for Shadowsocks, Trojan, and VMess.
     pub(crate) mux: Option<Arc<crate::proxy::mux::MuxRuntime>>,
-    transport_quality: Arc<crate::transport_quality::TransportQuality>,
+    transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
     /// One-shot runtime outside any generation (see [`Self::ephemeral`]).
     /// Session protocols skip their standby janitor for these: there is no
     /// long-lived owner to keep warm state for, only [`Self::close`] to
@@ -471,7 +475,8 @@ impl NodeRuntime {
         #[cfg(any(feature = "rprx", test))] vless_carriers: Arc<tokio::sync::Semaphore>,
         hops: Option<Box<[Arc<NodeRuntime>]>>,
     ) -> Arc<Self> {
-        let transport_quality = Arc::new(crate::transport_quality::TransportQuality::default());
+        let transport_quality =
+            Arc::new(honk_transport::transport_quality::TransportQuality::default());
         let build = || {
             Arc::new(Self {
                 node: Arc::new(node.clone()),
@@ -627,7 +632,7 @@ impl NodeRuntime {
     }
 
     /// Advisory evidence belongs to this runtime, not merely its reusable node ID.
-    pub fn transport_quality(&self) -> Arc<crate::transport_quality::TransportQuality> {
+    pub fn transport_quality(&self) -> Arc<honk_transport::transport_quality::TransportQuality> {
         Arc::clone(&self.transport_quality)
     }
 
@@ -744,7 +749,9 @@ impl NodeRuntime {
         Ok(runtime.flow_control_profiles())
     }
 
-    pub(crate) fn anytls_tls_connector(&self) -> anyhow::Result<Arc<crate::tls::TlsConnector>> {
+    pub(crate) fn anytls_tls_connector(
+        &self,
+    ) -> anyhow::Result<Arc<honk_transport::tls::TlsConnector>> {
         let ProtocolRuntime::AnyTls(runtime) = &self.runtime else {
             anyhow::bail!("node '{}' has no AnyTLS runtime", self.node.name);
         };
@@ -1132,7 +1139,7 @@ impl OutboundRuntimeRegistry {
             // Validate cheap, fail-closed TLS inputs before publishing the
             // generation. The heavyweight SSL_CTX/root store stays lazy.
             if node.uses_tls() {
-                crate::tls::validate_connector_config(node).map_err(|error| {
+                honk_transport::tls::validate_connector_config(node).map_err(|error| {
                     // Preserve typed I/O failures without retaining paths or raw TLS values.
                     RuntimeRegistryError::Tls(error.chain().find_map(|cause| {
                         cause

@@ -93,22 +93,22 @@ pub(super) struct QuicScoreTarget {
 pub(super) struct QuicScoreProbeTarget {
     url: String,
     port: Option<u16>,
-    resolver: Option<crate::outbound::ResolveHook>,
+    resolver: Option<honk_group::alive::ResolveHook>,
     /// `Err` holds the reason QUIC probes are disabled.
     resolved: tokio::sync::OnceCell<Result<QuicScoreTarget, &'static str>>,
     /// Whether the applied configuration has a Score group; the target is
     /// built at startup, so a reload only changes this. Held while
     /// publishing, so a probe cannot republish what a reload just cleared.
     needed: parking_lot::Mutex<bool>,
-    degradations: Arc<crate::degradations::Degradations>,
+    degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
 
 impl QuicScoreProbeTarget {
     /// Lists `quic_probe` in `degradations` while the probes are disabled.
     pub(super) fn new(
         url: String,
-        resolver: Option<crate::outbound::ResolveHook>,
-        degradations: Arc<crate::degradations::Degradations>,
+        resolver: Option<honk_group::alive::ResolveHook>,
+        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> Self {
         let port = honk_config::check::decode_health_http_target(&url)
             .ok()
@@ -152,7 +152,7 @@ impl QuicScoreProbeTarget {
     /// A URL that cannot carry a QUIC probe is never resolved, so it is known
     /// from the start; any other reason once resolution settles.
     fn publish(&self, needed: bool) {
-        let component = crate::degradations::Component::QuicProbe;
+        let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
         let disabled = if self.port.is_none() {
             Some("unsupported_url")
         } else {
@@ -190,10 +190,10 @@ pub(super) fn quic_probe_url(config: &Config) -> Option<String> {
 /// Without a startup target, a reload that adds a Score group cannot start
 /// QUIC probes; that stays listed until a restart builds the target.
 pub(super) fn report_quic_probe_restart(
-    degradations: &crate::degradations::Degradations,
+    degradations: &honk_ebpf_runtime::degradations::Degradations,
     config: &Config,
 ) {
-    let component = crate::degradations::Component::QuicProbe;
+    let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
     if quic_probe_url(config).is_some() {
         degradations.set(component, quic_probe_disabled("restart_required"));
     } else {
@@ -201,8 +201,8 @@ pub(super) fn report_quic_probe_restart(
     }
 }
 
-fn quic_probe_disabled(reason: &'static str) -> crate::degradations::Issue {
-    crate::degradations::Issue {
+fn quic_probe_disabled(reason: &'static str) -> honk_ebpf_runtime::degradations::Issue {
+    honk_ebpf_runtime::degradations::Issue {
         code: "quic_probe_disabled",
         message: "Score QUIC probes are disabled; node scores use other probes only.",
         reason,
@@ -211,12 +211,12 @@ fn quic_probe_disabled(reason: &'static str) -> crate::degradations::Issue {
 
 pub(super) struct UdpDnsProbeTarget {
     raws: Vec<String>,
-    resolver: Option<crate::outbound::ResolveHook>,
+    resolver: Option<honk_group::alive::ResolveHook>,
     resolved: tokio::sync::OnceCell<(SocketAddr, ScoreTarget)>,
 }
 
 impl UdpDnsProbeTarget {
-    pub(super) fn new(raws: Vec<String>, resolver: Option<crate::outbound::ResolveHook>) -> Self {
+    pub(super) fn new(raws: Vec<String>, resolver: Option<honk_group::alive::ResolveHook>) -> Self {
         let resolved = match honk_config::check::select_dns_check_target(&raws) {
             Ok(Some(honk_config::check::DnsCheckTarget::Literal(target))) => {
                 Some((target, target.into()))
@@ -613,7 +613,7 @@ async fn score_quic_probe(
 /// resolves, or ordinary resolution fails. Typed local refusal is returned.
 pub(super) async fn resolve_udp_check_target(
     raws: &[String],
-    resolver: Option<crate::outbound::ResolveHook>,
+    resolver: Option<honk_group::alive::ResolveHook>,
 ) -> anyhow::Result<SocketAddr> {
     if let Ok(Some(target)) = honk_config::check::select_dns_check_target(raws) {
         let (host, port) = match target {
@@ -628,7 +628,7 @@ pub(super) async fn resolve_udp_check_target(
                 }
                 Err(_) => Vec::new(),
             },
-            None => honk_outbound::bootstrap::resolve(host)
+            None => honk_transport::bootstrap::resolve(host)
                 .await
                 .map(|ips| {
                     ips.into_iter()
@@ -659,7 +659,7 @@ pub(super) fn udp_probe_identity(raws: &[String], resolved: SocketAddr) -> Score
 /// next probe retries.
 async fn resolve_quic_score_target(
     url: &str,
-    resolver: Option<crate::outbound::ResolveHook>,
+    resolver: Option<honk_group::alive::ResolveHook>,
 ) -> anyhow::Result<Result<QuicScoreTarget, &'static str>> {
     if !url.trim().starts_with("https://") {
         warn!("Score QUIC probe disabled: tcp_check_url is not HTTPS");
@@ -688,7 +688,7 @@ async fn resolve_quic_score_target(
                     return Ok(Err("resolution_failed"));
                 }
             },
-            None => honk_outbound::bootstrap::resolve(&host)
+            None => honk_transport::bootstrap::resolve(&host)
                 .await
                 .map(|ips| {
                     ips.into_iter()

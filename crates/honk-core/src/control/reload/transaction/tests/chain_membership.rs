@@ -309,7 +309,8 @@ async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
     )
     .unwrap();
     let provider = config.subscriptions[0].id;
-    let auth = crate::subscription::SubscriptionAuthorizations::new(&config.subscriptions).unwrap();
+    let auth = honk_provider::subscription::SubscriptionAuthorizations::new(&config.subscriptions)
+        .unwrap();
     let revision = auth.revision(provider).unwrap();
     let cp = crate::control::tests::support::control_plane(config);
     let front = Node::from_share_link("socks5://front.example:1080#front").unwrap();
@@ -348,7 +349,7 @@ async fn provider_chain_indexes_only_physical_hostnames_for_subtag() {
 #[tokio::test]
 async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop() {
     use crate::control::tests::support::control_plane;
-    use crate::subscription::{SubscriptionAuthorizations, parse_subscription_content};
+    use honk_provider::subscription::{SubscriptionAuthorizations, parse_subscription_content};
 
     let sub = subscription(11, "provider", None);
     let id = sub.id;
@@ -497,8 +498,8 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
 #[tokio::test]
 async fn public_provider_refresh_dials_rebound_explicit_member() -> anyhow::Result<()> {
     use crate::control::tests::support::control_plane;
-    use crate::subscription::SubscriptionAuthorizations;
     use crate::test_support::{socks5_chain, socks5_relay};
+    use honk_provider::subscription::SubscriptionAuthorizations;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let front = socks5_relay().await;

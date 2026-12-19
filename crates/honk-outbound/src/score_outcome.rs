@@ -64,7 +64,7 @@ impl ScoreOutcome {
     }
 
     pub fn shared_node_failure() -> Self {
-        Self::SharedNodeFailure(crate::shared_error::next_episode())
+        Self::SharedNodeFailure(honk_transport::shared_error::next_episode())
     }
 
     /// A failure of the proxy carrier, whether one flow or several flows report it.

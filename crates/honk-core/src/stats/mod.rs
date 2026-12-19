@@ -13,8 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 #[cfg(unix)]
-pub(crate) use dns::{DnsStatEvent, record_dns_event};
-pub use honk_dns::stats as dns;
+pub(crate) use honk_dns::stats::{DnsStatEvent, record_dns_event};
 
 #[cfg(feature = "native-api")]
 pub use outbound::NativeOutboundCounters;

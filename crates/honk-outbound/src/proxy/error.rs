@@ -280,7 +280,7 @@ pub fn dial_failure_scope(error: &(dyn std::error::Error + 'static)) -> DialFail
         DialFailureScope::Hop(hop)
     } else if is_target_failure(error) {
         DialFailureScope::Target
-    } else if find_cause::<crate::util::ProxyConnectFailure>(error).is_some() {
+    } else if find_cause::<honk_transport::util::ProxyConnectFailure>(error).is_some() {
         DialFailureScope::Hop(0)
     } else {
         match find_cause::<ChainHopFailure>(error) {

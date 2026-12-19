@@ -151,7 +151,7 @@ async fn read_addr<R: AsyncReadExt + Unpin>(stream: &mut R) -> anyhow::Result<So
 async fn egress(bind: IpAddr) -> anyhow::Result<Arc<UdpSocket>> {
     // Marked like the Hy2/TUIC fixture so honk's own datapath ignores it.
     Ok(Arc::new(
-        honk_outbound::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?,
+        honk_transport::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?,
     ))
 }
 

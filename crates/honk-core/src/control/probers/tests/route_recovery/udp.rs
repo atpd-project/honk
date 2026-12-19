@@ -297,7 +297,7 @@ async fn check_recovery(response: Recovery) {
     ];
     let mut plane = ControlPlane::new(
         config.clone(),
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         Router::from_config(&config.routing).unwrap(),
         Arc::new(ProxyRegistry::default_resolver().unwrap()),
         DnsResolver::new(&config.dns).unwrap(),
@@ -321,7 +321,7 @@ async fn check_recovery(response: Recovery) {
     );
     let resolutions = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&resolutions);
-    let resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(move |host, port| {
         let requests = Arc::clone(&requests);
         Box::pin(async move {
             assert_eq!(host, DNS_HOST);

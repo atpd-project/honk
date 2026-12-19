@@ -14,7 +14,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
 use crate::configuration::SourceUpdate;
 use crate::control::{ControlCommand, ControlPlane};
-use crate::subscription::SubscriptionSupervisorHandle;
+use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 type Reload = Box<dyn Fn(Option<&str>) + Send + Sync>;
 

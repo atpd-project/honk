@@ -6,7 +6,7 @@ async fn android_profile_rejects_public_reload_before_publication() {
     config.ensure_builtin_nodes();
     config.ebpf_inbound_mut().nfqueue_enable = false;
     config.routing.default_outbound = "direct".into();
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     backend.android_config_profile = true;
     let plane = ControlPlane::new(
         config.clone(),

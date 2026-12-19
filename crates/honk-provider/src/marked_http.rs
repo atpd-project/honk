@@ -179,7 +179,7 @@ impl Client {
                 80
             });
         let stream =
-            honk_outbound::util::connect_outbound(&format!("{host}:{port}"), timeout).await?;
+            honk_transport::util::connect_outbound(&format!("{host}:{port}"), timeout).await?;
         self.tls(Box::new(stream), uri).await
     }
 

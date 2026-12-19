@@ -29,9 +29,6 @@ pub trait TailscaleOutboundBackend: Send + Sync {
 }
 
 #[cfg(feature = "tailscale")]
-pub use engine_adapter::TailscalePacketTransport;
-
-#[cfg(feature = "tailscale")]
 mod engine_adapter {
     use std::io;
     use std::pin::Pin;
@@ -77,42 +74,6 @@ mod engine_adapter {
         }
     }
 
-    pub struct TailscalePacketTransport(pub honk_tailscale::netstack::NetstackUdpSocket);
-
-    impl std::fmt::Debug for TailscalePacketTransport {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("TailscalePacketTransport")
-                .field("remote", &self.0.remote_addr())
-                .field("local_port", &self.0.local_port())
-                .finish()
-        }
-    }
-
-    #[async_trait]
-    impl PacketTransport for TailscalePacketTransport {
-        fn relay_addr(&self) -> SocketAddr {
-            self.0.remote_addr()
-        }
-
-        async fn send_packet(&self, data: &[u8]) -> io::Result<()> {
-            self.0.send(data).await.map_err(|err| match err {
-                honk_tailscale::netstack::NetstackError::InvalidSize { .. } => {
-                    honk_adapter::PacketRejection::InvalidSize.into()
-                }
-                other => io::Error::other(other.to_string()),
-            })
-        }
-
-        async fn recv_packet(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-            let pkt = self.0.recv().await.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::UnexpectedEof, "tailscale UDP socket closed")
-            })?;
-            let n = pkt.len().min(buf.len());
-            buf[..n].copy_from_slice(&pkt[..n]);
-            Ok((n, self.0.remote_addr()))
-        }
-    }
-
     #[async_trait]
     impl TailscaleOutboundBackend for honk_tailscale::engine::TailscaleHandle {
         fn is_ready(&self) -> bool {
@@ -136,7 +97,7 @@ mod engine_adapter {
 
         async fn dial_udp(&self, target: SocketAddr) -> anyhow::Result<Arc<dyn PacketTransport>> {
             let sock = honk_tailscale::engine::TailscaleHandle::open_udp(self, target).await?;
-            Ok(Arc::new(TailscalePacketTransport(sock)))
+            Ok(Arc::new(honk_tailscale::TailscalePacketTransport(sock)))
         }
     }
 }

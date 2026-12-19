@@ -18,7 +18,7 @@ async fn cancelled_mux_warm_dial_does_not_outlive_its_caller() {
     node.id = node.derive_id();
     let guard = crate::runtime::NodeRuntime::try_ephemeral_guarded(&node).unwrap();
     let runtime = guard.runtime();
-    let pool = Arc::new(crate::session::SessionPool::new(
+    let pool = Arc::new(honk_transport::session::SessionPool::new(
         super::super::mux::session_pool_config(),
     ));
     let warming = {
@@ -421,7 +421,7 @@ async fn cool_c8_opens_seventeen_tcp_children_on_three_global_carriers() {
 
 #[tokio::test]
 async fn idle_reap_returns_carrier_credit_without_cutting_retained_or_active_sessions() {
-    use crate::session::ManagedSession as _;
+    use honk_transport::session::ManagedSession as _;
 
     let mut nodes = [
         cool_node("vless-idle-carrier"),
@@ -494,10 +494,11 @@ async fn idle_reap_returns_carrier_credit_without_cutting_retained_or_active_ses
 #[tokio::test]
 async fn idle_reap_preserves_warm_replacement_while_old_carrier_drains() {
     use super::super::MuxSession as _;
-    use crate::session::ManagedSession as _;
+    use honk_transport::session::ManagedSession as _;
 
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        let pool = crate::session::SessionPool::new(super::super::cool::session_pool_config(8));
+        let pool =
+            honk_transport::session::SessionPool::new(super::super::cool::session_pool_config(8));
         let (client, mut old_peer) = tokio::io::duplex(1 << 16);
         let old = super::super::cool::connect(Box::new(client), 8);
         pool.insert(&old);

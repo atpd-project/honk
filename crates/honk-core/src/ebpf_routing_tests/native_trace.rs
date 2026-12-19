@@ -1,14 +1,14 @@
 use super::{decision, input, object, outbound_ids};
-use crate::control::routing_matcher::{KernelTraceDisposition, RoutingPushPlan};
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::routing::{Router, golden};
 use honk_config::types::DialMode;
 use honk_ebpf_common::{
     DATAPATH_FLAG_TRACE_ENABLED, DaeParam, DomainRouting, KernelRouteOutput, ROUTE_FACT_DOMAIN,
     ROUTE_FACT_PRESENT_SHIFT, ROUTE_FACT_SOURCE, ROUTE_TRACE_COMPLETE, ROUTE_TRACE_ENABLED,
     ROUTE_TRACE_OVERFLOW, ROUTE_TRACE_VALUES, ROUTE_TRACE_VERSION,
 };
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::routing_matcher::{KernelTraceDisposition, RoutingPushPlan};
+use honk_router::{Router, golden};
 
 fn compile(source: &str) -> (Router, RoutingPushPlan) {
     let config = honk_config::Config::from_json_str(source).unwrap();
@@ -66,7 +66,7 @@ fn branch_witness_keeps_port_order_missing_negation_and_consumed_domain_facts() 
     connection.dst_ip = "203.0.113.10".parse().unwrap();
     connection.dst_port = 443;
     let packet = input(&connection);
-    let key = crate::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
+    let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
     let miss = [2, 2, 0, 2, 1, 2, 2, 1, 2, 0, 1, 1, 1, 1, 0];
     let hit = [2, 2, 0, 2, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0];
     let mut retained = None;
@@ -358,7 +358,7 @@ fn capture_preserves_every_golden_decision_before_and_after_dns_override() {
                     )
                     .unwrap();
                 let packet = input(&case.connection);
-                let key = crate::ebpf::maps::ip_addr_to_lpm_key(case.connection.dst_ip);
+                let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(case.connection.dst_ip);
                 let bitmap = case
                     .connection
                     .domain

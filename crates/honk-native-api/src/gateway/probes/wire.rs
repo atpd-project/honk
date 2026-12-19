@@ -216,9 +216,9 @@ async fn attempt_wire(
         let result = bounded(deadline, cancel.clone(), async {
             let _permit = plan.registry.acquire_dial_permit().await;
             let start = std::time::Instant::now();
-            let socket = honk_outbound::util::connect_marked_addr(
+            let socket = honk_transport::util::connect_marked_addr(
                 addr,
-                Some(honk_outbound::util::bypass_mark()),
+                Some(honk_transport::util::bypass_mark()),
                 deadline.saturating_duration_since(Instant::now()),
             )
             .await?;

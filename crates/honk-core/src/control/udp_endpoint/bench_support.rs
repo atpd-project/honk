@@ -12,8 +12,8 @@ pub mod real_io;
 use super::{
     EndpointReservation, FLOW_QUEUE_CAPACITY, GLOBAL_PAYLOAD_CAPACITY, UdpEndpoint, UdpEndpointPool,
 };
-use crate::ebpf::UdpFlowOwner;
 use crate::stats::StatsManager;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -5,11 +5,11 @@
 //! submitted to the generation-aware routing projection; no adapter writes
 //! domain routes directly.
 
-use crate::ebpf::EbpfBackend;
-#[cfg(test)]
-use crate::routing::Router;
 #[cfg(test)]
 use honk_dns::forwarder::DnsForwarder;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+#[cfg(test)]
+use honk_router::Router;
 use std::future::Future;
 #[cfg(test)]
 use std::net::SocketAddr;
@@ -41,7 +41,7 @@ impl honk_dns::runtime::RuntimeTransport for NoopRuntimeTransport {
 /// Transport adapters own socket admission and replies.
 pub struct DnsController {
     dns_service: honk_dns::DnsService,
-    routing_projection: Arc<crate::dns::projection::RoutingProjection>,
+    routing_projection: Arc<honk_ebpf_runtime::projection::RoutingProjection>,
     udp_query_limit: Arc<Semaphore>,
 }
 
@@ -164,7 +164,7 @@ impl DnsController {
             Arc::clone(runtime.routing_projection())
         };
         let routing_projection =
-            crate::dns::projection::RoutingProjection::spawn(Arc::clone(&ebpf), snapshot);
+            honk_ebpf_runtime::projection::RoutingProjection::spawn(Arc::clone(&ebpf), snapshot);
         Self {
             dns_service,
             routing_projection,
@@ -190,7 +190,7 @@ impl DnsController {
     }
 
     #[inline]
-    pub(crate) fn dns_audit(&self) -> &crate::audit::DnsAudit {
+    pub(crate) fn dns_audit(&self) -> &honk_dns::audit::DnsAudit {
         &self.dns_service.audit
     }
 
@@ -217,7 +217,7 @@ impl DnsController {
     #[cfg(test)]
     pub(crate) fn project_routes(
         &self,
-        snapshot: &crate::dns::projection::RoutingProjectionSnapshot,
+        snapshot: &honk_ebpf_runtime::projection::RoutingProjectionSnapshot,
     ) -> Vec<(std::net::IpAddr, honk_ebpf_common::DomainRouting)> {
         self.routing_projection.project(snapshot)
     }
@@ -228,7 +228,7 @@ impl DnsController {
 
     pub(crate) fn prepare_projection_publication(
         &self,
-    ) -> crate::dns::projection::PreparedProjectionPublication<'_> {
+    ) -> honk_ebpf_runtime::projection::PreparedProjectionPublication<'_> {
         self.routing_projection.prepare_snapshot_publication()
     }
 
@@ -428,8 +428,8 @@ impl DnsController {
         outcome: &honk_dns::outcome::DnsOutcome,
         observed_at: tokio::time::Instant,
     ) -> bool {
-        use crate::dns::projection::ProjectionObservation;
         use honk_dns::outcome::{OutcomeStatus, ResponseClass};
+        use honk_ebpf_runtime::projection::ProjectionObservation;
         use honk_group::alive::IpVersion;
 
         let projection = &self.routing_projection;

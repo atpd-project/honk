@@ -26,7 +26,7 @@ use super::{
     DialContext, DnsMessageBody, RouteExchange, build_doh_request, check_doh_status,
     doh_content_length, finish_doh_response,
 };
-use honk_outbound::tls::TlsConnector;
+use honk_transport::tls::TlsConnector;
 
 pub(super) const DOH_ALPN_WIRE: &[u8] = b"\x02h2";
 
@@ -66,7 +66,7 @@ impl DohClient {
         dial: DialContext,
         active_tasks: Arc<AtomicUsize>,
     ) -> anyhow::Result<Arc<Self>> {
-        let connector = honk_outbound::tls::build_dns_connector(false, DOH_ALPN_WIRE)?;
+        let connector = honk_transport::tls::build_dns_connector(false, DOH_ALPN_WIRE)?;
         Ok(Arc::new(Self {
             dial,
             connector,
@@ -512,7 +512,7 @@ mod tests {
         })
         .unwrap();
         Arc::get_mut(&mut client).unwrap().connector =
-            honk_outbound::tls::build_dns_connector(true, DOH_ALPN_WIRE).unwrap();
+            honk_transport::tls::build_dns_connector(true, DOH_ALPN_WIRE).unwrap();
         let instance = Uuid::new_v4().to_string();
         let store = Arc::new(FlowStore::new(
             instance.clone(),
@@ -685,7 +685,7 @@ mod tests {
         )
         .unwrap();
         Arc::get_mut(&mut client).unwrap().connector =
-            honk_outbound::tls::build_dns_connector(true, DOH_ALPN_WIRE).unwrap();
+            honk_transport::tls::build_dns_connector(true, DOH_ALPN_WIRE).unwrap();
         assert_eq!(budget.available_sockets(), 1);
         for _ in 0..2 {
             let error = client.exchange(&query, None).await.unwrap_err();

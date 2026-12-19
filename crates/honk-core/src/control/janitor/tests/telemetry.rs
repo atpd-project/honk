@@ -1,5 +1,5 @@
 use super::*;
-use crate::ebpf::mock::MockTelemetryFaults;
+use honk_ebpf_runtime::ebpf::mock::MockTelemetryFaults;
 use std::sync::atomic::Ordering;
 
 #[tokio::test]
@@ -39,7 +39,7 @@ async fn failed_telemetry_reads_keep_last_samples_and_still_sweep() -> anyhow::R
                 u64::from(MAX_CONN_STATE_NUM) * 9 / 10,
                 0,
                 0,
-                crate::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed),
+                honk_ebpf_runtime::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed),
             );
         }
         janitor.tick(&mut state, start, None).await?;
@@ -55,7 +55,7 @@ async fn failed_telemetry_reads_keep_last_samples_and_still_sweep() -> anyhow::R
                 0,
                 0,
                 0,
-                crate::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed),
+                honk_ebpf_runtime::ebpf::USERSPACE_CONN_STATE_DELETES.load(Ordering::Relaxed),
             );
         }
         let drift = state.gauge.drift;

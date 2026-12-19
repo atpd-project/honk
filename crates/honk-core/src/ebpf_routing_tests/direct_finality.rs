@@ -84,7 +84,7 @@ fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
     ];
     let mut connection = golden::connection();
     connection.dst_ip = "192.0.2.9".parse().unwrap();
-    let key = crate::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
+    let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
     let mut packet = input(&connection);
     packet.flags |= ROUTING_INPUT_ALLOW_DIRECT_FINALITY;
     let mut backend =

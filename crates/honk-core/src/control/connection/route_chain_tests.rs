@@ -25,7 +25,7 @@ fn route(leaf: &Node, exit: &Node) -> OwnedTarget {
             route,
             hop_names: [leaf.name.clone(), exit.name.clone()].into(),
         })),
-        collapse: crate::group::ExitCollapse::None,
+        collapse: honk_group::group::ExitCollapse::None,
     }
 }
 
@@ -265,8 +265,8 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
     let (_control, handle) = control(&[&front, &good, &land], &[&front, &good], &land);
     let manager = handle.group_manager.read().clone();
     let select = |family| {
-        let context = crate::group::ScoreSelectionContext::aggregate(
-            crate::group::SelectionNetwork::Tcp,
+        let context = honk_group::group::ScoreSelectionContext::aggregate(
+            honk_group::group::SelectionNetwork::Tcp,
             ProbeDomain::Tcp,
             family,
         );
@@ -284,7 +284,7 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
     assert_eq!(select(IpVersion::V4).entries[0].node.id, good.id);
     assert_eq!(select(IpVersion::V6).entries[0].node.id, good.id);
     let entry = select(IpVersion::V4).entries.pop().unwrap();
-    let good_route = manager.own_target(crate::group::Target {
+    let good_route = manager.own_target(honk_group::group::Target {
         node: entry.node,
         route: entry.route,
     });
@@ -299,8 +299,8 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
 #[tokio::test]
 async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
     use crate::control::reload::{OutboundConstraint, resolve_outbound_plan_for_target};
-    use crate::group::SelectorNetworks;
     use crate::test_support::socks5_relay;
+    use honk_group::group::SelectorNetworks;
 
     let front_relay = socks5_relay().await;
     let land_relay = socks5_relay().await;
@@ -450,7 +450,7 @@ async fn a_write_only_exit_does_not_clear_failure_streaks_at_open() {
 
 #[tokio::test]
 async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
-    use crate::group::{ScoreOutcome, ScoreVerificationState};
+    use honk_group::group::{ScoreOutcome, ScoreVerificationState};
     use tokio::io::AsyncReadExt;
 
     let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -540,7 +540,7 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
         store_active_tcp_flow,
         support::{TestRetirement, test_dns_forwarder},
     };
-    use crate::group::ScoreOutcome;
+    use honk_group::group::ScoreOutcome;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -566,7 +566,7 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
             let router = Router::from_config(&config.routing)?;
             let plane = ControlPlane::new(
                 config,
-                Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(ProxyRegistry::default_resolver()?),
                 DnsResolver::new(&Default::default())?,
@@ -741,7 +741,7 @@ async fn a_chain_leaf_ending_at_the_exit_reports_its_success() {
             route,
             hop_names: [front.name.clone(), land.name.clone()].into(),
         })),
-        collapse: crate::group::ExitCollapse::None,
+        collapse: honk_group::group::ExitCollapse::None,
     };
     let (_control, handle) = control(&[&front, &land, &chain], &[&chain], &land);
     let generation = handle.runtime_registry.read().clone();
@@ -934,7 +934,7 @@ async fn a_route_relay_replenishes_no_pool() -> anyhow::Result<()> {
             let router = Router::from_config(&config.routing)?;
             let control = ControlPlane::new(
                 config,
-                Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(ProxyRegistry::default_resolver()?),
                 DnsResolver::new(&Default::default())?,

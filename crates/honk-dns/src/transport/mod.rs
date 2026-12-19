@@ -9,7 +9,7 @@
 //! - TCP plain: idle stream pool (same shape as DoT without TLS).
 //!
 //! All direct dials use the configured bypass mark so eBPF does not re-intercept
-//! control-plane DNS. Hostnames resolve via `honk_outbound::bootstrap`.
+//! control-plane DNS. Hostnames resolve via `honk_transport::bootstrap`.
 
 mod body;
 mod budget;

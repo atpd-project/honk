@@ -21,7 +21,7 @@ pub(crate) struct NativeObservation {
     pub(crate) trace_rate: super::security::RequestRate,
     pub(crate) settings: super::settings::Settings,
     pub(crate) providers: super::providers::ProviderApi,
-    pub(crate) degradations: Arc<honk_core::degradations::Degradations>,
+    pub(crate) degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
 
 impl NativeObservation {
@@ -50,7 +50,7 @@ impl NativeObservation {
     /// publishes `runtime.updated`.
     pub(crate) fn with_degradations(
         config: &Config,
-        degradations: Arc<honk_core::degradations::Degradations>,
+        degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> Self {
         let instance_id = uuid::Uuid::new_v4().to_string();
         let events = Arc::new(EventHub::new(instance_id.clone()));

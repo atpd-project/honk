@@ -267,46 +267,6 @@ impl Lifecycle for EndpointComponent {
     }
 }
 
-/// [`honk_adapter::Provider`] adapter registering configured outbound
-/// subscriptions inside [`BoxRuntime::providers`].
-pub struct SubscriptionProviderAdapter {
-    tag: String,
-    url: String,
-}
-
-impl SubscriptionProviderAdapter {
-    pub fn new(tag: String, url: String) -> Self {
-        Self { tag, url }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-}
-
-#[async_trait::async_trait]
-impl honk_adapter::Provider for SubscriptionProviderAdapter {
-    fn tag(&self) -> &str {
-        &self.tag
-    }
-
-    fn kind(&self) -> &'static str {
-        "remote"
-    }
-
-    async fn start(&self, _stage: StartStage) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn update(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn close(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
 /// Cross-platform background URLTest/Score health-check lifecycle component.
 #[cfg(feature = "userspace")]
 pub struct HealthCheckComponent {
@@ -428,7 +388,7 @@ impl SubscriptionRefreshComponent {
         base_config: &Config,
         userspace: &crate::userspace::UserspaceRouter,
     ) -> anyhow::Result<usize> {
-        let mgr = crate::subscription::SubscriptionManager::new()?;
+        let mgr = honk_provider::subscription::SubscriptionManager::new()?;
         let mut merged = base_config.clone();
         let mut existing_names: std::collections::HashSet<String> =
             merged.nodes().map(|n| n.name.clone()).collect();

@@ -28,14 +28,14 @@ impl FlowKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::control) struct PendingUdpIdentity {
     pub(super) key: FlowKey,
-    pub(super) owner: crate::ebpf::UdpFlowOwner,
+    pub(super) owner: honk_ebpf_runtime::ebpf::UdpFlowOwner,
     pub(super) endpoint_generation: u64,
 }
 
 impl PendingUdpIdentity {
     pub(super) fn new(
         key: FlowKey,
-        owner: crate::ebpf::UdpFlowOwner,
+        owner: honk_ebpf_runtime::ebpf::UdpFlowOwner,
         endpoint_generation: u64,
     ) -> Self {
         Self {

@@ -56,12 +56,12 @@ struct NodeHostRouting(DnsService);
 /// declined synchronously, so bootstrap keeps them without a boxed lookup; a claimed lookup
 /// is decided again by the generation it leases, and a host a reload stopped
 /// claiming in between still resolves through bootstrap.
-pub fn resolver(service: &DnsService) -> Arc<dyn honk_outbound::bootstrap::NodeHostResolver> {
+pub fn resolver(service: &DnsService) -> Arc<dyn honk_transport::bootstrap::NodeHostResolver> {
     Arc::new(NodeHostRouting(service.clone()))
 }
 
-impl honk_outbound::bootstrap::NodeHostResolver for NodeHostRouting {
-    fn lookup(&self, host: &str) -> Option<honk_outbound::bootstrap::NodeHostLookup> {
+impl honk_transport::bootstrap::NodeHostResolver for NodeHostRouting {
+    fn lookup(&self, host: &str) -> Option<honk_transport::bootstrap::NodeHostLookup> {
         if !self.0.claims_node_host(host) {
             return None;
         }
@@ -71,8 +71,8 @@ impl honk_outbound::bootstrap::NodeHostResolver for NodeHostRouting {
             match service.resolve_node_host(&host).await {
                 Ok(Some(addresses)) => Ok(addresses),
                 Ok(None) => {
-                    honk_outbound::bootstrap::resolve_with(
-                        honk_outbound::bootstrap::global(),
+                    honk_transport::bootstrap::resolve_with(
+                        honk_transport::bootstrap::global(),
                         &host,
                     )
                     .await
@@ -237,7 +237,7 @@ mod tests {
         node_hosts: &[&str],
     ) -> (
         tempfile::NamedTempFile,
-        Arc<dyn honk_outbound::bootstrap::NodeHostResolver>,
+        Arc<dyn honk_transport::bootstrap::NodeHostResolver>,
         Arc<AnswerPool>,
     ) {
         let file = tempfile::NamedTempFile::new().unwrap();

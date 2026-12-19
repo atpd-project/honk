@@ -2,7 +2,7 @@
 
 use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
 use super::*;
-use crate::ebpf::UdpFlowOwner;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
 #[cfg(feature = "native-api")]
 pub(in crate::control) type PacketRoute =
@@ -56,7 +56,7 @@ pub(super) enum UdpSlowPathWork {
         admission: crate::control::dns_control::AdmittedDnsQuery,
         data: Bytes,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
         #[cfg(feature = "native-api")]
         packet_route: Option<PacketRoute>,
     },
@@ -64,7 +64,7 @@ pub(super) enum UdpSlowPathWork {
         runtime: honk_dns::runtime::RuntimeLease,
         udp_permit: tokio::sync::OwnedSemaphorePermit,
         response: Vec<u8>,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
         #[cfg(feature = "native-api")]
         query: Bytes,
         #[cfg(feature = "native-api")]

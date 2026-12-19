@@ -199,7 +199,7 @@ async fn failed_session_preserves_node_failure_after_stream_unregistration() {
 
 #[tokio::test]
 async fn a_deferred_read_error_releases_the_stream_slot() {
-    use crate::session::ManagedSession;
+    use honk_transport::session::ManagedSession;
     use tokio::io::AsyncReadExt;
 
     let (session, mut server) = establish_test_session("deferred-error").await;
@@ -608,7 +608,9 @@ async fn flush_after_a_cancelled_write_sends_nothing() {
 
 #[tokio::test]
 async fn test_pool_offer_reuses_and_invalidates() {
-    let pool = crate::session::SessionPool::new(crate::session::SessionPoolConfig::default());
+    let pool = honk_transport::session::SessionPool::new(
+        honk_transport::session::SessionPoolConfig::default(),
+    );
     let addr = "127.0.0.1:1234";
     let (session, mut server) = establish_test_session(addr).await;
     expect_handshake(&mut server).await;
@@ -806,7 +808,7 @@ async fn test_registration_commit_moves_permit() {
 /// v2: a draining session takes no new permits, even after slots free.
 #[tokio::test]
 async fn test_try_reserve_rejects_draining() {
-    use crate::session::{ManagedSession as _, SessionState};
+    use honk_transport::session::{ManagedSession as _, SessionState};
     let (session, _server) = establish_test_session("127.0.0.1:443").await;
     let permit = session.try_reserve().unwrap();
     session.begin_drain();

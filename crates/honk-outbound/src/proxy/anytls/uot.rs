@@ -16,7 +16,7 @@ use super::{
     WRITER_QUEUE_CAP, read_frame, write_frame,
 };
 #[cfg(test)]
-use crate::session::ManagedSession as _;
+use honk_transport::session::ManagedSession as _;
 #[cfg(test)]
 use std::time::Duration;
 #[cfg(test)]
@@ -40,7 +40,7 @@ pub(crate) struct AnyTlsUotTransport {
     pub(super) target: SocketAddr,
     pub(super) target_domain: Option<String>,
     /// Stream-slot capacity, held for the transport's life.
-    pub(super) _permit: crate::session::SessionPermit<AnyTlsSession>,
+    pub(super) _permit: honk_transport::session::SessionPermit<AnyTlsSession>,
 }
 
 pub(super) struct UotReceiveState {
@@ -342,9 +342,9 @@ impl AnyTlsHandler {
             .open_packet(permit, target, target_domain)
             .await
             .map_err(|error| match error {
-                crate::session::OpenError::Session(error)
-                | crate::session::OpenError::Draining(error)
-                | crate::session::OpenError::Refused(error) => error,
+                honk_transport::session::OpenError::Session(error)
+                | honk_transport::session::OpenError::Draining(error)
+                | honk_transport::session::OpenError::Refused(error) => error,
             })?;
 
         let commit_node = node.clone();
@@ -375,7 +375,7 @@ impl AnyTlsHandler {
         let padding_state = pool.padding_state();
         let inbound_payload_budget = pool.inbound_payload_budget();
         if node.anytls().is_some_and(|c| c.disable_reuse) {
-            use crate::session::ManagedSession as _;
+            use honk_transport::session::ManagedSession as _;
             let tls_connector = runtime.anytls_tls_connector()?;
             let session = runtime
                 .transport_quality()
@@ -396,9 +396,9 @@ impl AnyTlsHandler {
                 .open_packet(permit, target, target_domain)
                 .await
                 .map_err(|error| match error {
-                    crate::session::OpenError::Session(error)
-                    | crate::session::OpenError::Draining(error)
-                    | crate::session::OpenError::Refused(error) => error,
+                    honk_transport::session::OpenError::Session(error)
+                    | honk_transport::session::OpenError::Draining(error)
+                    | honk_transport::session::OpenError::Refused(error) => error,
                 });
         }
         if !runtime.is_ephemeral() {

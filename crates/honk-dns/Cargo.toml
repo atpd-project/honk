@@ -25,6 +25,7 @@ honk-config.workspace = true
 honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
+honk-transport.workspace = true
 honk-tailscale = { workspace = true, optional = true }
 
 anyhow.workspace = true

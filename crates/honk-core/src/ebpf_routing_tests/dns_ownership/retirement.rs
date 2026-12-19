@@ -1,10 +1,10 @@
 use super::*;
-use crate::ebpf::{
-    RetireCounts, RetireKind, RetireOutcome, RetireRequest, UdpDecisionCommitResult, retire_fixture,
-};
 use aya::maps::RingBuf;
 use honk_ebpf_common::conn::{FlowIncarnationSequence, RetirementFence, UDP_CONN_STATE_TIMEOUT_NS};
 use honk_ebpf_common::event::{DaeEvent, DaeEventType};
+use honk_ebpf_runtime::ebpf::{
+    RetireCounts, RetireKind, RetireOutcome, RetireRequest, UdpDecisionCommitResult, retire_fixture,
+};
 
 mod expiry_hints;
 mod publication;

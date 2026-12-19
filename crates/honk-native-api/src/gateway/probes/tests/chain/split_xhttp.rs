@@ -340,7 +340,7 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
     )));
     state.dns = DnsService::with_provider(Arc::clone(&probe_dns));
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
+    honk_transport::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
 
     let (prod_post, mut production_uploads) = mpsc::unbounded_channel();
     let (prod_get, mut production_downloads) = mpsc::unbounded_channel();
@@ -469,7 +469,7 @@ async fn split_probe(warmth: &str, cancelled: bool, test: &str) {
 
 #[tokio::test]
 async fn ordinary_and_split_probes_keep_the_admitted_bootstrap() {
-    use honk_outbound::bootstrap::{BootstrapResolver, set_global, set_node_host_resolver};
+    use honk_transport::bootstrap::{BootstrapResolver, set_global, set_node_host_resolver};
     use tokio::net::UdpSocket;
 
     let name = format!("{TEST_PREFIX}::ordinary_and_split_probes_keep_the_admitted_bootstrap");
@@ -615,7 +615,7 @@ fn install_alias_dns(
         forwarder: Arc::new(forwarder),
         routing_projection: Arc::new(RoutingProjectionSnapshot::new(
             0,
-            Arc::new(honk_core::routing::Router::new(&[], "direct").unwrap()),
+            Arc::new(honk_router::Router::new(&[], "direct").unwrap()),
         )),
         outbound_runtime: None,
         transport: Arc::clone(&pool) as _,
@@ -649,7 +649,7 @@ async fn observe_bootstrap<T>(
 
 #[tokio::test]
 async fn physical_aliases_pin_captured_target_upstreams_independently_of_the_check_url() {
-    use honk_outbound::bootstrap::{BootstrapResolver, set_global};
+    use honk_transport::bootstrap::{BootstrapResolver, set_global};
     use tokio::net::UdpSocket;
 
     let name = format!(
@@ -883,7 +883,7 @@ async fn dotted_literal_split_download_reaches_the_pinned_peer_without_dns() {
         &honk_config::dns::DnsConfig::default(),
     );
     let bootstrap = Arc::new(SplitBootstrap::default());
-    honk_outbound::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
+    honk_transport::bootstrap::set_node_host_resolver(Some(Arc::clone(&bootstrap) as _));
     let input = request(
         json!({"type":"node","node_id":via_id.to_string()}),
         "http",

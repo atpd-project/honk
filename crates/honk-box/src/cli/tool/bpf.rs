@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use clap::Args;
-use honk_core::ebpf::map_snapshot::{self, BatchError, BatchSpec};
 use honk_ebpf_common::conn::{BpfStatsKey, ConnState};
 use honk_ebpf_common::dae_ip::In6Addr;
 use honk_ebpf_common::redirect_need::{DomainRouting, RoutingHandoffEntry, TuplesKey};
@@ -19,6 +18,7 @@ use honk_ebpf_common::{
     FlowMapValue, OUTBOUND_STATS_MAP_LEN, OutboundStatsCounters, ROUTING_FACT_CAPACITY,
     ROUTING_POLICY_ROOT_NAME, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor,
 };
+use honk_ebpf_runtime::ebpf::map_snapshot::{self, BatchError, BatchSpec};
 
 // ---------------------------------------------------------------------------
 // Minimal bpf(2) layer (object metadata, singleton reads and batch snapshots).

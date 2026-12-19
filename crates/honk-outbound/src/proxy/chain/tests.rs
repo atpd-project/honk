@@ -852,7 +852,7 @@ impl FakeHop {
         self.calls.lock().unwrap().push(call);
         tokio::time::sleep(self.delay).await;
         if masked {
-            return Err(crate::reality::RealityMaskCertificate.into());
+            return Err(honk_transport::reality::RealityMaskCertificate.into());
         }
         if let Some(failure) = self.failure {
             return Err(failure());
@@ -1234,7 +1234,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
     for udp in [false, true] {
         let fakes = Fakes::new(
             FakeHop {
-                failure: Some(|| crate::reality::RealityMaskCertificate.into()),
+                failure: Some(|| honk_transport::reality::RealityMaskCertificate.into()),
                 ..Default::default()
             },
             FakeHop::default(),
@@ -1248,7 +1248,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
             assert!(reality_mask_certificate(&error), "{error:#}");
         } else {
             assert!(
-                error.is::<crate::reality::RealityMaskCertificate>(),
+                error.is::<honk_transport::reality::RealityMaskCertificate>(),
                 "{error:#}"
             );
         }
@@ -1258,7 +1258,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
         let fakes = Fakes::new(
             FakeHop {
                 failure: Some(|| {
-                    TargetFailure(crate::reality::RealityMaskCertificate.into()).into()
+                    TargetFailure(honk_transport::reality::RealityMaskCertificate.into()).into()
                 }),
                 ..Default::default()
             },

@@ -1,15 +1,16 @@
 use super::*;
 
 fn audited_controller(
-    audit: crate::audit::DnsAudit,
+    audit: honk_dns::audit::DnsAudit,
     limit: usize,
     cached: bool,
 ) -> (Arc<DnsController>, Arc<AtomicUsize>) {
     let (mut forwarder, calls) = forwarder([192, 0, 2, 10]);
     Arc::get_mut(&mut forwarder).unwrap().cache_enabled = cached;
-    let backend: Arc<tokio::sync::RwLock<Box<dyn crate::ebpf::EbpfBackend>>> = Arc::new(
-        tokio::sync::RwLock::new(Box::new(crate::ebpf::mock::MockEbpfBackend::new())),
-    );
+    let backend: Arc<tokio::sync::RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>> =
+        Arc::new(tokio::sync::RwLock::new(Box::new(
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
+        )));
     let base = DnsController::new(
         forwarder,
         Arc::clone(&backend),
@@ -28,7 +29,7 @@ fn audited_controller(
 
 #[tokio::test]
 async fn udp_dns_records_each_client_query_including_cache_over_tcp_syslog() {
-    let (audit, mut worker, mut receiver) = crate::audit::tests::receiver().await;
+    let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;
     let (controller, calls) = audited_controller(audit, 16, true);
     let (mut listener, address, drain) = start_listener("udp://127.0.0.1:0", controller);
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -43,7 +44,7 @@ async fn udp_dns_records_each_client_query_including_cache_over_tcp_syslog() {
             .await
             .unwrap()
             .unwrap();
-        let value = crate::audit::tests::receive(&mut receiver).await;
+        let value = honk_dns::audit::tests::receive(&mut receiver).await;
         assert_eq!(value["client_ip"], "127.0.0.1");
         assert_eq!(value["client_port"], client.local_addr().unwrap().port());
         assert_eq!(value["domain"], "cached.example.");
@@ -65,7 +66,7 @@ async fn udp_dns_records_each_client_query_including_cache_over_tcp_syslog() {
 
 #[tokio::test]
 async fn udp_dns_refusal_is_exported_over_tcp_syslog() {
-    let (audit, mut worker, mut receiver) = crate::audit::tests::receiver().await;
+    let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;
     let (controller, calls) = audited_controller(audit, 0, false);
     let (mut listener, address, drain) = start_listener("udp://127.0.0.1:0", controller);
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -79,7 +80,7 @@ async fn udp_dns_refusal_is_exported_over_tcp_syslog() {
         .unwrap()
         .unwrap();
     assert_eq!(length, 12);
-    let value = crate::audit::tests::receive(&mut receiver).await;
+    let value = honk_dns::audit::tests::receive(&mut receiver).await;
     assert_eq!(value["domain"], "refused.example.");
     assert_eq!(value["rcode"], "REFUSED");
     assert_eq!(value["answers"], serde_json::json!([]));
@@ -92,7 +93,7 @@ async fn udp_dns_refusal_is_exported_over_tcp_syslog() {
 
 #[tokio::test]
 async fn tcp_dns_records_each_frame_with_socket_peer_over_tcp_syslog() {
-    let (audit, mut worker, mut receiver) = crate::audit::tests::receiver().await;
+    let (audit, mut worker, mut receiver) = honk_dns::audit::tests::receiver().await;
     let (controller, _) = audited_controller(audit, 16, false);
     let (mut listener, address, drain) = start_listener("tcp://127.0.0.1:0", controller);
     let mut client = TcpStream::connect(address).await.unwrap();
@@ -109,7 +110,7 @@ async fn tcp_dns_records_each_frame_with_socket_peer_over_tcp_syslog() {
         .await
         .unwrap()
         .unwrap();
-        let value = crate::audit::tests::receive(&mut receiver).await;
+        let value = honk_dns::audit::tests::receive(&mut receiver).await;
         assert_eq!(value["client_port"], source.port());
         assert_eq!(value["transport"], "tcp");
         assert_eq!(value["domain"], format!("{name}."));

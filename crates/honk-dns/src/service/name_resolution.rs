@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use honk_config::dns::DnsStrategy;
-use honk_outbound::bootstrap::{self, BootstrapResolver};
+use honk_transport::bootstrap::{self, BootstrapResolver};
 use tracing::debug;
 
 use super::{DnsService, DnsServiceBackend, OperationToken};
@@ -258,7 +258,7 @@ impl DnsService {
 
     pub async fn resolve_name(&self, domain: &str) -> anyhow::Result<ResolvedAddr> {
         self.resolve_name_with_fallback(domain, |name| async move {
-            honk_outbound::bootstrap::resolve(&name)
+            honk_transport::bootstrap::resolve(&name)
                 .await
                 .map_err(anyhow::Error::from)
         })

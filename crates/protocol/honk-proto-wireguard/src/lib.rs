@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honk_adapter::PacketTransport;
 use honk_config::node::{Node, decode_wireguard_key, parse_wireguard_local_ip};
-use honk_proto_tailscale::TailscalePacketTransport;
+use honk_tailscale::TailscalePacketTransport;
 use honk_tailscale::netstack::{L3PacketSink, NetstackError, NetstackTcpStream, ShardedNetstack};
 use honk_tailscale::wg::timers::{TunnResult, WgPeerTunn};
 use honk_transport::ProxyStream;

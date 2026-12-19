@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::FutureExt;
 use honk_outbound::proxy::vless::VisionSplice;
-use honk_outbound::transport_quality::RawObserver;
+use honk_transport::transport_quality::RawObserver;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tracing::debug;

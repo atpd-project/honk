@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use honk_config::node::Node;
-use honk_outbound::reality::{RealityConfig, parse_reality_config, reality_connect};
+use honk_transport::reality::{RealityConfig, parse_reality_config, reality_connect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ADDR: &str = "10.10.10.70:8443";

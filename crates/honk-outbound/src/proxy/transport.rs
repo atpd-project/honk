@@ -30,7 +30,7 @@ pub(super) const RETAINER: ErrorRetainer = ErrorRetainer {
 };
 
 impl inner::xhttp::XhttpHost for crate::runtime::NodeRuntime {
-    fn transport_quality(&self) -> Arc<crate::transport_quality::TransportQuality> {
+    fn transport_quality(&self) -> Arc<honk_transport::transport_quality::TransportQuality> {
         crate::runtime::NodeRuntime::transport_quality(self)
     }
 

@@ -9,10 +9,10 @@
 
 #[cfg(test)]
 use self::driver::TRANSPORT_SEND_TIMEOUT;
-use crate::ebpf::UdpFlowOwner;
 use crate::stats::{ActiveConnectionGuard, OutboundTracker, StatsManager};
 use bytes::Bytes;
 use dashmap::DashMap;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 use honk_group::group::{ScoreOutcome, ScoreReporter};
 use parking_lot::Mutex;
 pub(in crate::control) use source::UplinkStall;

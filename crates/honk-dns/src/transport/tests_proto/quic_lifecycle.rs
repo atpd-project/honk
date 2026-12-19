@@ -185,7 +185,7 @@ async fn cold_non_raw_upstream_bootstrap_shares_the_two_credit_bound() {
     for protocol in [DnsProtocol::Quic, DnsProtocol::H3] {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let bootstrap = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let resolver = honk_outbound::bootstrap::BootstrapResolver::parse(&format!(
+        let resolver = honk_transport::bootstrap::BootstrapResolver::parse(&format!(
             "udp://{}",
             bootstrap.local_addr().unwrap()
         ))
@@ -329,16 +329,16 @@ async fn non_raw_quic_capacity_precedes_real_trojan_bootstrap() {
         return;
     }
 
-    struct RestoreGlobal(Option<honk_outbound::bootstrap::BootstrapResolver>);
+    struct RestoreGlobal(Option<honk_transport::bootstrap::BootstrapResolver>);
     impl Drop for RestoreGlobal {
         fn drop(&mut self) {
-            honk_outbound::bootstrap::set_global(self.0);
+            honk_transport::bootstrap::set_global(self.0);
         }
     }
 
     let bootstrap = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let previous = honk_outbound::bootstrap::global();
-    honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
+    let previous = honk_transport::bootstrap::global();
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
         &format!("udp://{}", bootstrap.local_addr().unwrap()),
     ));
     let _restore = RestoreGlobal(previous);

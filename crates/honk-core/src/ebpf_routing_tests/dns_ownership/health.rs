@@ -112,7 +112,7 @@ fn in_routed_health_vm<F: Future<Output = ()> + 'static>(test: fn() -> F) {
         "requires the disposable kernel VM gate"
     );
     isolated(move || {
-        let mut netlink = crate::netlink::NlSock::new().unwrap();
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new().unwrap();
         let (lo, _) = netlink.get_link("lo").unwrap();
         netlink.set_link_up(lo, true).unwrap();
         tokio::runtime::Builder::new_current_thread()
@@ -231,7 +231,7 @@ async fn check_routed_tcp_health() {
     let mut real = RealEbpfBackend::load_routing_test_fixture_with_programs(
         &object(),
         fixture_param(),
-        &[crate::ebpf::interface::TcProgram::WanEgressL2],
+        &[honk_ebpf_runtime::ebpf::interface::TcProgram::WanEgressL2],
     )
     .unwrap();
     let listeners = TproxyListeners::new();
@@ -549,7 +549,7 @@ async fn check_routed_udp_health() {
     let mut real = RealEbpfBackend::load_routing_test_fixture_with_programs(
         &object(),
         fixture_param(),
-        &[crate::ebpf::interface::TcProgram::WanEgressL2],
+        &[honk_ebpf_runtime::ebpf::interface::TcProgram::WanEgressL2],
     )
     .unwrap();
     let listeners = TproxyListeners::new();

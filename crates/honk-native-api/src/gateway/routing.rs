@@ -14,15 +14,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use honk_core::{
-    observe::{
-        rules::{RuleEvaluation, rule_evaluation, rule_id},
-        timestamp,
-    },
-    routing::{
-        PredicateInput, Router,
-        native::{self, TraceError},
-    },
+use honk_core::observe::{
+    rules::{RuleEvaluation, rule_evaluation, rule_id},
+    timestamp,
+};
+use honk_router::{
+    PredicateInput, Router,
+    native::{self, TraceError},
 };
 
 use super::{

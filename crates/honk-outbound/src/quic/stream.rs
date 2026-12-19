@@ -134,7 +134,7 @@ where
     for attempt in 0..2 {
         let (conn, state) = connect(connect_timeout).await?;
         state.touch();
-        let observation = crate::session::ObservedSessionOpen::start();
+        let observation = honk_transport::session::ObservedSessionOpen::start();
         match make(conn.clone()).await.map_err(quic_carrier_error) {
             Ok((send, recv)) => {
                 observation.finish(crate::runtime::flow_observation::SessionEvent::OpenSucceeded);

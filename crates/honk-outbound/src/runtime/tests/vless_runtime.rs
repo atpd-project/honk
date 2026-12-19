@@ -39,8 +39,8 @@ fn vless_registry_builds_only_selected_path_pools() {
 async fn reserve_existing_cool_child(
     pool: &Arc<crate::proxy::vless::cool::VlessCoolPool>,
     expected: &Arc<crate::proxy::vless::cool::VlessCoolSession>,
-) -> crate::session::SessionPermit<crate::proxy::vless::cool::VlessCoolSession> {
-    let crate::session::SpeculativeCheckout::Shared { session, permit } =
+) -> honk_transport::session::SessionPermit<crate::proxy::vless::cool::VlessCoolSession> {
+    let honk_transport::session::SpeculativeCheckout::Shared { session, permit } =
         pool.checkout_speculative().await.unwrap()
     else {
         panic!("spare child capacity must not require a replacement carrier");
@@ -51,8 +51,8 @@ async fn reserve_existing_cool_child(
 
 #[tokio::test]
 async fn separate_cool_warm_transitions_preserve_opposite_child_admission() {
-    use crate::session::ManagedSession as _;
     use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpMux};
+    use honk_transport::session::ManagedSession as _;
     use std::num::NonZeroU16;
 
     enum Finish {
@@ -316,8 +316,8 @@ fn parsed_equivalent_vless_udp_fallbacks_reuse_runtime() {
 #[cfg(feature = "owned-tasks")]
 #[tokio::test]
 async fn native_production_cool_factory_joins_carrier_io_before_shutdown_returns() {
-    use crate::session::ManagedSession as _;
     use futures_util::FutureExt as _;
+    use honk_transport::session::ManagedSession as _;
     use tokio::io::AsyncReadExt as _;
 
     let node = cold_probe_vless_node("joined-cool");

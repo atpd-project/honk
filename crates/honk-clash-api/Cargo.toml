@@ -23,6 +23,7 @@ honk-dns.workspace = true
 honk-group.workspace = true
 honk-outbound.workspace = true
 honk-provider.workspace = true
+honk-router.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, features = ["ws"] }
@@ -47,6 +48,7 @@ zip.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 honk-core = { workspace = true, features = ["test-support"] }
+honk-ebpf-runtime.workspace = true
 boring.workspace = true
 honk-ebpf-common.workspace = true
 nix.workspace = true

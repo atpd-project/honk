@@ -1,4 +1,4 @@
-use crate::reality::{
+use honk_transport::reality::{
     RealityConfig, reality_connect, reality_connect_with_key_shares, reality_fixup_cb,
     setup_reality_ssl,
 };
@@ -784,7 +784,7 @@ async fn targeted_h2_and_raw_reality_profiles_negotiate_and_authenticate() {
 
 #[test]
 fn repeated_client_hello_is_rejected_without_resealing() {
-    let connector = crate::tls::build_reality_connector(false).unwrap();
+    let connector = honk_transport::tls::build_reality_connector(false).unwrap();
     let ssl = connector.configure().unwrap();
     setup_reality_ssl(
         &ssl,

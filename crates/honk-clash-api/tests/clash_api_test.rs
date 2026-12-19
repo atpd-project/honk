@@ -141,10 +141,9 @@ async fn spawn_app_with_config(mut config: Config, secret: &str, external_ui: &s
     ));
     let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let traffic_router =
-        honk_core::routing::Router::new(&config.routing.rules, &config.routing.default_outbound)
-            .unwrap();
+        honk_router::Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
     let ebpf_datapath_flags_writes = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let mut mock_ebpf = honk_core::ebpf::mock::MockEbpfBackend::new();
+    let mut mock_ebpf = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     mock_ebpf.datapath_flags_writes = ebpf_datapath_flags_writes.clone();
     let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::with_modes(
         config.experimental.clash_api.effective_modes().into(),
@@ -1063,7 +1062,7 @@ async fn test_configs_additive_safe_diagnostics_snapshot() {
     };
     let mut provider_diagnostics = Vec::new();
     config.set_nodes(
-        honk_core::subscription::parse_subscription_content_with_diagnostics(
+        honk_provider::subscription::parse_subscription_content_with_diagnostics(
             &provider,
             "socks5://127.0.0.1:1080#private-node-name\nprivate-raw-provider-line",
             &mut provider_diagnostics,

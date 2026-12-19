@@ -15,7 +15,7 @@ use super::*;
 use honk_config::sources::LoadedConfig;
 use honk_core::configuration::{Activation, ActivationRequest};
 use honk_core::control::{ControlCommand, LogFiles, StartupDowngrades};
-use honk_core::subscription::SubscriptionSupervisorHandle;
+use honk_provider::subscription::SubscriptionSupervisorHandle;
 use tokio::sync::watch;
 use validation::{config_error, not_included};
 
@@ -33,7 +33,7 @@ struct Worker {
     active: Arc<tokio::sync::RwLock<Arc<Config>>>,
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
-    diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     subscriptions: SubscriptionSupervisorHandle,
     activation: Activation,
 }
@@ -48,7 +48,7 @@ impl ConfigService {
         active: Arc<tokio::sync::RwLock<Arc<Config>>>,
         log_files: LogFiles,
         startup_downgrades: StartupDowngrades,
-        diagnostics: honk_core::config_diagnostics::SharedDiagnostics,
+        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
     ) -> ConfigCoordinator {
@@ -611,7 +611,7 @@ impl Worker {
                         )
                     })?;
                 if check.active.subscriptions.iter().any(|other| {
-                    honk_core::subscription::same_subscription_fetch_identity(other, provider)
+                    honk_provider::subscription::same_subscription_fetch_identity(other, provider)
                 }) {
                     return Err(management::unsupported_value(
                         "A provider with the same URL and user agent already exists",

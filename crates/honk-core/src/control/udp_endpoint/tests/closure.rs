@@ -1,11 +1,11 @@
 use super::*;
 use crate::connection_tracker::{CloseOutcome, ConnectionEntry, ConnectionTracker};
 use crate::control::retirement_worker::{RetirementPort, spawn_retirement_worker};
-use crate::ebpf::{EbpfBackend, mock::MockEbpfBackend};
 use honk_ebpf_common::{
     RedirectEntry, RedirectTuple,
     conn::{ConnState, UdpDecisionState},
 };
+use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
 
 pub(in crate::control::udp_endpoint) fn tracked_entry(
     id: &str,
@@ -392,12 +392,12 @@ async fn udp_exact_ack_completes_claim_before_tombstone_disappears() {
             socket_handle.upgrade().is_none(),
             "endpoint released its UDP socket"
         );
-        let mut outcomes = [crate::ebpf::RetireOutcome::NotRun];
+        let mut outcomes = [honk_ebpf_runtime::ebpf::RetireOutcome::NotRun];
         backend
             .retire_batch(
-                &[crate::ebpf::RetireRequest {
+                &[honk_ebpf_runtime::ebpf::RetireRequest {
                     key,
-                    kind: crate::ebpf::RetireKind::Udp {
+                    kind: honk_ebpf_runtime::ebpf::RetireKind::Udp {
                         token: 101,
                         incarnation: removal.owner.incarnation(),
                         pending_only: false,
@@ -406,7 +406,10 @@ async fn udp_exact_ack_completes_claim_before_tombstone_disappears() {
                 &mut outcomes,
             )
             .unwrap();
-        assert_eq!(outcomes[0], crate::ebpf::RetireOutcome::ConnRetired);
+        assert_eq!(
+            outcomes[0],
+            honk_ebpf_runtime::ebpf::RetireOutcome::ConnRetired
+        );
         tracker.remove("acknowledged");
         assert!(pool.complete_removal(source, destination, removal.owner, generation));
         assert!(!pool.close_exact(source, destination, 101, generation));

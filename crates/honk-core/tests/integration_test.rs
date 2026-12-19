@@ -1,14 +1,11 @@
 //! Cross-component integration tests using mock eBPF and loopback transports.
 
 use honk_config::{Config, node, routing};
-use honk_core::{
-    control::ControlPlane,
-    ebpf::mock::MockEbpfBackend,
-    proxy::ProxyRegistry,
-    routing::{ConnectionInfo, Router},
-    stats::StatsManager,
-};
+use honk_core::{control::ControlPlane, stats::StatsManager};
 use honk_dns::{self as dns, DnsResolver};
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::{ConnectionInfo, Router};
 use std::sync::Arc;
 
 /// Build a minimal DnsForwarder for integration tests.

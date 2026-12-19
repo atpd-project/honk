@@ -396,7 +396,7 @@ async fn run_quic_udp_peer(
             (Arc::clone(socket), Arc::clone(counter))
         } else {
             let socket =
-                Arc::new(honk_outbound::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?);
+                Arc::new(honk_transport::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?);
             let counter = Arc::new(std::sync::atomic::AtomicU16::new(0));
             sockets.insert(session, (Arc::clone(&socket), Arc::clone(&counter)));
             let next_reply = Arc::clone(&counter);

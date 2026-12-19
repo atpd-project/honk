@@ -1,9 +1,9 @@
-use crate::ebpf::real::routing::*;
-use crate::ebpf::real::*;
-use crate::ebpf::*;
 use aya_obj::btf::{Btf, BtfKind};
 use core::mem::{offset_of, size_of};
 use honk_ebpf_common::*;
+use honk_ebpf_runtime::ebpf::real::routing::*;
+use honk_ebpf_runtime::ebpf::real::*;
+use honk_ebpf_runtime::ebpf::*;
 mod direct_finality;
 mod dns_ownership;
 mod native_trace;
@@ -12,9 +12,9 @@ mod publication;
 mod readiness;
 mod shared_facts;
 mod verifier_budget;
-use crate::control::routing_matcher::RoutingPushPlan;
-use crate::routing::{ConnectionInfo, Router, golden};
 use honk_config::types::DialMode;
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
+use honk_router::{ConnectionInfo, Router, golden};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
@@ -165,7 +165,7 @@ fn domain_entry(
     domain: &str,
 ) -> (LpmKey, DomainRouting) {
     (
-        crate::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip),
+        honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip),
         router.domain_bitmap(domain).unwrap(),
     )
 }

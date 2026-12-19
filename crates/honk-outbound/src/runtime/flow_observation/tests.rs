@@ -35,7 +35,7 @@ async fn physical_tcp_attempts_finish_once_with_distinct_child_ids() {
     let timeout = Duration::from_secs(1);
     observer
         .scope(async {
-            let stream = crate::util::connect_marked_addr(address, None, timeout)
+            let stream = honk_transport::util::connect_marked_addr(address, None, timeout)
                 .await
                 .unwrap();
             let (peer, _) = listener.accept().await.unwrap();
@@ -48,11 +48,13 @@ async fn physical_tcp_attempts_finish_once_with_distinct_child_ids() {
                 .unwrap();
             let refused_address = refused.local_addr().unwrap().as_socket().unwrap();
             assert!(
-                crate::util::connect_marked_addr(refused_address, None, timeout)
+                honk_transport::util::connect_marked_addr(refused_address, None, timeout)
                     .await
                     .is_err()
             );
-            let mut cancelled = Box::pin(crate::util::connect_marked_addr(address, None, timeout));
+            let mut cancelled = Box::pin(honk_transport::util::connect_marked_addr(
+                address, None, timeout,
+            ));
             assert!(futures_util::poll!(&mut cancelled).is_pending());
             drop(cancelled);
         })
@@ -273,7 +275,7 @@ async fn trojan_header_write_does_not_fabricate_target_confirmation() {
 async fn hosts_fallback_resolution_reports_only_known_facts() {
     let (observer, events) = recorder();
     let addresses = observer
-        .scope(crate::bootstrap::resolve_with(None, "localhost"))
+        .scope(honk_transport::bootstrap::resolve_with(None, "localhost"))
         .await
         .unwrap();
     assert!(!addresses.is_empty());

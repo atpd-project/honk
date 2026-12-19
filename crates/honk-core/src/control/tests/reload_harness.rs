@@ -1,4 +1,5 @@
-use crate::control::{ControlCommand, ControlPlane, EnginePhase, ReloadOutcome, ReloadReply};
+use crate::control::{ControlCommand, ControlPlane, EnginePhase, ReloadReply};
+use honk_adapter::ReloadOutcome;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;

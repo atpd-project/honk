@@ -2,9 +2,9 @@ use super::*;
 
 use crate::connection_tracker::ConnectionEntry;
 use crate::control::retirement_worker::{RetirementPort, RetirementWorker};
-use crate::ebpf::{TcpPin, mock::MockEbpfBackend};
 use honk_ebpf_common::RedirectTuple;
 use honk_ebpf_common::conn::{ConnState, TcpState};
+use honk_ebpf_runtime::ebpf::{TcpPin, mock::MockEbpfBackend};
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::io::AsyncReadExt;
 

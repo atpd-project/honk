@@ -90,8 +90,8 @@ async fn reused_v2_session_requires_synack_within_deadline() {
         "one silent window must not kill the carrier's other streams"
     );
     assert_eq!(
-        crate::session::ManagedSession::state(&*session),
-        crate::session::SessionState::Draining,
+        honk_transport::session::ManagedSession::state(&*session),
+        honk_transport::session::SessionState::Draining,
         "a silent carrier takes no new streams"
     );
     let error = third.read_u8().await.unwrap_err();

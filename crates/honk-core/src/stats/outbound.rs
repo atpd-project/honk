@@ -14,7 +14,7 @@ pub enum OutboundKind {
 impl OutboundKind {
     /// Validated configs reject unknown outbounds and group/node name clashes,
     /// so a routed name that is neither builtin nor group is a node.
-    pub(crate) fn routed(groups: &crate::group::GroupManager, name: &str) -> Self {
+    pub(crate) fn routed(groups: &honk_group::group::GroupManager, name: &str) -> Self {
         match name {
             "direct" | "block" => Self::Builtin,
             // Internal handoff verdicts are neither node nor group; stats file them under groups.

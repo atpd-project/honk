@@ -23,14 +23,12 @@ use super::{
     parse_query, timestamp,
     types::RequestId,
 };
+use honk_adapter::ReloadOutcome;
 #[cfg(test)]
-use honk_core::subscription::FetchFailure;
-use honk_core::{
-    control::ReloadOutcome,
-    subscription::{
-        ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
-        SubscriptionSupervisorHandle,
-    },
+use honk_provider::subscription::FetchFailure;
+use honk_provider::subscription::{
+    ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
+    SubscriptionSupervisorHandle,
 };
 
 #[derive(Clone, Serialize)]
@@ -281,7 +279,7 @@ impl ProviderApi {
         let base = Subscription::default();
         let mut create_options = json!({
             "update_interval": base.update_interval,
-            "user_agent": honk_core::subscription::effective_subscription_user_agent(&base),
+            "user_agent": honk_provider::subscription::effective_subscription_user_agent(&base),
         });
         if self.caches() {
             create_options["cache"] = json!(base.cache);
@@ -629,7 +627,7 @@ pub(crate) fn group_id(
 }
 
 fn download_route_json(detour: &str, group_id: impl Fn(&str) -> Option<String>) -> Value {
-    use honk_core::download_route::Detour;
+    use honk_provider::download_route::Detour;
     let (route, group) = if detour.is_empty() {
         ("routing", None)
     } else {

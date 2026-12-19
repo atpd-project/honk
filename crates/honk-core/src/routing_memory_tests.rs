@@ -2,9 +2,9 @@ use std::fmt::Write;
 
 use stats_alloc::{Region, Stats};
 
-use crate::routing::{ConnectionInfo, Router, SharedMatchers};
 use crate::test_support::{GLOBAL, run_exact_in_child};
 use honk_dns::routing::DnsRouter;
+use honk_router::{ConnectionInfo, Router, SharedMatchers};
 
 const CHILD: &str = "HONK_ROUTING_MEMORY_CHILD";
 const NAME: &str = "routing_memory_tests::android_profile_matchers_stay_within_heap_budget";

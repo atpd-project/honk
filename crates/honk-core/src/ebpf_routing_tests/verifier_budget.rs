@@ -8,12 +8,12 @@
 //! and complete decisions, not a particular processed-instruction count.
 
 use super::{assert_route, decision, domain_entry, input, object, outbound_ids};
-use crate::control::routing_matcher::RoutingPushPlan;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::routing::{Router, golden};
 use honk_config::types::DialMode;
 use honk_ebpf_common::DaeParam;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
+use honk_router::{Router, golden};
 
 #[test]
 #[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]

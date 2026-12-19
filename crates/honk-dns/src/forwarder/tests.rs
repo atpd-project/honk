@@ -25,7 +25,7 @@ fn asis_socket_tolerates_only_permission_denied_mark_failure() {
 
     // When
     let socket = new_asis_socket_with_mark(destination, |_| {
-        honk_outbound::util::set_mark_result_best_effort(Err(std::io::Error::new(
+        honk_transport::util::set_mark_result_best_effort(Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "injected EPERM",
         )))
@@ -43,7 +43,7 @@ fn asis_socket_propagates_non_permission_mark_failure_as_typed_error() {
 
     // When
     let error = new_asis_socket_with_mark(destination, |_| {
-        honk_outbound::util::set_mark_result_best_effort(Err(std::io::Error::new(
+        honk_transport::util::set_mark_result_best_effort(Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "injected EINVAL",
         )))

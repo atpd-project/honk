@@ -421,9 +421,9 @@ fn cache_body(
     data_dir: &Path,
     subscription: &honk_config::subscription::Subscription,
     body: &str,
-) -> honk_core::subscription::SubscriptionStore {
+) -> honk_provider::subscription::SubscriptionStore {
     fs::create_dir_all(data_dir).unwrap();
-    let store = honk_core::subscription::SubscriptionStore::in_dir(data_dir);
+    let store = honk_provider::subscription::SubscriptionStore::in_dir(data_dir);
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -637,7 +637,7 @@ fn cached_presence_and_rebased_active_semantics_are_both_required() {
         admitted.dependencies[0].path,
         Path::new(&active.runtime().data_dir).join(format!(
             "state/honk.db#subscription/{}",
-            honk_core::subscription::SubscriptionStore::key(&subscription)
+            honk_provider::subscription::SubscriptionStore::key(&subscription)
         ))
     );
     assert_eq!(

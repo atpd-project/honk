@@ -417,9 +417,9 @@ async fn events_describe_only_accepted_transitions_in_order() {
     let forwarder = resolver.forwarder();
     let mut control = honk_core::control::ControlPlane::new(
         config,
-        Box::new(honk_core::ebpf::mock::MockEbpfBackend::new()),
-        honk_core::routing::Router::new(&[], "direct").unwrap(),
-        Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+        honk_router::Router::new(&[], "direct").unwrap(),
+        Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         resolver,
         forwarder,
     )

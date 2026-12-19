@@ -1,11 +1,11 @@
 pub(in crate::control) fn score_runtime_outcome(
     generation: &honk_outbound::runtime::OutboundRuntimeRegistry,
     error: &anyhow::Error,
-) -> crate::group::ScoreOutcome {
+) -> honk_group::group::ScoreOutcome {
     if generation.is_shutdown() {
-        crate::group::ScoreOutcome::Shutdown
+        honk_group::group::ScoreOutcome::Shutdown
     } else {
-        crate::group::ScoreOutcome::from_error(error)
+        honk_group::group::ScoreOutcome::from_error(error)
     }
 }
 fn overall_dial_timeout(connect_timeout: std::time::Duration) -> std::time::Duration {

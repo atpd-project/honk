@@ -1,6 +1,6 @@
 use super::*;
-use crate::ebpf::{RETIRE_BATCH_CAPACITY, UdpDecisionCommit};
 use futures::FutureExt;
+use honk_ebpf_runtime::ebpf::{RETIRE_BATCH_CAPACITY, UdpDecisionCommit};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
@@ -396,7 +396,7 @@ fn take_expired_commits(batch: &mut Vec<CommitRequest>) -> Vec<CommitRequest> {
 fn commit_queue_rejects_work_beyond_its_hard_bound() {
     let (pending, _) = PendingUdpVerdicts::new(
         Arc::new(RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(UdpEndpointPool::new()),
         Arc::new(StatsManager::new()),
@@ -415,7 +415,7 @@ fn commit_queue_rejects_work_beyond_its_hard_bound() {
             "192.0.2.1:40000".parse().unwrap(),
             "198.51.100.1:443".parse().unwrap(),
         ),
-        crate::ebpf::UdpFlowOwner::new(1, None).unwrap(),
+        honk_ebpf_runtime::ebpf::UdpFlowOwner::new(1, None).unwrap(),
         1,
     );
     let cell = Arc::new(FlowCell::terminal(

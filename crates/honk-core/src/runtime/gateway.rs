@@ -1,7 +1,3 @@
-pub use honk_group::alive as outbound;
-pub use honk_group::group;
-pub use honk_outbound::proxy;
-
 /// Build-time release tag or Git description; package version without Git metadata.
 pub const VERSION: &str = env!("HONK_VERSION");
 /// The commit this binary was built from; empty when the build had no Git checkout.
@@ -9,25 +5,21 @@ pub const REVISION: &str = env!("HONK_REVISION");
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("HONK_TARGET");
 
-pub use crate::platform::configure_process_environment;
+#[cfg(any(feature = "clash-api", feature = "native-api"))]
+use honk_group::group;
+use honk_outbound::proxy;
+pub use honk_platform::configure_process_environment;
 
-#[cfg(not(feature = "dns-syslog"))]
-use crate::audit;
 use crate::box_runtime;
 #[cfg(feature = "clash-api")]
 use crate::clash_log;
-use crate::config_diagnostics;
 use crate::configuration;
 pub use crate::configuration::load_operator_config;
 #[cfg(feature = "native-api")]
 pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
+#[cfg(any(feature = "clash-api", feature = "native-api"))]
 use crate::connection_tracker;
 use crate::control;
-#[cfg(feature = "ebpf")]
-use crate::daens;
-use crate::degradations;
-use crate::download_route;
-use crate::ebpf;
 #[cfg(feature = "server")]
 use crate::inbound;
 #[cfg(test)]
@@ -41,22 +33,32 @@ use crate::logging::{
 use crate::mode;
 #[cfg(feature = "native-api")]
 use crate::native_bridge;
-use crate::platform;
+#[cfg(any(feature = "clash-api", feature = "native-api"))]
 use crate::pool;
-use crate::routing;
 use crate::rule_set_remote;
+#[cfg(any(feature = "clash-api", feature = "native-api"))]
 use crate::stats;
-use crate::subscription;
 #[cfg(feature = "tailscale")]
 use crate::tailscale;
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, report_detailed_diagnostics};
 use honk_config::error::DetailedConfigError;
+#[cfg(not(feature = "dns-syslog"))]
+use honk_dns::audit;
+use honk_ebpf_runtime::degradations;
+use honk_ebpf_runtime::ebpf;
+#[cfg(feature = "ebpf")]
+use honk_ebpf_runtime::{DEFAULT_BPF_OBJECT, daens};
+use honk_platform as platform;
+use honk_provider::config_diagnostics;
+use honk_provider::download_route;
 #[cfg(test)]
 pub(crate) use honk_provider::state::startup::open_state_db;
 use honk_provider::state::startup::{
     DeferredClaimSpec, claim_state, claim_state_with_spec, spawn_open_state_db,
 };
+use honk_provider::subscription;
+use honk_router as routing;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -67,12 +69,6 @@ use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
 use super::process::raise_memlock_rlimit;
 use super::process::{instance_lock, raise_nofile_rlimit, total_memory_bytes};
-
-/// Default eBPF object file embedded into the binary.
-/// Built-in eBPF object embedded at compile time by build.rs.
-/// `--bpf-object` CLI flag overrides this at runtime.
-#[cfg(feature = "ebpf")]
-pub use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
@@ -299,7 +295,7 @@ async fn prepare_control_plane_inputs(
                 Some(proxy_registry.clone()),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_outbound::bootstrap::BootstrapResolver::parse(
+                honk_transport::bootstrap::BootstrapResolver::parse(
                     config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
@@ -369,7 +365,7 @@ pub struct ClashApiLaunch {
     pub diagnostics: config_diagnostics::SharedDiagnostics,
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
     pub stats: Arc<stats::StatsManager>,
-    pub alive_set: Arc<outbound::AliveDialerSet>,
+    pub alive_set: Arc<honk_group::alive::AliveDialerSet>,
     pub group_manager: group::SharedGroupManager,
     pub cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     pub connection_tracker: Arc<connection_tracker::ConnectionTracker>,
@@ -693,9 +689,9 @@ pub async fn run_with_apis(
         );
     }
 
-    honk_outbound::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
+    honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
     #[cfg(all(target_os = "android", feature = "ebpf"))]
-    honk_outbound::util::set_wan_device(detect_default_interface().as_deref());
+    honk_transport::util::set_wan_device(detect_default_interface().as_deref());
 
     #[cfg(feature = "ebpf")]
     let bpf_object_bytes: Option<std::borrow::Cow<'static, [u8]>> = if cli.mock_ebpf {
@@ -733,7 +729,7 @@ pub async fn run_with_apis(
     // because their hostnames do not resolve, and the hostnames do not
     // resolve because no node is reachable yet.
     let bootstrap_server = config.routing.default_domain_resolver_server();
-    honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
         bootstrap_server,
     ));
     if !bootstrap_server.is_empty() {
@@ -1001,7 +997,7 @@ pub async fn run_with_apis(
         ebpf_backend,
         Arc::clone(&degradations),
     )?;
-    honk_outbound::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
+    honk_transport::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
         &control_plane.dns_service(),
     )));
     if nfqueue_unavailable {
@@ -1119,23 +1115,13 @@ pub async fn run_with_apis(
             }
         };
         if !has_server_work
-            && cfg_snapshot.subscriptions.is_empty()
             && cfg_snapshot.services.is_empty()
             && cfg_snapshot.certificate_providers.is_empty()
         {
             None
         } else {
+            #[cfg_attr(not(feature = "server"), allow(unused_mut))]
             let mut rt = box_runtime::BoxRuntime::from_config(&cfg_snapshot)?;
-            for sub in &cfg_snapshot.subscriptions {
-                if !sub.name.trim().is_empty() {
-                    let _ = rt.providers.register(Arc::new(
-                        box_runtime::SubscriptionProviderAdapter::new(
-                            sub.name.clone(),
-                            sub.url.clone(),
-                        ),
-                    ));
-                }
-            }
             #[cfg(feature = "server")]
             if has_server_work {
                 let shared_outbounds = download_route::SharedOutbounds {

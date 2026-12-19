@@ -85,7 +85,7 @@ pub(super) fn foreign_twin(family: &str) -> anyhow::Result<()> {
         let (client_ip, target) = (lab.client, lab.target);
         let foreign = fresh_test_netns();
         in_test_netns(&foreign, || -> anyhow::Result<()> {
-            let mut netlink = crate::netlink::NlSock::new()?;
+            let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
             let (loopback, _) = netlink.get_link("lo")?;
             netlink.set_link_up(loopback, true)?;
             for ip in [client_ip, target.ip()] {

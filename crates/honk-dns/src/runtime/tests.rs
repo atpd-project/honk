@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::Config;
-use honk_outbound::bootstrap::BootstrapResolver;
+use honk_transport::bootstrap::BootstrapResolver;
 
 use super::{
     DnsRuntime, DnsRuntimeParts, DnsServiceProvider, MAX_RETIRED_RUNTIMES,
@@ -43,7 +43,7 @@ impl DnsUpstreamPool for LazyBootstrapPool {
         if let Some(release) = &self.release {
             release.notified().await;
         }
-        let ip = honk_outbound::bootstrap::resolve_with(Some(self.resolver), "runtime.test")
+        let ip = honk_transport::bootstrap::resolve_with(Some(self.resolver), "runtime.test")
             .await?
             .into_iter()
             .find_map(|ip| match ip {

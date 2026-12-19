@@ -25,7 +25,7 @@ async fn transparent_udp_admission_captures_audit_before_dispatch() {
     else {
         panic!("transparent DNS must capture audit before dispatch");
     };
-    let event = crate::audit::tests::test_pending_event(pending);
+    let event = honk_dns::audit::tests::test_pending_event(pending);
     assert_eq!(event["client_ip"], "192.0.2.8");
     assert_eq!(event["client_port"], 53000);
     assert_eq!(event["transport"], "udp");

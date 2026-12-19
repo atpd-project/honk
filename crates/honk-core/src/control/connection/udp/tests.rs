@@ -402,7 +402,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
     cp.set_mode_state(mode.clone());
     let handle = cp.spawn_handle();
     let base = OutboundIndex::UserBase as u8;
-    let context = crate::group::ScoreSelectionContext::aggregate(
+    let context = honk_group::group::ScoreSelectionContext::aggregate(
         SelectionNetwork::Udp,
         ProbeDomain::DataUdp,
         IpVersion::V4,
@@ -515,7 +515,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
     cp.ebpf
         .write()
         .await
-        .inject_routing_fault(crate::ebpf::RoutingPushPhase::Root, 1)?;
+        .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
     assert_eq!(
         cp.apply_runtime_config(config.clone(), Default::default(), &DrainTracker::new())
             .await,
@@ -679,7 +679,7 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     cp.ebpf
         .write()
         .await
-        .inject_routing_fault(crate::ebpf::RoutingPushPhase::Root, 1)?;
+        .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
     assert_eq!(
         cp.apply_runtime_config(flat.clone(), Default::default(), &DrainTracker::new())
             .await,
@@ -800,7 +800,7 @@ async fn udp_handoff_affected_slot_reuse_requires_full_publication() -> anyhow::
     cp.ebpf
         .write()
         .await
-        .inject_routing_fault(crate::ebpf::RoutingPushPhase::Root, 1)?;
+        .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
     assert_eq!(
         cp.apply_runtime_config(config.clone(), Default::default(), &DrainTracker::new())
             .await,
@@ -882,13 +882,13 @@ async fn udp_handoff_partial_flat_aba_cannot_inherit_chain_owner_age() -> anyhow
 #[tokio::test]
 async fn udp_handoff_missing_auxiliary_cannot_skip_the_cached_group_cutoff() -> anyhow::Result<()> {
     use crate::control::tests::support::test_dns_forwarder;
-    use crate::ebpf::UdpFlowOwner;
+    use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
     let (mut config, chain) = udp_slot_config();
     let source = "192.0.2.2".parse()?;
     let destination = "192.0.2.1".parse()?;
     let key = |port| build_tuples_key(destination, 5443, source, port, 17);
-    let mut backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let mut backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     for (port, slot, published) in [
         (53000, OWNER_SLOT, true),
         (53001, OWNER_SLOT, false),
@@ -1052,7 +1052,7 @@ impl RouteFixture {
             &config,
             &manager,
             root,
-            &crate::group::ScoreSelectionContext::aggregate(
+            &honk_group::group::ScoreSelectionContext::aggregate(
                 SelectionNetwork::Udp,
                 ProbeDomain::DataUdp,
                 IpVersion::V4,
@@ -1260,7 +1260,7 @@ async fn cold_udp_tries_distinct_routes_and_keeps_the_winner_path() {
     let fixture = RouteFixture::new(vec![front, bad, good], groups);
     let handle = fixture.control.spawn_handle();
     let (manager, mut plan) = RouteFixture::plan(&handle, "first").await;
-    plan.mode = crate::group::SelectionPlanMode::ColdUrlTest;
+    plan.mode = honk_group::group::SelectionPlanMode::ColdUrlTest;
     for root in ["duplicate", "winner"] {
         let (_, mut other) = RouteFixture::plan(&handle, root).await;
         plan.targets.append(&mut other.targets);
@@ -1351,14 +1351,14 @@ async fn selected_block_after_ready_prevents_the_first_trojan_datagram() {
     handle
         .group_manager
         .read()
-        .set_selector_choice("g", "block", crate::group::SelectorNetworks::Udp)
+        .set_selector_choice("g", "block", honk_group::group::SelectorNetworks::Udp)
         .unwrap();
     driver.start(lease.take_first().unwrap()).unwrap();
     drop(lease);
     let error = driver.wait_first_ack().await.unwrap_err();
     assert_eq!(
-        crate::group::ScoreOutcome::from_io_error(&error),
-        crate::group::ScoreOutcome::Cancelled
+        honk_group::group::ScoreOutcome::from_io_error(&error),
+        honk_group::group::ScoreOutcome::Cancelled
     );
     let (mut observed, _) = peer.accept().await.unwrap();
     let mut header = [0; 68];

@@ -12,7 +12,7 @@ async fn bounded_scans_resume_beyond_a_pinned_prefix() -> anyhow::Result<()> {
     let mut order = Vec::new();
     model.redirect_track_for_each_chunk(
         JANITOR_SCAN_CHUNK,
-        &mut crate::ebpf::FlowScanCursor::default(),
+        &mut honk_ebpf_runtime::ebpf::FlowScanCursor::default(),
         &mut |chunk| {
             order.extend(
                 chunk

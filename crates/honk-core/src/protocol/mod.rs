@@ -1,17 +1,7 @@
 //! Orthogonal protocol facade and feature-gated registry mirroring
 //! `sing-box/protocol/` and `sing-box/include/registry.go`.
 
-pub use honk_adapter::{ProtocolKind, ProtocolRegistry};
-
-#[cfg(unix)]
-pub use crate::ebpf;
-#[cfg(all(unix, feature = "server"))]
-pub use crate::inbound;
-#[cfg(all(unix, feature = "tailscale"))]
-pub use crate::tailscale;
-#[cfg(feature = "server")]
-pub use honk_endpoint as endpoint;
-pub use honk_outbound as outbound;
+use honk_adapter::{ProtocolKind, ProtocolRegistry};
 
 /// Build the registry of all inbound, outbound, endpoint, and service types
 /// compiled into this binary under the active Cargo features.

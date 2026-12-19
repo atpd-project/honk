@@ -119,7 +119,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
             _target: SocketAddr,
             _target_domain: Option<&str>,
             _connect_timeout: Duration,
-        ) -> anyhow::Result<crate::proxy::ProxyStream> {
+        ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
             Err(self.0.lock().take().expect("one completed refusal"))
         }
     }
@@ -143,7 +143,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
         .deposit_ready(
             generation.generation(),
             &key,
-            crate::proxy::ProxyStream {
+            honk_outbound::proxy::ProxyStream {
                 stream: Box::new(tcp),
                 target_addr: target,
                 target_domain: None,

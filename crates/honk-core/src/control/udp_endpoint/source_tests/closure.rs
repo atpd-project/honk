@@ -2,7 +2,7 @@ use super::*;
 use crate::connection_tracker::{CloseOutcome, ConnectionTracker};
 use crate::control::retirement_worker::{RetirementPort, spawn_retirement_worker};
 use crate::control::udp_endpoint::tests::closure::tracked_entry;
-use crate::ebpf::{EbpfBackend, mock::MockEbpfBackend};
+use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
 
 #[tokio::test(flavor = "current_thread")]
 async fn close_source_view_drains_admitted_io_without_aborting_sibling() {

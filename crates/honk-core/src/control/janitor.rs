@@ -20,9 +20,9 @@
 
 use super::connection::TcpFlowPins;
 use super::udp_endpoint::UdpEndpointPool;
-use crate::ebpf::{EbpfBackend, RETIRE_BATCH_CAPACITY};
 use health::{AuxMap, HealthLatches};
 use honk_ebpf_common::conn::{BpfStatsKey, MAX_CONN_STATE_NUM};
+use honk_ebpf_runtime::ebpf::{EbpfBackend, RETIRE_BATCH_CAPACITY};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -242,7 +242,7 @@ pub struct BpfJanitor {
     tcp_flow_pins: Arc<TcpFlowPins>,
     udp_pool: Option<Arc<UdpEndpointPool>>,
     telemetry: Option<Arc<JanitorTelemetry>>,
-    scan_cursors: [Arc<parking_lot::Mutex<crate::ebpf::FlowScanCursor>>; 3],
+    scan_cursors: [Arc<parking_lot::Mutex<honk_ebpf_runtime::ebpf::FlowScanCursor>>; 3],
     #[cfg(test)]
     blocking_read_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -345,7 +345,7 @@ impl BpfJanitor {
                     ticks = ticks.wrapping_add(1);
                     // Reclaim Scudo pages right after initial probe/subscription settle (~30s) and every 60s.
                     if ticks == 15 || ticks.is_multiple_of(30) {
-                        crate::platform::reclaim_heap_pages();
+                        honk_platform::reclaim_heap_pages();
                     }
                 }
             }

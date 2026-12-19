@@ -351,7 +351,7 @@ impl ControlPlaneHandle {
         let Some(bitmap) = router.domain_bitmap(domain) else {
             return;
         };
-        let lpm_key = crate::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
+        let lpm_key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
         let mut ebpf = self.ebpf.write().await;
         match ebpf.add_domain_ip_bitmap(&lpm_key, &bitmap) {
             Ok(()) => debug!(%domain, %dst_ip, "sniffed domain facts published"),

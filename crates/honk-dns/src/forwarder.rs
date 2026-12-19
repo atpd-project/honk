@@ -676,7 +676,7 @@ mod strategy {
 
     use super::response::{make_empty_response, response_has_family_ips};
     use super::{DnsForwarder, ResolveMode, ResolveOptions};
-    use honk_outbound::bootstrap::qtype_name;
+    use honk_transport::bootstrap::qtype_name;
 
     impl DnsForwarder {
         /// Prefer-mode strategy (sing-box / dae `ipversion_prefer` semantics):

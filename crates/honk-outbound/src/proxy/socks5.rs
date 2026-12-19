@@ -129,7 +129,7 @@ impl Socks5Handler {
     ) -> anyhow::Result<Arc<super::uot::StreamUotTransport>> {
         let config = node.socks5().unwrap();
         let addr = format!("{}:{}", node.host(), node.port);
-        let stream = crate::dialer::OutboundDialer::from_node(node, connect_timeout)
+        let stream = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout)
             .connect_proxy_tcp(&addr)
             .await?;
         let mut stream = Box::new(stream);

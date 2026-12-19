@@ -3,13 +3,13 @@ use super::{
     NETNS_TEST_TIMEOUT, configure_test_edge, in_test_netns, udp_test_forwarder, udp_test_node,
 };
 use crate::control::{ControlCommand, ControlPlane};
-use crate::daens;
-use crate::ebpf::{EbpfBackend, real::RealEbpfBackend};
-use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::Array;
 use honk_dns::DnsResolver;
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, real::RealEbpfBackend};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry};
+use honk_router::Router;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -59,12 +59,12 @@ fn run_child(family: &str) -> anyhow::Result<()> {
             let pin_root = Path::new("/sys/fs/bpf/tcp-tuple-reuse");
             let local_ip = RealEbpfBackend::test_local_ip(&["honk-lan0"], &["honk-wan0"]);
             let mut backend = RealEbpfBackend::load(
-                crate::DEFAULT_BPF_OBJECT,
+                honk_ebpf_runtime::DEFAULT_BPF_OBJECT,
                 pin_root,
                 config.ebpf_inbound().tproxy_port,
                 &dae0_setup,
                 local_ip,
-                &crate::ebpf::interface::TcProgram::ALL,
+                &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
             )
             .await?;
             backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);

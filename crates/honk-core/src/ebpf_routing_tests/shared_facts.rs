@@ -2,19 +2,19 @@
 //! one MAC list, publish and decide per rule.
 
 use super::{assert_route, decision, input, object, outbound_ids, rule};
-use crate::control::routing_matcher::RoutingPushPlan;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::routing::{Router, golden};
 use honk_config::routing::RoutingCondition;
 use honk_config::types::DialMode;
 use honk_ebpf_common::{DaeParam, ROUTING_FACT_CAPACITY};
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::routing_matcher::RoutingPushPlan;
+use honk_router::{Router, golden};
 use serde_json::json;
 
 fn publish_and_check(
     shared: serde_json::Value,
-    matching: impl Fn(&mut crate::routing::ConnectionInfo),
-    other: impl Fn(&mut crate::routing::ConnectionInfo),
+    matching: impl Fn(&mut honk_router::ConnectionInfo),
+    other: impl Fn(&mut honk_router::ConnectionInfo),
 ) {
     let ports = ROUTING_FACT_CAPACITY + 1;
     let mut rules: Vec<_> = (0..ports)

@@ -14,9 +14,6 @@ use super::{
     udp_test_node,
 };
 use crate::control::{ControlPlane, ControlPlaneHandle};
-use crate::daens;
-use crate::ebpf::{EbpfBackend, TcpSocketOwnership, real::RealEbpfBackend};
-use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::{Array, HashMap};
 use honk_config::node::Node;
@@ -26,7 +23,10 @@ use honk_ebpf_common::{
     conn::{ConnState, FlowIncarnationSequence, TCP_CONN_STATE_ESTABLISHED_TIMEOUT_NS},
     redirect_need::{RoutingHandoffEntry, TCP_BINDING_CHILD, TuplesKey},
 };
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, TcpSocketOwnership, real::RealEbpfBackend};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry, ProxyStream, TcpOutbound};
+use honk_router::Router;
 use maps::{
     MAP_LOCK, await_conn, conn_map, handoff_map, mutate_conn, mutate_handoff, redirect_map,
 };
@@ -359,12 +359,14 @@ impl Lab {
         let config = lab_config(&udp_test_node());
         let local_ip = RealEbpfBackend::test_local_ip(&["honk-lan0"], &["honk-wan0"]);
         let mut backend = RealEbpfBackend::load(
-            object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
+            object
+                .as_deref()
+                .unwrap_or(honk_ebpf_runtime::DEFAULT_BPF_OBJECT),
             Path::new(ROOT),
             config.ebpf_inbound().tproxy_port,
             dae0,
             local_ip,
-            &crate::ebpf::interface::TcProgram::ALL,
+            &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
         )
         .await?;
         backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);

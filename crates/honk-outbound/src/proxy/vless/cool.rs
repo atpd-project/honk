@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::proxy::{AsyncReadWrite, MuxSession, PacketTransport};
-use crate::session::{
+use honk_transport::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
 };

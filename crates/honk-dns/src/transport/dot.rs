@@ -6,7 +6,7 @@ use super::dial::CarrierIo;
 use super::idle_pool::IdleStream;
 use super::retry::exchange_with_route_retry;
 use super::{DialContext, IdlePoolState, RouteExchange, close_idle_pool, idle_pool_exchange};
-use honk_outbound::tls::{TlsConnector, TlsStream};
+use honk_transport::tls::{TlsConnector, TlsStream};
 use parking_lot::Mutex;
 
 /// TLS stream over either a direct or proxied base connection.
@@ -22,7 +22,7 @@ pub struct DotPool {
 
 impl DotPool {
     pub fn new(dial: DialContext) -> anyhow::Result<Arc<Self>> {
-        let connector = honk_outbound::tls::build_dns_connector(false, b"\x03dot")?;
+        let connector = honk_transport::tls::build_dns_connector(false, b"\x03dot")?;
         Ok(Arc::new(Self {
             dial,
             connector,

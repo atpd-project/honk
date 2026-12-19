@@ -69,7 +69,7 @@ use crate::proxy::{
     ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmRequirement, WarmableOutbound,
 };
-use crate::session::{OpenError, SpeculativeCheckout};
+use honk_transport::session::{OpenError, SpeculativeCheckout};
 
 #[cfg(test)]
 use honk_proto_vless::header::{ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, VLESS_VERSION};
@@ -381,7 +381,7 @@ impl VLessHandler {
     }
 
     async fn warm_mux_pool<S, Dial, DialFuture>(
-        pool: Arc<crate::session::SessionPool<S>>,
+        pool: Arc<honk_transport::session::SessionPool<S>>,
         dial: Dial,
         retired_error: &'static str,
     ) -> anyhow::Result<()>
@@ -398,7 +398,7 @@ impl VLessHandler {
                         Ok(()) => return Ok(()),
                         Err(OpenError::Refused(error)) => return Err(error),
                         Err(OpenError::Draining(error)) => {
-                            crate::session::ManagedSession::begin_drain(session.as_ref());
+                            honk_transport::session::ManagedSession::begin_drain(session.as_ref());
                             last_error = Some(error);
                         }
                         Err(OpenError::Session(error)) => {

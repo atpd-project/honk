@@ -17,11 +17,11 @@ use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use honk_core::configuration::{DependencyReader, DependencySnapshot};
 use honk_core::control::ControlPlane;
-use honk_core::routing::Router;
-use honk_core::subscription::{StoredBodies, parse_subscription_content_with_diagnostics};
 use honk_dns::forwarder::HostsSourceSet;
 use honk_dns::policy::PolicyId;
 use honk_dns::routing::DnsRouter;
+use honk_provider::subscription::{StoredBodies, parse_subscription_content_with_diagnostics};
+use honk_router::Router;
 
 /// Upper bound for one standard binary asset read during offline validation.
 pub(crate) const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
@@ -159,14 +159,16 @@ fn capture_inner(
             .clone();
         error
     })?;
-    honk_core::subscription::validate_subscription_ids(&config.subscriptions).map_err(|_| {
-        error(
-            source,
-            "subscription",
-            "invalid-subscription-id",
-            "subscription identifiers must be unique and nonzero",
-        )
-    })?;
+    honk_provider::subscription::validate_subscription_ids(&config.subscriptions).map_err(
+        |_| {
+            error(
+                source,
+                "subscription",
+                "invalid-subscription-id",
+                "subscription identifiers must be unique and nonzero",
+            )
+        },
+    )?;
     config.ensure_builtin_nodes();
 
     if config.subscriptions.iter().any(|sub| sub.enabled) {
@@ -182,7 +184,7 @@ fn capture_inner(
         {
             let declared = declaring_source(&sources, subscription).unwrap_or(source);
             if deferred.iter().any(|owner| {
-                honk_core::subscription::same_subscription_source_spec(owner, subscription)
+                honk_provider::subscription::same_subscription_source_spec(owner, subscription)
             }) {
                 continue;
             }
@@ -223,7 +225,7 @@ fn capture_inner(
                 parse_subscription_content_with_diagnostics(subscription, contents, &mut notices);
             // Decoded-provider coordinates are not coordinates in the referring dae document.
             for mut notice in notices.into_iter().filter(|notice| !notice.terminal) {
-                honk_core::config_diagnostics::declare_diagnostics(
+                honk_provider::config_diagnostics::declare_diagnostics(
                     declared,
                     std::slice::from_mut(&mut notice),
                 );
@@ -262,7 +264,7 @@ fn capture_inner(
     let mut ech_paths = Vec::new();
     for node in config.nodes() {
         if node.uses_tls() {
-            honk_outbound::tls::validate_connector_config_with_ech_reader(node, |path| {
+            honk_transport::tls::validate_connector_config_with_ech_reader(node, |path| {
                 let reader = DependencyReader::Ech(ech_paths.len(), path.to_owned());
                 ech_paths.push(path.to_owned());
                 capture.text(path, reader).map_err(anyhow::Error::new)

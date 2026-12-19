@@ -2,7 +2,8 @@ use super::*;
 use honk_config::routing::{
     RoutingCondition, RoutingNotCondition, RoutingOutbound, RoutingRule as ConfigRule,
 };
-use honk_core::{observe::rules::observed_rule_evaluations, routing::native::MatchResult};
+use honk_core::observe::rules::observed_rule_evaluations;
+use honk_router::native::MatchResult;
 
 fn rule(condition: RoutingCondition, outbound: &str, priority: u32) -> ConfigRule {
     ConfigRule {
@@ -211,7 +212,7 @@ fn known_inputs_agree_with_real_router_and_do_not_change_its_policy() {
     ] {
         let supplied = input(json!({"network":"tcp","domain":domain,"dst_ip":address,
             "dst_port":port,"src_ip":"192.0.2.10","src_port":50000,"pname":pname,"dscp":0}));
-        let connection = honk_core::routing::ConnectionInfo {
+        let connection = honk_router::ConnectionInfo {
             domain: supplied.domain.clone(),
             dst_ip: supplied.dst_ip.unwrap(),
             dst_port: supplied.dst_port,
@@ -427,8 +428,8 @@ fn trace_input_rejects_unknown_fields_and_invalid_metadata() {
     }
 }
 
-fn connection() -> honk_core::routing::ConnectionInfo {
-    honk_core::routing::ConnectionInfo {
+fn connection() -> honk_router::ConnectionInfo {
+    honk_router::ConnectionInfo {
         domain: None,
         dst_ip: "198.51.100.20".parse().unwrap(),
         dst_port: 443,

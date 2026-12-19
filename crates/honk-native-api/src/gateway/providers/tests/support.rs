@@ -116,7 +116,7 @@ impl Fixture {
             config,
             Box::new(MockEbpfBackend::new()),
             Router::new(&[], "direct").unwrap(),
-            Arc::new(honk_core::proxy::ProxyRegistry::default_resolver().unwrap()),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
             resolver,
             forwarder,
         )

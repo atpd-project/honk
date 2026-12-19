@@ -14,7 +14,7 @@ use honk_outbound::runtime::EphemeralRuntimeGuard;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
 
-use crate::download_route::{Route, SharedOutbounds};
+use honk_provider::download_route::{Route, SharedOutbounds};
 
 /// Routes accepted inbound connections through `honk-core`'s `Router`,
 /// `GroupManager`, `EndpointManager`, `ConnectionTracker`, and `ProxyRegistry`.
@@ -148,7 +148,7 @@ impl InboundRouter for CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                crate::download_route::InboundRoutingContext {
+                honk_provider::download_route::InboundRoutingContext {
                     inbound: &meta.inbound_name,
                     inbound_type: meta.inbound_type,
                     auth_user: meta.auth_user.as_deref(),
@@ -220,7 +220,7 @@ impl InboundRouter for CoreInboundRouter {
                 #[cfg(target_os = "windows")]
                 let stream = match effective_target {
                     TargetAddr::Ip(addr) => {
-                        honk_outbound::util::connect_marked_addr(
+                        honk_transport::util::connect_marked_addr(
                             *addr,
                             None,
                             Duration::from_secs(10),
@@ -231,7 +231,7 @@ impl InboundRouter for CoreInboundRouter {
                         let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), *p))
                             .await?
                             .collect();
-                        honk_outbound::util::connect_marked_resolved(
+                        honk_transport::util::connect_marked_resolved(
                             &addrs,
                             None,
                             Duration::from_secs(10),
@@ -285,7 +285,7 @@ impl InboundRouter for CoreInboundRouter {
             .outbounds
             .outbounds()
             .decide_inbound(
-                crate::download_route::InboundRoutingContext {
+                honk_provider::download_route::InboundRoutingContext {
                     inbound: &meta.inbound_name,
                     inbound_type: meta.inbound_type,
                     auth_user: meta.auth_user.as_deref(),

@@ -12,28 +12,19 @@
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
-pub use honk_dns::audit;
 pub mod box_runtime;
 #[cfg(all(unix, feature = "clash-api"))]
 pub mod clash_log;
-pub use honk_provider::config_diagnostics;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod configuration;
 pub mod connection_tracker;
 #[cfg(unix)]
 pub mod control;
-#[cfg(unix)]
-pub use honk_ebpf_runtime::daens;
-#[cfg(unix)]
-#[doc(hidden)]
-pub use honk_ebpf_runtime::degradations;
 #[doc(hidden)]
 pub mod digest;
+#[cfg(all(unix, feature = "dns-bench"))]
 pub mod dns;
-#[cfg(unix)]
-pub use honk_ebpf_runtime::ebpf;
-pub use honk_provider::download_route;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
 pub mod experimental;
@@ -42,22 +33,16 @@ pub mod inbound;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod logging;
-pub use honk_provider::marked_http;
 pub mod rule_set_remote;
 pub use experimental::mode;
 #[cfg(all(unix, feature = "native-api"))]
 pub mod native_bridge;
-#[cfg(all(unix, feature = "ebpf"))]
-pub(crate) use honk_ebpf_runtime::netlink;
 #[cfg_attr(not(feature = "native-api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;
-pub use honk_platform as platform;
 pub mod pool;
 pub mod protocol;
 pub mod relay;
-pub use honk_router as route;
-pub use honk_router as routing;
 #[cfg(all(unix, test))]
 mod routing_memory_tests;
 #[cfg(all(unix, test))]
@@ -65,16 +50,11 @@ mod routing_tests;
 pub mod service;
 pub mod sniffing;
 pub mod stats;
-pub use honk_provider::subscription;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
 #[cfg(feature = "userspace")]
 pub mod userspace;
 
-#[cfg(not(unix))]
-pub use honk_group::group;
-#[cfg(not(unix))]
-pub use honk_outbound::proxy;
 #[cfg(not(unix))]
 pub const VERSION: &str = env!("HONK_VERSION");
 

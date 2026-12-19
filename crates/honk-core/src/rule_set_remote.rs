@@ -12,7 +12,7 @@ use tracing::info;
 #[cfg(unix)]
 use crate::control::ControlCommand;
 #[cfg(unix)]
-use crate::download_route::SharedOutbounds;
+use honk_provider::download_route::SharedOutbounds;
 
 /// Spawn the background rule-set updater task backed by `honk_provider`,
 /// forwarding updates into the control plane via `ControlCommand::ReloadConfig`.

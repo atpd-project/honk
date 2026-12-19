@@ -630,7 +630,7 @@ async fn audited_runtime_and_routed_connection_events_project_safely() {
             message = "Runtime mode updated",
         );
         tracing::info!(
-            target: "honk_core::subscription::supervisor",
+            target: "honk_provider::subscription::supervisor",
             nodes = 12u64,
             restored = false,
             message = "Subscription runtime publication acknowledged",

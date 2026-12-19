@@ -1,8 +1,8 @@
 use honk_config::{Config, node::Node};
 
-pub use honk_adapter::ReloadOutcome;
+use honk_adapter::ReloadOutcome;
 
-use crate::subscription::AuthorizedSubscription;
+use honk_provider::subscription::AuthorizedSubscription;
 
 #[derive(Debug)]
 pub struct ReloadReply {
@@ -46,7 +46,7 @@ pub enum ControlCommand {
         revision: u64,
         nodes: Vec<Node>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
-        result: tokio::sync::oneshot::Sender<crate::subscription::SubscriptionMergeReply>,
+        result: tokio::sync::oneshot::Sender<honk_provider::subscription::SubscriptionMergeReply>,
     },
     /// Refresh interface-dependent runtime state and bypass stale health
     /// backoff after a link, address, route, or interface-role change.
@@ -54,8 +54,8 @@ pub enum ControlCommand {
     Shutdown,
 }
 
-impl From<crate::subscription::MergeSubscriptionCommand> for ControlCommand {
-    fn from(cmd: crate::subscription::MergeSubscriptionCommand) -> Self {
+impl From<honk_provider::subscription::MergeSubscriptionCommand> for ControlCommand {
+    fn from(cmd: honk_provider::subscription::MergeSubscriptionCommand) -> Self {
         Self::MergeSubscription {
             subscription_id: cmd.subscription_id,
             revision: cmd.revision,

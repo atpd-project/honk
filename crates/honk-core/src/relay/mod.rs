@@ -31,8 +31,9 @@ use self::copy::relay_tcp_split_client;
 use self::copy::{Park, copy_phase, relay_outcome};
 #[cfg(unix)]
 use self::drain::drain_idle;
+#[cfg(unix)]
+pub(crate) use self::io::ClientIoError;
 pub use self::io::{AggregateCounter, OptionalRelayProgress, RelayProgress, RelayStats};
-pub(crate) use self::io::{ClientIoError, RelayIo};
 #[cfg(unix)]
 use self::io::{RelayError, relay_io_pair};
 use std::net::SocketAddr;

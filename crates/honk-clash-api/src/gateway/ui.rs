@@ -33,8 +33,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, info};
 
-use honk_core::download_route::{Outbounds, Route as UiRoute};
-use honk_core::routing::Router;
+use honk_provider::download_route::{Outbounds, Route as UiRoute};
+use honk_router::Router;
 
 /// Default dashboard archive (zashboard release `dist.zip`, latest).
 pub const DEFAULT_UI_DOWNLOAD_URL: &str =
@@ -301,7 +301,7 @@ async fn fetch_direct(
         biased;
         _ = download_stopped(stop) => Ok(ProxiedFetch::Stopped),
         result = tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
-        let prepared = honk_core::marked_http::Client::new()?
+        let prepared = honk_provider::marked_http::Client::new()?
             .prepare(
                 &url::Url::parse(url)?,
                 &http::HeaderMap::new(),
@@ -311,7 +311,7 @@ async fn fetch_direct(
         if let Some(reporter) = &reporter {
             reporter.setup_succeeded();
         }
-        let response = honk_core::marked_http::send(prepared).await?;
+        let response = honk_provider::marked_http::send(prepared).await?;
         receive(response, url, archive, &reporter).await
         }) => result
             .map_err(|_| timed_out())
@@ -345,7 +345,7 @@ enum UiResponseFailure {
 /// One proxied GET of `url` through `node`'s tunnel to `host:port`.
 async fn fetch_proxied(
     registry: &ProxyRegistry,
-    proxy: &honk_core::download_route::DownloadProxy,
+    proxy: &honk_provider::download_route::DownloadProxy,
     feedback: Option<ScoreAttempt>,
     (url, host, port): (&url::Url, &str, u16),
     archive: &mut ArchiveFile,
@@ -375,7 +375,7 @@ async fn fetch_proxied(
             })?;
             tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
                 let by = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
-                proxied_get(&honk_core::marked_http::Client::new()?, stream, url, archive, &reporter, by)
+                proxied_get(&honk_provider::marked_http::Client::new()?, stream, url, archive, &reporter, by)
                     .await
             })
             .await
@@ -413,7 +413,7 @@ async fn fetch_proxied(
 
 /// The GET over the tunnel's stream, answered like the direct one.
 async fn proxied_get(
-    client: &honk_core::marked_http::Client,
+    client: &honk_provider::marked_http::Client,
     stream: Box<dyn AsyncReadWrite>,
     url: &url::Url,
     archive: &mut ArchiveFile,
@@ -426,7 +426,7 @@ async fn proxied_get(
     if let Some(reporter) = reporter {
         reporter.setup_succeeded();
     }
-    let response = honk_core::marked_http::send(prepared).await?;
+    let response = honk_provider::marked_http::send(prepared).await?;
     receive(response, url.as_str(), archive, reporter).await
 }
 
@@ -440,7 +440,7 @@ fn timed_out() -> anyhow::Error {
 
 /// A redirect's Location, a failure, or the body streamed into `archive`.
 async fn receive(
-    mut response: honk_core::marked_http::Response,
+    mut response: honk_provider::marked_http::Response,
     url: &str,
     archive: &mut ArchiveFile,
     reporter: &Option<ScoreReporter>,
@@ -449,7 +449,7 @@ async fn receive(
         reporter.first_response();
         reporter.tx(url.len() as u64);
     }
-    if honk_core::marked_http::followed_redirect(response.status()) {
+    if honk_provider::marked_http::followed_redirect(response.status()) {
         let location = response
             .headers()
             .get(http::header::LOCATION)

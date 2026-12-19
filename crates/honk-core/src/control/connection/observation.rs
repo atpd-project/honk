@@ -11,24 +11,20 @@ use honk_outbound::runtime::flow_observation::{
 };
 
 use super::{handoff::HandoffResult, routing::RoutingDecision};
-use crate::{
-    observe::{
-        Observation,
-        catalog::CatalogIdentity,
-        flows::{
-            FlowGuard,
-            record::{
-                EvaluationInput, FlowError, Input, InputValues, OutboundAttempt, RouteInput,
-                Selection, StepData,
-            },
-        },
-        rules::{RuleEvaluation, rule_id},
-        vocab::{
-            ConnectionMilestone, ConnectionState, DomainSource, Network, Plane, RoutingSource,
+use crate::observe::{
+    Observation,
+    catalog::CatalogIdentity,
+    flows::{
+        FlowGuard,
+        record::{
+            EvaluationInput, FlowError, Input, InputValues, OutboundAttempt, RouteInput, Selection,
+            StepData,
         },
     },
-    routing::{ConnectionInfo, RouteMatch, Router},
+    rules::{RuleEvaluation, rule_id},
+    vocab::{ConnectionMilestone, ConnectionState, DomainSource, Network, Plane, RoutingSource},
 };
+use honk_router::{ConnectionInfo, RouteMatch, Router};
 
 #[derive(Debug, Clone)]
 pub(super) struct RouteObservation {

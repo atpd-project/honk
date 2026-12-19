@@ -1,5 +1,5 @@
 use super::*;
-use crate::ebpf::mock::MockEbpfBackend;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn deadline(fixture: &DecisionFixture, remaining: Duration) {

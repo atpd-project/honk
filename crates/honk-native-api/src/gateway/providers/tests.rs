@@ -1,14 +1,14 @@
 use super::*;
 use crate::gateway::NativeServer;
 use honk_config::{Config, node::Node};
-use honk_core::{
-    control::{ControlCommand, ControlPlane},
+use honk_core::control::{ControlCommand, ControlPlane};
+use honk_dns::DnsResolver;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_provider::{
     download_route::Via,
-    ebpf::mock::MockEbpfBackend,
-    routing::Router,
     subscription::{SubscriptionStore, SubscriptionSupervisor},
 };
-use honk_dns::DnsResolver;
+use honk_router::Router;
 use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},

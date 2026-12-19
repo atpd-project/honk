@@ -1,10 +1,10 @@
 use super::support::{canonical_socks5, control_plane, test_dns_forwarder};
 use super::*;
 use crate::control::drain::DrainTracker;
-use crate::ebpf::mock::MockEbpfBackend;
-use crate::subscription::{SubscriptionSupervisor, parse_subscription_content};
 use honk_config::node::{Group, Node};
 use honk_config::{Config, subscription::Subscription};
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_provider::subscription::{SubscriptionSupervisor, parse_subscription_content};
 use std::sync::Arc;
 
 const DIRECT_PROVIDER_BODY: &str = include_str!("../../../tests/fixtures/c20-direct-provider.txt");
@@ -205,7 +205,7 @@ async fn c20_authorized_refresh_rejects_conflicting_provider_before_noop() {
     let before = config.clone();
     let cp = control_plane(config);
     let authorizations =
-        crate::subscription::SubscriptionAuthorizations::new(&before.subscriptions)
+        honk_provider::subscription::SubscriptionAuthorizations::new(&before.subscriptions)
             .expect("valid provider authorization");
     let revision = authorizations
         .revision(subscription_id)
@@ -246,9 +246,10 @@ async fn c20_authorized_refresh_admits_reserved_provider_name() {
     config.ensure_builtin_nodes();
     config.subscriptions.push(subscription.clone());
     let cp = control_plane(config);
-    let authorizations =
-        crate::subscription::SubscriptionAuthorizations::new(std::slice::from_ref(&subscription))
-            .expect("valid provider authorization");
+    let authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
+        std::slice::from_ref(&subscription),
+    )
+    .expect("valid provider authorization");
     let revision = authorizations
         .revision(subscription_id)
         .expect("provider revision");

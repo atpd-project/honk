@@ -8,18 +8,18 @@ use super::support::shared_udp::{SharedUdpMode, SharedUdpPeer};
 use super::support::wire::Wire;
 use super::{configure_test_edge, fresh_test_netns, in_test_netns, udp_test_forwarder};
 use crate::control::{ControlCommand, ControlPlane};
-use crate::daens;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::interface::{BindingSnapshot, Direction, TcProgram};
-use crate::ebpf::real::{IfaceWatcher, RealEbpfBackend, start_interfaces};
-use crate::routing::Router;
 use anyhow::{Context, bail, ensure};
 use aya::maps::{Array, HashMap};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_dns::DnsResolver;
 use honk_ebpf_common::dae_ip::In6Addr;
 use honk_ebpf_common::{RedirectEntry, RedirectTuple};
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::interface::{BindingSnapshot, Direction, TcProgram};
+use honk_ebpf_runtime::ebpf::real::{IfaceWatcher, RealEbpfBackend, start_interfaces};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry, socks5::Socks5Handler};
+use honk_router::Router;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -107,7 +107,7 @@ fn ip(netns: Option<&OwnedFd>, args: &[&str]) -> anyhow::Result<()> {
 }
 
 fn veth(host: &str, peer: &str, netns: &OwnedFd) -> anyhow::Result<()> {
-    let mut nl = crate::netlink::NlSock::new()?;
+    let mut nl = honk_ebpf_runtime::netlink::NlSock::new()?;
     nl.add_veth_pair(host, peer)?;
     let (index, _) = nl.get_link(peer)?;
     nl.set_link_netns_fd(index, netns)?;
@@ -372,19 +372,21 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 }
                 config
             };
-            let degradations = Arc::new(crate::degradations::Degradations::default());
+            let degradations = Arc::new(honk_ebpf_runtime::degradations::Degradations::default());
             let object = std::env::var_os("HONK_TEST_BPF_OBJECT")
                 .map(std::fs::read)
                 .transpose()?;
             let (mut backend, handoff) = start_interfaces(
-                object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
+                object
+                    .as_deref()
+                    .unwrap_or(honk_ebpf_runtime::DEFAULT_BPF_OBJECT),
                 Path::new(ROOT),
                 config.ebpf_inbound().tproxy_port,
                 &setup,
                 &scenario.lan,
                 &scenario.wan,
                 &degradations,
-                crate::ebpf::interface::read_topology,
+                honk_ebpf_runtime::ebpf::interface::read_topology,
             )
             .await?;
             backend.attach_dae0_programs()?;
@@ -560,7 +562,7 @@ async fn assert_hooks(
     expected: [TcProgram; 2],
 ) -> anyhow::Result<()> {
     let snapshot = binding_snapshot(ebpf).await?;
-    let index = crate::netlink::ifindex_of(device)?;
+    let index = honk_ebpf_runtime::netlink::ifindex_of(device)?;
     for (direction, program) in [Direction::Ingress, Direction::Egress]
         .into_iter()
         .zip(expected)
@@ -583,7 +585,7 @@ async fn assert_hooks(
 }
 
 fn no_member_hooks() -> anyhow::Result<()> {
-    for link in crate::netlink::NlSock::new()?.dump_links()? {
+    for link in honk_ebpf_runtime::netlink::NlSock::new()?.dump_links()? {
         if link.name.starts_with("hm") {
             for direction in [Direction::Ingress, Direction::Egress] {
                 ensure!(
@@ -615,7 +617,7 @@ async fn redirected(
             proto,
         )))?
         .with_context(|| format!("missing {source} -> {destination} redirect"))?;
-    let index = crate::netlink::ifindex_of(device)?;
+    let index = honk_ebpf_runtime::netlink::ifindex_of(device)?;
     ensure!(
         entry.ifindex == index && entry.from_wan == from_wan,
         "redirect captured ifindex={} from_wan={}, expected {device} ({index}) from_wan={from_wan}",
@@ -646,7 +648,7 @@ async fn member_change(s: &Scenario, ebpf: &Backend) -> anyhow::Result<()> {
     let before = master_link_ids(ebpf).await?;
     add_member(&s.bond_peer, 2)?;
     // A visible new target fences the watcher's complete pass over the same topology.
-    crate::netlink::NlSock::new()?.add_veth_pair("hcan0", "hcan1")?;
+    honk_ebpf_runtime::netlink::NlSock::new()?.add_veth_pair("hcan0", "hcan1")?;
     wait_until(
         ebpf,
         "watcher did not process member addition",
@@ -734,7 +736,7 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             key.dst_port = 0;
             let framing = clients.get(&key, 0)?;
             ensure!(
-                framing.ifindex == crate::netlink::ifindex_of(BOND)?
+                framing.ifindex == honk_ebpf_runtime::netlink::ifindex_of(BOND)?
                     && framing.from_wan == 0
                     && framing.decision_token == 0,
                 "CLIENT_REPLY_TRACK did not keep master framing"

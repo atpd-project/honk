@@ -367,7 +367,7 @@ async fn reality_mask_certificate_error_keeps_its_type() {
     .unwrap()
     .unwrap_err();
     assert!(
-        error.is::<crate::reality::RealityMaskCertificate>(),
+        error.is::<honk_transport::reality::RealityMaskCertificate>(),
         "{error:#}"
     );
     server.await.unwrap();

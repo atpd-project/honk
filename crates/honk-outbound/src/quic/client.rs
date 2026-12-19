@@ -8,7 +8,7 @@ use anyhow::{Context as _, anyhow};
 use quinn::{ClientConfig, Connection, Endpoint, VarInt};
 use tokio::sync::Mutex;
 
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
 use super::endpoint::{clamp_quic_payload_size, client_endpoint_for_peer};
 use super::metrics::{QuicClientConnectionMonitor, spawn_quic_client_connection_monitor};
@@ -266,7 +266,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         state.conn = None;
 
         let host = format!("{}:{}", self.server_host, self.server_port);
-        let resolution = crate::bootstrap::resolve(&self.server_host);
+        let resolution = honk_transport::bootstrap::resolve(&self.server_host);
         let (resolved, selection) =
             crate::runtime::flow_observation::observe_resolution(resolution).await;
         let addrs: Vec<SocketAddr> = resolved
@@ -278,7 +278,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
             anyhow::bail!("resolve {host}: no addresses");
         }
 
-        let raced = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
+        let raced = honk_transport::address_race::race_resolved_addrs(&addrs, |server_addr| {
             let ipv6 = server_addr.is_ipv6();
             let dial_config = self.config.clone();
             let selection = selection.as_ref();

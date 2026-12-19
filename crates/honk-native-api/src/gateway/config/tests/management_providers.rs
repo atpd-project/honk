@@ -28,7 +28,7 @@ async fn managed_provider_stays_unfetched_until_explicit_refresh_and_deletes_its
         origin.local_addr().unwrap()
     );
     std::fs::create_dir_all(fixture.path("state")).unwrap();
-    let store = honk_core::subscription::SubscriptionStore::in_dir(&fixture.path("state"));
+    let store = honk_provider::subscription::SubscriptionStore::in_dir(&fixture.path("state"));
     let cached = honk_config::subscription::Subscription {
         url: url.clone(),
         ..Default::default()

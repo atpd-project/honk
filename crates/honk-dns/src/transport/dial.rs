@@ -197,9 +197,9 @@ impl DialContext {
             "TCP",
             Some(PacketAdmission::Physical(&self.socket_budget)),
             |address, budget, permit| async move {
-                let stream = honk_outbound::util::connect_marked_addr(
+                let stream = honk_transport::util::connect_marked_addr(
                     address,
-                    Some(honk_outbound::util::bypass_mark()),
+                    Some(honk_transport::util::bypass_mark()),
                     budget,
                 )
                 .await?;

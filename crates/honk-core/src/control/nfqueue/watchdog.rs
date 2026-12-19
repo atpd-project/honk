@@ -18,11 +18,13 @@ impl PendingUdpVerdicts {
                 decision_token,
             } => (key.tuples(), decision_token, None),
         };
-        match blocking_section(|| crate::ebpf::retire_pending(backend, key, token, incarnation)) {
-            Ok(crate::ebpf::RetireOutcome::ConnRetired) => Ok(None),
+        match blocking_section(|| {
+            honk_ebpf_runtime::ebpf::retire_pending(backend, key, token, incarnation)
+        }) {
+            Ok(honk_ebpf_runtime::ebpf::RetireOutcome::ConnRetired) => Ok(None),
             Ok(outcome) if outcome.settled() => Ok(None),
-            Ok(crate::ebpf::RetireOutcome::Done(refusal)) => Ok(Some(refusal)),
-            Ok(crate::ebpf::RetireOutcome::NotRun) => Err(self.fatal_error(
+            Ok(honk_ebpf_runtime::ebpf::RetireOutcome::Done(refusal)) => Ok(Some(refusal)),
+            Ok(honk_ebpf_runtime::ebpf::RetireOutcome::NotRun) => Err(self.fatal_error(
                 "retire pending flow",
                 "backend omitted retirement outcome".into(),
             )),
@@ -225,7 +227,7 @@ impl PendingUdpVerdicts {
         &self,
         vacant: dashmap::mapref::entry::VacantEntry<'_, FlowKey, Arc<FlowCell>>,
         key: FlowKey,
-        owner: crate::ebpf::UdpFlowOwner,
+        owner: honk_ebpf_runtime::ebpf::UdpFlowOwner,
         flow_slot: OwnedSemaphorePermit,
     ) {
         let identity = PendingUdpIdentity::new(key, owner, 0);

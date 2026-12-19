@@ -17,7 +17,7 @@ impl DnsController {
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
     ) {
         let operation = self.handle_udp_dns_admitted_inner(
             admission,
@@ -44,7 +44,7 @@ impl DnsController {
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
     ) {
         #[cfg(feature = "native-api")]
         let started = std::time::Instant::now();

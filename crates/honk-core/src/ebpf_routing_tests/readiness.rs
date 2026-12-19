@@ -1,12 +1,12 @@
 use super::{DialMode, Router, assert_route, decision, input, object, outbound_ids};
-use crate::control::routing_matcher::{
+use honk_ebpf_common::DomainRouting;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::maps::LpmKey;
+use honk_ebpf_runtime::ebpf::real::RealEbpfBackend;
+use honk_ebpf_runtime::routing_matcher::{
     KernelAction, KernelCondition, KernelPredicate, KernelRule, RoutingFactMaps, RoutingPushPlan,
 };
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::maps::LpmKey;
-use crate::ebpf::real::RealEbpfBackend;
-use crate::routing::golden;
-use honk_ebpf_common::DomainRouting;
+use honk_router::golden;
 use std::net::IpAddr;
 
 fn condition(not: bool, predicate: KernelPredicate) -> KernelCondition {

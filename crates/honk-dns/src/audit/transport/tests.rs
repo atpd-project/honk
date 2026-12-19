@@ -13,12 +13,12 @@ async fn socket_registration_failure_prevents_audit_connect() {
         return;
     }
     struct Refuse;
-    impl honk_outbound::util::SocketRegistrar for Refuse {
+    impl honk_transport::util::SocketRegistrar for Refuse {
         fn register(&self, _: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
             Err(io::Error::from_raw_os_error(libc::ENOSPC))
         }
     }
-    let _guard = honk_outbound::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
+    let _guard = honk_transport::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut connector = TcpConnector {
         target: listener.local_addr().unwrap(),

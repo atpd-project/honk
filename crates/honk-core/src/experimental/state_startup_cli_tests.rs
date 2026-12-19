@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 fn legacy_store(root: &Path, subscriptions: &[&honk_config::subscription::Subscription]) {
     std::fs::create_dir_all(root).unwrap();
     for sub in subscriptions {
-        let path = root.join(crate::subscription::SubscriptionStore::key(sub));
+        let path = root.join(honk_provider::subscription::SubscriptionStore::key(sub));
         std::fs::write(path, b"legacy-body").unwrap();
     }
 }
@@ -107,7 +107,7 @@ fn a_reset_state_db_backs_the_subscription_store() {
     let mut config = honk_config::Config::default();
     config.runtime_mut().store_subscribe = true;
 
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let (db, reset) = honk_provider::state::startup::open_state_db(
         false,
         &config,
@@ -244,7 +244,7 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
             _sources: Option<crate::configuration::SourceUpdate>,
             _config_path: &std::path::Path,
             _commands: tokio::sync::mpsc::Sender<crate::control::ControlCommand>,
-            _subscriptions: crate::subscription::SubscriptionSupervisorHandle,
+            _subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
         ) -> crate::native_bridge::NativeSighupHandle {
             unreachable!("listener bind fails before configuration starts")
         }

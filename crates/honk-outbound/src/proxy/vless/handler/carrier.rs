@@ -78,7 +78,7 @@ impl VLessHandler {
                     }
                     crate::proxy::transport::MaybeFastTls::Tls(tls) => {
                         start_maybe_owned(
-                            crate::tls::TlsBatchStream::new(tls),
+                            honk_transport::tls::TlsBatchStream::new(tls),
                             &header,
                             permit,
                             defer_header,

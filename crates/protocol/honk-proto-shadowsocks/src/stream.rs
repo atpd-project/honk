@@ -325,24 +325,53 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             } else {
                 CHUNK_MAX_LEN + 2 + 2 * tag_len
             };
-            let dst = out.initialize_unfilled();
+            let mut initialized = out.initialized().len() - out.filled().len();
+            // SAFETY: we only pass uninitialized tail slices to `ReadBuf::uninit`
+            // (which never de-initializes bytes) and track exact initialized
+            // extents via `initialized`, `total_plain`, and `rest`.
+            let dst = unsafe { out.unfilled_mut() };
+            let dst_len = dst.len();
             let mut total_plain = 0usize;
             let mut rest = this.carry;
             if rest > 0 {
-                dst[..rest].copy_from_slice(&this.recv_buf[..rest]);
+                // SAFETY: `this.recv_buf[..rest]` is initialized and does not
+                // overlap `dst`; the guard above guarantees `rest < dst.len()`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        this.recv_buf.as_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+                        dst.as_mut_ptr(),
+                        rest,
+                    );
+                }
+                initialized = initialized.max(rest);
             }
             let mut carry_dirty = false;
             loop {
                 let n = {
                     let read_half = this.read_half.as_mut().expect("prologue completed");
-                    let mut read_buf = ReadBuf::new(&mut dst[total_plain + rest..]);
-                    match Pin::new(read_half).poll_read(cx, &mut read_buf) {
+                    let offset = total_plain + rest;
+                    let mut read_buf = ReadBuf::uninit(&mut dst[offset..]);
+                    if initialized > offset {
+                        // SAFETY: `dst[offset..initialized]` was initialized by
+                        // the carry copy or an earlier `poll_read` on `dst`.
+                        unsafe { read_buf.assume_init(initialized - offset) };
+                    }
+                    let poll = Pin::new(read_half).poll_read(cx, &mut read_buf);
+                    let new_init = offset + read_buf.initialized().len();
+                    if new_init > initialized {
+                        initialized = new_init;
+                    }
+                    match poll {
                         Poll::Ready(Ok(())) => read_buf.filled().len(),
                         Poll::Ready(Err(e)) => {
                             this.recv_failed = true;
                             if total_plain > 0 {
                                 this.pending_error = Some(e);
                                 break;
+                            }
+                            if initialized > 0 {
+                                // SAFETY: `dst[..initialized]` was initialized above.
+                                unsafe { out.assume_init(initialized) };
                             }
                             return Poll::Ready(Err(e));
                         }
@@ -353,9 +382,17 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             if carry_dirty {
                                 if rest > 0 {
                                     this.ensure_recv_buf(rest);
-                                    this.recv_buf[..rest].copy_from_slice(&dst[..rest]);
+                                    // SAFETY: `dst[..rest]` holds initialized carry bytes.
+                                    let tail = unsafe {
+                                        std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), rest)
+                                    };
+                                    this.recv_buf[..rest].copy_from_slice(tail);
                                 }
                                 this.carry = rest;
+                            }
+                            if initialized > 0 {
+                                // SAFETY: `dst[..initialized]` was initialized above.
+                                unsafe { out.assume_init(initialized) };
                             }
                             return Poll::Pending;
                         }
@@ -372,16 +409,29 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             this.pending_error = Some(err);
                             break;
                         }
+                        if initialized > 0 {
+                            // SAFETY: `dst[..initialized]` was initialized above.
+                            unsafe { out.assume_init(initialized) };
+                        }
                         return Poll::Ready(Err(err));
                     }
                     break;
                 }
                 let total = rest + n;
+                // SAFETY: `dst[total_plain..total_plain + rest]` was initialized by
+                // carry or the previous decrypt step, and
+                // `dst[total_plain + rest..total_plain + total]` was just filled.
+                let chunk_slice = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        dst.as_mut_ptr().add(total_plain).cast::<u8>(),
+                        total,
+                    )
+                };
                 let (out_len, next_rest) = match decrypt_chunks_in_place(
                     this.recv_cipher.as_ref().expect("prologue completed"),
                     &mut this.recv_nonce,
                     &mut this.recv_pending_len,
-                    &mut dst[total_plain..total_plain + total],
+                    chunk_slice,
                     total,
                     tag_len,
                 ) {
@@ -397,13 +447,17 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                             rest = 0;
                             break;
                         }
+                        if initialized > 0 {
+                            // SAFETY: `dst[..initialized]` was initialized above.
+                            unsafe { out.assume_init(initialized) };
+                        }
                         return Poll::Ready(Err(err));
                     }
                 };
                 carry_dirty = true;
                 total_plain += out_len;
                 rest = next_rest;
-                let room = dst.len() - (total_plain + rest);
+                let room = dst_len - (total_plain + rest);
                 if out_len == 0 {
                     // Keep reading straight into `dst` when a large SS-2022
                     // chunk spans multiple socket reads and fits in `dst`.
@@ -411,7 +465,7 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
                         Some(pending) => pending as usize + 2 + 2 * tag_len,
                         None => min_full_chunk,
                     };
-                    if room == 0 || dst.len() - total_plain < need_wire {
+                    if room == 0 || dst_len - total_plain < need_wire {
                         break;
                     }
                     continue;
@@ -422,9 +476,18 @@ impl<T: SsTransport> AsyncRead for SsStream<T> {
             }
             if rest > 0 {
                 this.ensure_recv_buf(rest);
-                this.recv_buf[..rest].copy_from_slice(&dst[total_plain..total_plain + rest]);
+                // SAFETY: `dst[total_plain..total_plain + rest]` holds initialized carry bytes.
+                let tail = unsafe {
+                    std::slice::from_raw_parts(dst.as_ptr().add(total_plain).cast::<u8>(), rest)
+                };
+                this.recv_buf[..rest].copy_from_slice(tail);
             }
             this.carry = rest;
+            if initialized > 0 {
+                // SAFETY: `dst[..initialized]` was initialized above; propagate
+                // the watermark to `out` (always >= `total_plain`).
+                unsafe { out.assume_init(initialized) };
+            }
             if total_plain > 0 {
                 this.peer_authenticated = true;
                 this.observe_pressure();

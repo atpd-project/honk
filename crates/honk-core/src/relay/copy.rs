@@ -56,9 +56,12 @@ impl RelayBuffer {
         self.as_slice().len()
     }
 
-    fn promote_bulk(&mut self) {
+    fn promote_bulk(&mut self) -> bool {
         if matches!(self, Self::Inline(_)) {
             *self = Self::Bulk(Box::new_uninit_slice(RELAY_BUF_SIZE));
+            true
+        } else {
+            false
         }
     }
 }
@@ -66,6 +69,7 @@ impl RelayBuffer {
 fn poll_idle_shrink(
     idle_shrink: &mut Option<IdleShrink>,
     buffer: &mut RelayBuffer,
+    initialized: &mut usize,
     read_total: u64,
     cx: &mut std::task::Context<'_>,
 ) {
@@ -93,6 +97,7 @@ fn poll_idle_shrink(
     }
     if should_shrink {
         *buffer = RelayBuffer::inline();
+        *initialized = 0;
         *idle_shrink = None;
     }
 }
@@ -164,6 +169,7 @@ where
     }
     let parked = {
         let mut buffer = RelayBuffer::inline();
+        let mut initialized = 0usize;
         let mut pos = 0usize;
         let mut len = 0usize;
         let mut idle_shrink: Option<IdleShrink> = None;
@@ -224,12 +230,21 @@ where
                 }
 
                 if promote_bulk {
-                    buffer.promote_bulk();
+                    if buffer.promote_bulk() {
+                        initialized = 0;
+                    }
                     promote_bulk = false;
                 }
 
                 let mut chunk = tokio::io::ReadBuf::uninit(buffer.as_mut_slice());
-                match Pin::new(&mut *rd).poll_read(cx, &mut chunk) {
+                if initialized > 0 {
+                    // SAFETY: `buffer[..initialized]` was initialized by prior
+                    // `poll_read` calls on this buffer (reset on promote/shrink).
+                    unsafe { chunk.assume_init(initialized) };
+                }
+                let poll = Pin::new(&mut *rd).poll_read(cx, &mut chunk);
+                initialized = chunk.initialized().len();
+                match poll {
                     Poll::Ready(Ok(())) => {
                         if let Some(park) = park {
                             park.set_waiting(upload, false);
@@ -269,7 +284,13 @@ where
                             }
                             park.set_waiting(upload, true);
                         }
-                        poll_idle_shrink(&mut idle_shrink, &mut buffer, read_total, cx);
+                        poll_idle_shrink(
+                            &mut idle_shrink,
+                            &mut buffer,
+                            &mut initialized,
+                            read_total,
+                            cx,
+                        );
                         return Poll::Pending;
                     }
                 }

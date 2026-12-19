@@ -1,14 +1,47 @@
 {
   "schema_version": 1,
-  "total_runs": 312,
+  "total_runs": 314,
   "counts_by_suite": {
-    "stress": 69,
-    "server": 134,
+    "stress": 70,
+    "server": 135,
     "windows": 101,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "server",
+      "run_id": "server-50458843868",
+      "path": "runs/server-50458843868",
+      "date": "2026-12-19",
+      "commit": "584176dc",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-50458843868/summary.md",
+      "report_path": "runs/server-50458843868/report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "50412104042",
+      "path": "runs/50412104042",
+      "date": "2026-12-19",
+      "commit": "e191b34",
+      "honk_version": "28.3 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/50412104042/summary.md",
+      "report_path": "runs/50412104042/stress-report.json"
+    },
     {
       "suite": "stress",
       "run_id": "50318465664",

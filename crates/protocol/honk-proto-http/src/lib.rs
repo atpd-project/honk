@@ -620,6 +620,9 @@ async fn connect_http1(
         "HTTP CONNECT rejected with status {}",
         head.status_code
     );
+    if head.trailing.is_empty() {
+        return Ok(stream);
+    }
     Ok(Box::new(PrependStream {
         head: head.trailing,
         inner: stream,

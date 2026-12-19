@@ -182,7 +182,7 @@ impl Default for TcpConfig {
 
 const RECV_BUFFER: usize = 64 * 1024;
 pub(crate) const RECV_BUFFER_MAX: usize = 4 << 20;
-const SEND_BUFFER_MAX: usize = 2 << 20;
+const SEND_BUFFER_MAX: usize = 4 << 20;
 const KEEPALIVE_IDLE: u64 = 7_440_000_000;
 const KEEPALIVE_INTERVAL: u64 = 75_000_000;
 const KEEPALIVE_PROBES: u32 = 9;

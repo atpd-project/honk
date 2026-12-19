@@ -64,7 +64,7 @@ HY2_PASSWORD = "honk-bench-hy2-password"
 TROJAN_PASSWORD = "honk-bench-trojan-password"
 
 SHOES_SUPPORTED = {"vless-tls", "vless-vision", "ss-aead", "snell-v6", "hy2"}
-MEOW_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "snell-v6", "hy2"}
+MEOW_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan", "vmess", "anytls"}
 CONCORD_SUPPORTED = {"direct", "vless-tls", "vless-vision", "ss-aead", "ss-2022", "snell-v6", "hy2", "trojan"}
 
 NUM_EXACT_RULES = 550
@@ -1307,6 +1307,50 @@ def write_meow_config(
             "server": UPSTREAM_IP,
             "port": HY2_PORT,
             "password": HY2_PASSWORD,
+            "sni": "bench.internal",
+            "skip-cert-verify": True,
+        }]
+        target_name = "target"
+    elif outbound_mode == "ss-2022":
+        proxies = [{
+            "name": "target",
+            "type": "ss",
+            "server": UPSTREAM_IP,
+            "port": SS2022_PORT,
+            "cipher": SS2022_METHOD,
+            "password": SS2022_PSK,
+            "udp": True,
+        }]
+        target_name = "target"
+    elif outbound_mode == "trojan":
+        proxies = [{
+            "name": "target",
+            "type": "trojan",
+            "server": UPSTREAM_IP,
+            "port": TROJAN_PORT,
+            "password": TROJAN_PASSWORD,
+            "sni": "bench.internal",
+            "skip-cert-verify": True,
+        }]
+        target_name = "target"
+    elif outbound_mode == "vmess":
+        proxies = [{
+            "name": "target",
+            "type": "vmess",
+            "server": UPSTREAM_IP,
+            "port": VMESS_PORT,
+            "uuid": VLESS_UUID,
+            "alterId": 0,
+            "cipher": "aes-128-gcm",
+        }]
+        target_name = "target"
+    elif outbound_mode == "anytls":
+        proxies = [{
+            "name": "target",
+            "type": "anytls",
+            "server": UPSTREAM_IP,
+            "port": ANYTLS_PORT,
+            "password": TROJAN_PASSWORD,
             "sni": "bench.internal",
             "skip-cert-verify": True,
         }]

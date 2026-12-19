@@ -243,7 +243,19 @@ where
     let port = reader.read_u16().await?;
     let target = read_vless_addr(&mut reader, port).await?;
 
-    let use_vision = vision_enabled || client_flow.as_deref() == Some(VISION_FLOW);
+    if client_flow.as_deref() == Some(VISION_FLOW) && !vision_enabled {
+        debug!(
+            inbound = inbound_name,
+            user = %matched_user.name,
+            %peer,
+            "VLESS client requested vision flow for user without vision enabled"
+        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "vless vision flow is not enabled for this user",
+        ));
+    }
+    let use_vision = vision_enabled;
 
     match cmd {
         CMD_TCP if mux_enabled && crate::mux::is_mux_target(&target) => {
@@ -2322,5 +2334,74 @@ mod tests {
 
         let err = srv12.await.unwrap().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    struct RejectingRouter;
+
+    #[async_trait::async_trait]
+    impl InboundRouter for RejectingRouter {
+        async fn open_tcp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+
+        async fn open_udp(
+            &self,
+            _meta: &InboundMeta,
+            _target: &TargetAddr,
+        ) -> io::Result<Arc<dyn honk_adapter::PacketTransport>> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "unused"))
+        }
+    }
+
+    #[tokio::test]
+    async fn client_vision_flow_rejected_when_user_vision_disabled() {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let uuid = [0x55u8; 16];
+        let users = vec![VlessUser {
+            name: "no-vision".to_string(),
+            uuid,
+            vision: false,
+        }];
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+
+        let mut req = Vec::new();
+        req.push(VLESS_VERSION);
+        req.extend_from_slice(&uuid);
+        let addons_len = 2 + VISION_FLOW.len();
+        req.push(addons_len as u8);
+        req.push(0x0a);
+        req.push(VISION_FLOW.len() as u8);
+        req.extend_from_slice(VISION_FLOW.as_bytes());
+        req.push(CMD_TCP);
+        req.extend_from_slice(&80u16.to_be_bytes());
+        req.push(ATYP_IPV4);
+        req.extend_from_slice(&[127, 0, 0, 1]);
+
+        let client_task = tokio::spawn(async move {
+            client.write_all(&req).await.unwrap();
+            client.flush().await.unwrap();
+        });
+
+        let err = handle_client(
+            server,
+            peer,
+            &users,
+            "test-vless",
+            false,
+            Arc::new(RejectingRouter),
+        )
+        .await
+        .unwrap_err();
+        client_task.await.unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string()
+                .contains("vless vision flow is not enabled for this user"),
+            "unexpected error: {err}"
+        );
     }
 }
